@@ -452,7 +452,11 @@ func (m *MetaClient) waKeyToMessageID(chat, sender types.JID, key *waCommon.Mess
 				sender.Server = types.DefaultUserServer
 			}
 		} else if chat.Server == types.DefaultUserServer || chat.Server == types.MessengerServer {
-			ownID := ptr.Val(m.WADevice.ID).ToNonAD()
+			dev := m.WADevice
+			if dev == nil {
+				return ""
+			}
+			ownID := ptr.Val(dev.ID).ToNonAD()
 			if sender.User == ownID.User {
 				sender = chat
 			} else {
