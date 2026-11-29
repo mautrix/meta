@@ -66,12 +66,13 @@ func (m *MetaClient) saveHistoryEpochs(ctx context.Context, fetchedDevice *secur
 var errEncryptedHistoryUnavailable = errors.New("encrypted history backfill is not available")
 
 var (
-	EncryptedBackfillDelay         = 5 * time.Second
-	EncryptedBackfillRetryDelay    = time.Minute
-	EncryptedBackfillMaxRetryDelay = 30 * time.Minute
-	EncryptedBackfillBatchTimeout  = 5 * time.Minute
-	EncryptedBackfillThreadWait    = time.Minute
-	EncryptedBackfillMaxFailures   = 3
+	EncryptedBackfillDelay          = 5 * time.Second
+	EncryptedBackfillRetryDelay     = time.Minute
+	EncryptedBackfillMaxRetryDelay  = 30 * time.Minute
+	EncryptedBackfillBatchTimeout   = 5 * time.Minute
+	EncryptedBackfillThreadWait     = time.Minute
+	EncryptedBackfillMaxThreadWaits = 30
+	EncryptedBackfillMaxFailures    = 3
 )
 
 func (m *MetaClient) encryptedBackfillEnabled() bool {
@@ -180,6 +181,7 @@ func (m *MetaClient) runEncryptedBackfill(ctx context.Context) {
 	log.Info().Time("started_at", start).Msg("Starting encrypted history backfill")
 	failures := make(map[networkid.PortalKey]int)
 	retryDelay := EncryptedBackfillRetryDelay
+	threadWaits := 0
 	for {
 		m.historyBackfillLock.Lock()
 		portals, err := m.getEncryptedBackfillPortals(ctx, start, failures)
@@ -197,12 +199,16 @@ func (m *MetaClient) runEncryptedBackfill(ctx context.Context) {
 				return
 			}
 			m.historyBackfillLock.Unlock()
-			if !sleepCtx(ctx, EncryptedBackfillThreadWait) {
+			if threadWaits++; threadWaits > EncryptedBackfillMaxThreadWaits {
+				log.Warn().Msg("Thread list sync didn't finish, pausing encrypted history backfill until next connect")
+				return
+			} else if !sleepCtx(ctx, EncryptedBackfillThreadWait) {
 				return
 			}
 			continue
 		}
 		m.historyBackfillLock.Unlock()
+		threadWaits = 0
 		log.Debug().Int("chat_count", len(portals)).Msg("Backfilling next batch of encrypted chats")
 		for _, portal := range portals {
 			if !sleepCtx(ctx, EncryptedBackfillDelay+rand.N(EncryptedBackfillDelay)) {
@@ -284,6 +290,11 @@ func (m *MetaClient) getEncryptedBackfillPortals(ctx context.Context, start time
 			}
 		} else if task.IsDone {
 			continue
+		} else if m.Main.Bridge.Config.Backfill.Queue.Enabled && task.NextDispatchMinTS.After(time.Now()) {
+			task.NextDispatchMinTS = time.Now()
+			if err = m.Main.Bridge.DB.BackfillTask.Upsert(ctx, task); err != nil {
+				return nil, err
+			}
 		}
 		portals = append(portals, portal)
 	}
