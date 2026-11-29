@@ -29,13 +29,17 @@ type MessengerHistoryLogin struct {
 }
 
 const historyOptionRestore = "Restore encrypted chat history"
+const historyOptionRecoveryCode = "Restore with recovery code"
 const historyOptionSkip = "Skip"
 const historyPINStepID = "fi.mau.meta.history_pin"
+const historyRecoveryCodeStepID = "fi.mau.meta.history_recovery_code"
 
-var historyPINPattern = regexp.MustCompile(`^(?:[0-9]{6}|[0-9A-Za-z]{40})$`)
-var historyPINCleaner = strings.NewReplacer(" ", "", "-", "")
+var historyPINPattern = regexp.MustCompile(`^[0-9]{6}$`)
+var historyRecoveryCodePattern = regexp.MustCompile(`^[0-9A-Za-z \-]{40,60}$`)
+var historyRecoveryCodeValuePattern = regexp.MustCompile(`^[0-9A-Za-z]{40}$`)
+var historyRecoveryCodeCleaner = strings.NewReplacer(" ", "", "-", "")
 
-const historyPINFieldPattern = `^[0-9A-Za-z \-]{6,60}$`
+var errHistoryRestoreBusy = errors.New("encrypted history is already being restored")
 
 func historyRestoreStep(instructions l10n.Message) *bridgev2.LoginStep {
 	return &bridgev2.LoginStep{
@@ -49,6 +53,7 @@ func historyRestoreStep(instructions l10n.Message) *bridgev2.LoginStep {
 				Name: msgFieldHistoryName.Message(),
 				Options: []bridgev2.LoginInputOption{
 					{Value: historyOptionRestore, Label: msgFieldHistoryOptionRestore.Message()},
+					{Value: historyOptionRecoveryCode, Label: msgFieldHistoryOptionRecoveryCode.Message()},
 					{Value: historyOptionSkip, Label: msgFieldHistoryOptionSkip.Message()},
 				},
 			}},
@@ -67,11 +72,39 @@ func historyPINStep(instructions l10n.Message) *bridgev2.LoginStep {
 				ID:        "pin",
 				Name:      msgFieldPINName.Message(),
 				Optional:  true,
-				Pattern:   historyPINFieldPattern,
+				Pattern:   historyPINPattern.String(),
 				MinLength: 6,
+				MaxLength: 6,
 			}},
 		},
 	}
+}
+
+func historyRecoveryCodeStep(instructions l10n.Message) *bridgev2.LoginStep {
+	return &bridgev2.LoginStep{
+		Type:         bridgev2.LoginStepTypeUserInput,
+		StepID:       historyRecoveryCodeStepID,
+		Instructions: instructions,
+		UserInputParams: &bridgev2.LoginUserInputParams{
+			Fields: []bridgev2.LoginInputDataField{{
+				Type:      bridgev2.LoginInputFieldTypeToken,
+				ID:        "recovery_code",
+				Name:      msgFieldRecoveryCodeName.Message(),
+				Optional:  true,
+				Pattern:   historyRecoveryCodePattern.String(),
+				MinLength: 40,
+			}},
+		},
+	}
+}
+
+func (m *MessengerHistoryLogin) historySecretStep(recoveryCode bool) *bridgev2.LoginStep {
+	if recoveryCode {
+		return historyRecoveryCodeStep(msgStepHistoryRecoveryCodeInstructions.Message())
+	} else if !m.historyBackup.HasPIN() {
+		return historyRecoveryCodeStep(msgStepHistoryRecoveryCodeOnlyInstructions.Message())
+	}
+	return historyPINStep(msgStepHistoryPINInstructions.Message())
 }
 
 func (m *MessengerHistoryLogin) startHistory(ctx context.Context, complete *bridgev2.LoginStep) (*bridgev2.LoginStep, error) {
@@ -88,6 +121,10 @@ func (m *MessengerHistoryLogin) startHistory(ctx context.Context, complete *brid
 }
 
 func (m *MessengerHistoryLogin) confirmHistory(ctx context.Context, client *MetaClient, device *securehistory.Device) (*bridgev2.LoginStep, error) {
+	if !client.restoringHistory.CompareAndSwap(false, true) {
+		return historyRestoreStep(msgStepHistoryRestoreBusyInstructions.Message()), nil
+	}
+	defer client.restoringHistory.Store(false)
 	cli, _, err := waitForHistoryE2EE(ctx, client)
 	if err == nil {
 		err = m.addHistoryDevice(ctx, client, cli, &securehistory.Enrollment{Device: device, Info: device.Enrollment})
@@ -104,7 +141,7 @@ func (m *MessengerHistoryLogin) confirmHistory(ctx context.Context, client *Meta
 	return m.finishHistory(ctx)
 }
 
-func (m *MessengerHistoryLogin) lookupHistory(ctx context.Context, client *MetaClient) (*bridgev2.LoginStep, error) {
+func (m *MessengerHistoryLogin) lookupHistory(ctx context.Context, client *MetaClient, recoveryCode bool) (*bridgev2.LoginStep, error) {
 	cli, _, err := waitForHistoryE2EE(ctx, client)
 	if err == nil {
 		m.historyBackup, err = cli.GetSecureHistoryClient().GetBackup(ctx)
@@ -119,8 +156,8 @@ func (m *MessengerHistoryLogin) lookupHistory(ctx context.Context, client *MetaC
 		}
 		return historyRestoreStep(msgStepHistoryCheckFailedInstructions.Message()), nil
 	}
-	client.UserLogin.Log.Info().Msg("Found Messenger encrypted history backup, asking for PIN")
-	return historyPINStep(msgStepHistoryPINInstructions.Message()), nil
+	client.UserLogin.Log.Info().Bool("has_pin", m.historyBackup.HasPIN()).Msg("Found Messenger encrypted history backup")
+	return m.historySecretStep(recoveryCode), nil
 }
 
 func (m *MessengerHistoryLogin) skipHistory(ctx context.Context, client *MetaClient) (*bridgev2.LoginStep, error) {
@@ -142,33 +179,45 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	client := m.historyComplete.CompleteParams.UserLogin.Client.(*MetaClient)
 	if choice, ok := input["history"]; ok {
 		delete(input, "history")
+		recoveryCode := choice == historyOptionRecoveryCode
 		switch {
 		case choice == historyOptionSkip:
 			return m.skipHistory(ctx, client)
-		case choice != historyOptionRestore:
+		case choice != historyOptionRestore && !recoveryCode:
 			return historyRestoreStep(msgStepHistoryRestoreInstructions.Message()), nil
 		case client.historyDevice() != nil:
 			return m.confirmHistory(ctx, client, client.historyDevice())
 		case m.historyBackup != nil:
-			return historyPINStep(msgStepHistoryPINInstructions.Message()), nil
+			return m.historySecretStep(recoveryCode), nil
 		default:
-			return m.lookupHistory(ctx, client)
+			return m.lookupHistory(ctx, client, recoveryCode)
 		}
-	} else if input["pin"] == "" {
+	}
+	secret, recoveryCode := input["pin"], false
+	if code, ok := input["recovery_code"]; ok {
+		secret, recoveryCode = historyRecoveryCodeCleaner.Replace(code), true
+	}
+	delete(input, "pin")
+	delete(input, "recovery_code")
+	if secret == "" {
 		return m.finishHistory(ctx)
 	} else if m.historyBackup == nil {
-		delete(input, "pin")
 		return historyRestoreStep(msgStepHistoryRestoreInstructions.Message()), nil
-	}
-	pin := historyPINCleaner.Replace(input["pin"])
-	delete(input, "pin")
-	if !historyPINPattern.MatchString(pin) {
+	} else if !recoveryCode && !m.historyBackup.HasPIN() {
+		return m.historySecretStep(false), nil
+	} else if recoveryCode && !historyRecoveryCodeValuePattern.MatchString(secret) {
+		return historyRecoveryCodeStep(msgStepHistoryRecoveryCodeInvalidInstructions.Message()), nil
+	} else if !recoveryCode && !historyPINPattern.MatchString(secret) {
 		return historyPINStep(msgStepHistoryPINInvalidInstructions.Message()), nil
 	}
-	if err := m.restoreHistory(ctx, client, []byte(pin)); err != nil {
+	if err := m.restoreHistory(ctx, client, []byte(secret), recoveryCode); err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to restore Messenger encrypted history")
 		if respErr := m.abortLogin(ctx, client, err); respErr != nil {
 			return nil, respErr
+		} else if errors.Is(err, errHistoryRestoreBusy) && recoveryCode {
+			return historyRecoveryCodeStep(msgStepHistoryRestoreBusyInstructions.Message()), nil
+		} else if errors.Is(err, errHistoryRestoreBusy) {
+			return historyPINStep(msgStepHistoryRestoreBusyInstructions.Message()), nil
 		} else if errors.Is(err, securehistory.ErrRecoveryUnavailable) {
 			return m.finishHistoryWithNotice(ctx, msgStepHistoryRestoreUnavailableInstructions.Message())
 		}
@@ -180,6 +229,8 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 			return historyPINStep(msgStepHistoryPINWrongInstructions.Render(l10n.Params{"attempts": *recoveryErr.AttemptsRemaining})), nil
 		} else if device := client.historyDevice(); device != nil {
 			return historyRestoreStep(msgStepHistoryUnconfirmedInstructions.Message()), nil
+		} else if recoveryCode {
+			return historyRecoveryCodeStep(msgStepHistoryRecoveryCodeFailedInstructions.Message()), nil
 		}
 		return historyPINStep(msgStepHistoryPINRestoreFailedInstructions.Message()), nil
 	}
@@ -271,19 +322,22 @@ func (m *MessengerHistoryLogin) finishHistory(ctx context.Context) (*bridgev2.Lo
 	return m.historyComplete, nil
 }
 
-func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *MetaClient, pin []byte) error {
+func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *MetaClient, secret []byte, recoveryCode bool) error {
 	if m.historyBackup == nil {
 		return securehistory.ErrNoPINBackup
+	} else if !client.restoringHistory.CompareAndSwap(false, true) {
+		return errHistoryRestoreBusy
 	}
+	defer client.restoringHistory.Store(false)
 	cli, waDevice, err := waitForHistoryE2EE(ctx, client)
 	if err != nil {
 		return err
 	}
 	history := cli.GetSecureHistoryClient()
-	code := pin
-	if len(pin) == 40 {
+	code := secret
+	if recoveryCode {
 		client.UserLogin.Log.Info().Msg("Restoring Messenger encrypted history with a recovery code")
-	} else if recovery, err := history.RecoverPIN(ctx, m.historyBackup, pin); err != nil {
+	} else if recovery, err := history.RecoverPIN(ctx, m.historyBackup, secret); err != nil {
 		return err
 	} else {
 		code = recovery.Code

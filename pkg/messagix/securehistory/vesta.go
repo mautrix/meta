@@ -53,6 +53,10 @@ func (b *Backup) vestaID() string {
 	return clientID
 }
 
+func (b *Backup) HasPIN() bool {
+	return b.vestaID() != ""
+}
+
 type Recovery struct {
 	Code                     []byte
 	TriggerPostLoginRegister bool
@@ -97,7 +101,7 @@ func (c *Client) GetBackup(ctx context.Context) (*Backup, error) {
 	backup, err := request[Backup](ctx, c.HTTP, "useMWEncryptedBackupsFetchBackupIdsV2Query", "xfb_backup", struct{}{})
 	if err != nil {
 		return nil, err
-	} else if backup == nil || backup.ID == "" || backup.vestaID() == "" {
+	} else if backup == nil || backup.ID == "" {
 		return nil, ErrNoPINBackup
 	}
 	return backup, nil

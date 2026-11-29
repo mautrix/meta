@@ -77,6 +77,7 @@ type MetaClient struct {
 	stopE2EEReconnect     atomic.Pointer[context.CancelFunc]
 	e2eeReconnectAttempts atomic.Int32
 	e2eeLogoutRetried     atomic.Bool
+	restoringHistory      atomic.Bool
 
 	metaState status.BridgeState
 	waState   status.BridgeState

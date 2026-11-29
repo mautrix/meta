@@ -112,14 +112,24 @@ func fnRestoreHistory(ce *commands.Event) {
 	} else if !client.IsLoggedIn() {
 		ce.Reply("Log in to Messenger again before restoring encrypted chat history")
 		return
+	} else if client.restoringHistory.Load() {
+		ce.Reply("Encrypted chat history is already being restored")
+		return
+	}
+	secret := strings.Join(ce.Args, "")
+	option := historyOptionRecoveryCode
+	if historyPINPattern.MatchString(secret) {
+		option = historyOptionRestore
 	}
 	login := &MessengerHistoryLogin{historyRelogin: true, historyComplete: &bridgev2.LoginStep{
 		Type:           bridgev2.LoginStepTypeComplete,
 		CompleteParams: &bridgev2.LoginCompleteParams{UserLoginID: client.UserLogin.ID, UserLogin: client.UserLogin},
 	}}
-	step, err := login.SubmitUserInput(ce.Ctx, map[string]string{"history": historyOptionRestore})
+	step, err := login.SubmitUserInput(ce.Ctx, map[string]string{"history": option})
 	if err == nil && step.StepID == historyPINStepID {
-		step, err = login.SubmitUserInput(ce.Ctx, map[string]string{"pin": strings.Join(ce.Args, "")})
+		step, err = login.SubmitUserInput(ce.Ctx, map[string]string{"pin": secret})
+	} else if err == nil && step.StepID == historyRecoveryCodeStepID && option == historyOptionRecoveryCode {
+		step, err = login.SubmitUserInput(ce.Ctx, map[string]string{"recovery_code": secret})
 	}
 	switch {
 	case err != nil:
@@ -130,13 +140,19 @@ func fnRestoreHistory(ce *commands.Event) {
 		ce.Reply("Restored encrypted chat history")
 	case step.Type == bridgev2.LoginStepTypeComplete:
 		ce.Reply("No encrypted chat history backup found")
+	case step.StepID == historyRecoveryCodeStepID && option == historyOptionRestore:
+		ce.Reply("Your encrypted chat history is protected with a recovery code. Use `$cmdprefix restore-history <recovery code>` instead.")
+	case step.Instructions.Key == msgStepHistoryRestoreBusyInstructions.Message().Key:
+		ce.Reply("Encrypted chat history is already being restored")
 	case step.Instructions.Key == msgStepHistoryUnconfirmedInstructions.Message().Key:
 		ce.Reply("Messenger hasn't confirmed the history setup yet. Try again later, or use `$cmdprefix reset-history` to start over.")
 	case step.Instructions.Key == msgStepHistoryPINWrongInstructions.Render(l10n.Params{"attempts": 1}).Key:
 		message, _, _ := strings.Cut(step.Instructions.String(), "\n\n")
 		ce.Reply("%s", message)
-	case step.Instructions.Key == msgStepHistoryPINInvalidInstructions.Message().Key:
+	case step.Instructions.Key == msgStepHistoryRecoveryCodeInvalidInstructions.Message().Key:
 		ce.Reply("Enter your six-digit PIN or 40-character recovery code")
+	case step.Instructions.Key == msgStepHistoryRecoveryCodeFailedInstructions.Message().Key:
+		ce.Reply("Couldn't restore encrypted chat history with that recovery code. Check the code and try again.")
 	default:
 		ce.Reply("Failed to restore encrypted chat history, try again later")
 	}
