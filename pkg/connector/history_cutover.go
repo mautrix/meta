@@ -54,7 +54,7 @@ func (m *MetaClient) storeThreadCutover(ctx context.Context, cutover *table.LSCr
 		return err
 	})
 	if err == nil && reopened {
-		m.Main.Bridge.WakeupBackfillQueue()
+		m.wakeupEncryptedBackfill(ctx)
 	}
 	return err
 }
