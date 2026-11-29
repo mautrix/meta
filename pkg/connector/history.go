@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
@@ -290,7 +291,7 @@ func (m *MetaClient) getEncryptedBackfillPortals(ctx context.Context, start time
 			}
 		} else if task.IsDone {
 			continue
-		} else if m.Main.Bridge.Config.Backfill.Queue.Enabled && task.NextDispatchMinTS.After(time.Now()) {
+		} else if m.Main.Bridge.Config.Backfill.Queue.Enabled && task.NextDispatchMinTS.After(time.Now()) && task.NextDispatchMinTS.After(task.DispatchedAt.Add(database.UnfinishedBackfillBackoff)) {
 			task.NextDispatchMinTS = time.Now()
 			if err = m.Main.Bridge.DB.BackfillTask.Upsert(ctx, task); err != nil {
 				return nil, err
