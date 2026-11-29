@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"go.mau.fi/util/l10n"
+	"go.mau.fi/whatsmeow/store"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/status"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/loginerrors"
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
@@ -27,8 +30,10 @@ type MessengerHistoryLogin struct {
 
 const historyOptionRestore = "Restore encrypted chat history"
 const historyOptionSkip = "Skip"
+const historyPINStepID = "fi.mau.meta.history_pin"
 
-var historyPINPattern = regexp.MustCompile(`^[0-9]{6}$`)
+var historyPINPattern = regexp.MustCompile(`^(?:[0-9]{6}|[0-9A-Za-z]{40})$`)
+var historyPINCleaner = strings.NewReplacer(" ", "", "-", "")
 
 func historyRestoreStep(instructions l10n.Message) *bridgev2.LoginStep {
 	return &bridgev2.LoginStep{
@@ -52,7 +57,7 @@ func historyRestoreStep(instructions l10n.Message) *bridgev2.LoginStep {
 func historyPINStep(instructions l10n.Message) *bridgev2.LoginStep {
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
-		StepID:       "fi.mau.meta.history_pin",
+		StepID:       historyPINStepID,
 		Instructions: instructions,
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{{
@@ -60,9 +65,7 @@ func historyPINStep(instructions l10n.Message) *bridgev2.LoginStep {
 				ID:        "pin",
 				Name:      msgFieldPINName.Message(),
 				Optional:  true,
-				Pattern:   historyPINPattern.String(),
 				MinLength: 6,
-				MaxLength: 6,
 			}},
 		},
 	}
@@ -82,15 +85,14 @@ func (m *MessengerHistoryLogin) startHistory(ctx context.Context, complete *brid
 }
 
 func (m *MessengerHistoryLogin) confirmHistory(ctx context.Context, client *MetaClient, device *securehistory.Device) (*bridgev2.LoginStep, error) {
-	err := waitForHistoryE2EE(ctx, client)
+	_, _, err := waitForHistoryE2EE(ctx, client)
 	if err == nil {
 		err = m.addHistoryDevice(ctx, client, &securehistory.Enrollment{Device: device, Info: device.Enrollment})
 	}
 	if err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to confirm Messenger encrypted history enrollment")
-		if errors.Is(err, types.ErrPleaseLogIn) || errors.Is(err, httpclient.ErrTokenInvalidated) {
-			m.abortLogin(ctx, client)
-			return nil, loginerrors.TokenInvalidated
+		if respErr := m.abortLogin(ctx, client, err); respErr != nil {
+			return nil, respErr
 		} else if client.historyDevice() == nil {
 			return historyRestoreStep(msgStepHistoryRestoreInstructions.Message()), nil
 		}
@@ -100,18 +102,17 @@ func (m *MessengerHistoryLogin) confirmHistory(ctx context.Context, client *Meta
 }
 
 func (m *MessengerHistoryLogin) lookupHistory(ctx context.Context, client *MetaClient) (*bridgev2.LoginStep, error) {
-	err := waitForHistoryE2EE(ctx, client)
+	cli, _, err := waitForHistoryE2EE(ctx, client)
 	if err == nil {
-		m.historyBackup, err = client.Client.GetSecureHistoryClient().GetBackup(ctx)
+		m.historyBackup, err = cli.GetSecureHistoryClient().GetBackup(ctx)
 	}
 	if errors.Is(err, securehistory.ErrNoPINBackup) {
 		client.UserLogin.Log.Info().Msg("Messenger account has no encrypted history backup")
 		return m.skipHistory(ctx, client)
 	} else if err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to check Messenger encrypted history")
-		if errors.Is(err, types.ErrPleaseLogIn) || errors.Is(err, httpclient.ErrTokenInvalidated) {
-			m.abortLogin(ctx, client)
-			return nil, loginerrors.TokenInvalidated
+		if respErr := m.abortLogin(ctx, client, err); respErr != nil {
+			return nil, respErr
 		}
 		return historyRestoreStep(msgStepHistoryCheckFailedInstructions.Message()), nil
 	}
@@ -155,27 +156,23 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	} else if m.historyBackup == nil {
 		delete(input, "pin")
 		return historyRestoreStep(msgStepHistoryRestoreInstructions.Message()), nil
-	} else if !historyPINPattern.MatchString(input["pin"]) {
-		delete(input, "pin")
+	}
+	pin := historyPINCleaner.Replace(input["pin"])
+	delete(input, "pin")
+	if !historyPINPattern.MatchString(pin) {
 		return historyPINStep(msgStepHistoryPINInvalidInstructions.Message()), nil
 	}
-	pin := []byte(input["pin"])
-	delete(input, "pin")
-	if err := m.restoreHistory(ctx, client, pin); err != nil {
+	if err := m.restoreHistory(ctx, client, []byte(pin)); err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to restore Messenger encrypted history")
-		if errors.Is(err, types.ErrPleaseLogIn) || errors.Is(err, httpclient.ErrTokenInvalidated) {
-			m.abortLogin(ctx, client)
-			return nil, loginerrors.TokenInvalidated
+		if respErr := m.abortLogin(ctx, client, err); respErr != nil {
+			return nil, respErr
 		} else if errors.Is(err, securehistory.ErrRecoveryUnavailable) {
-			step := *m.historyComplete
-			step.Instructions = msgStepHistoryRestoreUnavailableInstructions.Message()
-			m.historyComplete = &step
-			return m.finishHistory(ctx)
+			return m.finishHistoryWithNotice(ctx, msgStepHistoryRestoreUnavailableInstructions.Message())
 		}
 		var recoveryErr *securehistory.RecoveryError
 		if errors.As(err, &recoveryErr) && recoveryErr.AttemptsRemaining != nil {
 			if *recoveryErr.AttemptsRemaining == 0 {
-				return nil, loginerrors.HistoryPINLimit
+				return m.finishHistoryWithNotice(ctx, msgStepHistoryPINLimitInstructions.Message())
 			}
 			return historyPINStep(msgStepHistoryPINWrongInstructions.Render(l10n.Params{"attempts": *recoveryErr.AttemptsRemaining})), nil
 		} else if device := client.historyDevice(); device != nil {
@@ -186,26 +183,57 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	return m.finishHistory(ctx)
 }
 
-func (m *MessengerHistoryLogin) abortLogin(ctx context.Context, client *MetaClient) {
-	state := status.BridgeState{
-		StateEvent: status.StateBadCredentials,
-		Error:      MetaCookieRemoved,
+func (m *MessengerHistoryLogin) abortLogin(ctx context.Context, client *MetaClient, err error) error {
+	state := status.BridgeState{StateEvent: status.StateBadCredentials, Error: MetaCookieRemoved}
+	prev := client.UserLogin.BridgeState.GetPrevUnsent()
+	switch {
+	case client.permanentErrored.Load() && prev.StateEvent == status.StateBadCredentials:
+		state = prev
+	case errors.Is(err, httpclient.ErrCheckpointRequired):
+		state.Error = FBCheckpointRequired
+	case errors.Is(err, httpclient.ErrConsentRequired):
+		state.Error = FBConsentRequired
+	case !errors.Is(err, types.ErrPleaseLogIn) && !errors.Is(err, httpclient.ErrTokenInvalidated):
+		return nil
+	}
+	respErr := loginerrors.TokenInvalidated
+	if state.Error == FBCheckpointRequired || state.Error == FBConsentRequired {
+		respErr = loginerrors.Checkpoint
+		if state.Error == FBConsentRequired {
+			respErr = loginerrors.Consent
+		}
+		if state.UserAction == "" {
+			state.UserAction = status.UserActionRestart
+			state.Info = map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)}
+		}
 	}
 	if !m.historyRelogin {
 		client.UserLogin.Delete(ctx, state, bridgev2.DeleteOpts{})
-		return
+		return respErr
 	}
 	client.Disconnect()
-	client.Client = nil
 	client.backfillLock.Lock()
-	client.LoginMeta.Cookies = nil
+	if state.Error == MetaCookieRemoved {
+		client.Client = nil
+		client.LoginMeta.Cookies = nil
+	} else {
+		client.permanentErrored.Store(true)
+	}
 	client.LoginMeta.HistorySkipped = true
-	err := client.UserLogin.Save(ctx)
+	err = client.UserLogin.Save(ctx)
 	client.backfillLock.Unlock()
 	client.UserLogin.BridgeState.Send(state)
 	if err != nil {
-		client.UserLogin.Log.Err(err).Msg("Failed to save user login after clearing cookies")
+		client.UserLogin.Log.Err(err).Msg("Failed to save user login after Meta logged it out")
 	}
+	return respErr
+}
+
+func (m *MessengerHistoryLogin) finishHistoryWithNotice(ctx context.Context, notice l10n.Message) (*bridgev2.LoginStep, error) {
+	step := *m.historyComplete
+	step.Instructions = notice
+	m.historyComplete = &step
+	return m.finishHistory(ctx)
 }
 
 func (m *MessengerHistoryLogin) finishHistory(ctx context.Context) (*bridgev2.LoginStep, error) {
@@ -232,15 +260,21 @@ func (m *MessengerHistoryLogin) finishHistory(ctx context.Context) (*bridgev2.Lo
 func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *MetaClient, pin []byte) error {
 	if m.historyBackup == nil {
 		return securehistory.ErrNoPINBackup
-	} else if err := waitForHistoryE2EE(ctx, client); err != nil {
-		return err
 	}
-	history := client.Client.GetSecureHistoryClient()
-	recovery, err := history.RecoverPIN(ctx, m.historyBackup, pin)
+	cli, waDevice, err := waitForHistoryE2EE(ctx, client)
 	if err != nil {
 		return err
 	}
-	virtual, err := history.GetVirtualDevice(ctx, m.historyBackup, metaid.ParseUserLoginID(client.UserLogin.ID), recovery.Code)
+	history := cli.GetSecureHistoryClient()
+	code := pin
+	if len(pin) != 6 {
+		client.UserLogin.Log.Info().Msg("Restoring Messenger encrypted history with a recovery code")
+	} else if recovery, err := history.RecoverPIN(ctx, m.historyBackup, pin); err != nil {
+		return err
+	} else {
+		code = recovery.Code
+	}
+	virtual, err := history.GetVirtualDevice(ctx, m.historyBackup, metaid.ParseUserLoginID(client.UserLogin.ID), code)
 	if err != nil {
 		return err
 	}
@@ -248,7 +282,7 @@ func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *Meta
 	if err != nil {
 		return err
 	}
-	enrollment, err := virtual.PrepareDevice(m.historyBackup.ID, history.RegistrationID, client.WADevice.IdentityKey, epochs)
+	enrollment, err := virtual.PrepareDevice(m.historyBackup.ID, history.RegistrationID, waDevice.IdentityKey, epochs)
 	if err != nil {
 		return err
 	}
@@ -269,7 +303,13 @@ func (m *MessengerHistoryLogin) addHistoryDevice(ctx context.Context, client *Me
 		client.UserLogin.Log.Warn().Msg("Dropping unconfirmed Messenger history enrollment without request info")
 		return m.dropHistoryDevice(ctx, client, errors.New("history enrollment is unconfirmed"))
 	}
-	device, err := client.Client.GetSecureHistoryClient().AddDevice(ctx, enrollment)
+	client.e2eeConnectLock.Lock()
+	cli := client.Client
+	client.e2eeConnectLock.Unlock()
+	if cli == nil {
+		return fmt.Errorf("%w: logged out while confirming history enrollment", httpclient.ErrTokenInvalidated)
+	}
+	device, err := cli.GetSecureHistoryClient().AddDevice(ctx, enrollment)
 	if err != nil {
 		var rejected *securehistory.EnrollmentError
 		if errors.As(err, &rejected) {
@@ -296,27 +336,30 @@ func (m *MessengerHistoryLogin) dropHistoryDevice(ctx context.Context, client *M
 	return errors.Join(err, saveErr)
 }
 
-func waitForHistoryE2EE(ctx context.Context, client *MetaClient) error {
+func waitForHistoryE2EE(ctx context.Context, client *MetaClient) (*messagix.Client, *store.Device, error) {
 	deadline := time.Now().Add(ConnectWaitTimeout)
 	for {
 		if !client.IsLoggedIn() {
-			return fmt.Errorf("%w: logged out while waiting for encrypted messaging", httpclient.ErrTokenInvalidated)
+			return nil, nil, fmt.Errorf("%w: logged out while waiting for encrypted messaging", httpclient.ErrTokenInvalidated)
 		}
 		wait := min(time.Until(deadline), time.Second)
 		if wait <= 0 {
-			return errors.New("timed out waiting for encrypted messaging to connect")
+			return nil, nil, errors.New("timed out waiting for encrypted messaging to connect")
 		}
 		err := client.e2eeConnectWaiter.WaitTimeoutCtx(ctx, wait)
-		if err == nil && client.Client != nil {
-			return nil
+		client.e2eeConnectLock.Lock()
+		cli, device := client.Client, client.WADevice
+		client.e2eeConnectLock.Unlock()
+		if err == nil && cli != nil && device != nil {
+			return cli, device, nil
 		} else if err == nil {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return nil, nil, ctx.Err()
 			case <-time.After(wait):
 			}
 		} else if ctx.Err() != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 }
