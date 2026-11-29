@@ -160,5 +160,6 @@ func (c *Client) AddDevice(ctx context.Context, enrollment *Enrollment) (*Device
 	}
 	device := *enrollment.Device
 	device.ID = response.DeviceID
+	device.Enrollment = nil
 	return &device, nil
 }
