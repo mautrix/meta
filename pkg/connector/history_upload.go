@@ -185,6 +185,9 @@ func (q *historyUploadQueue) Stop() {
 		q.stop = nil
 	}
 	q.items = nil
+	q.failures = 0
+	q.pausedUntil = time.Time{}
+	q.disabled = false
 }
 
 func (q *historyUploadQueue) run(ctx context.Context, wake <-chan struct{}) {
