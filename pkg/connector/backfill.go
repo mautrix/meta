@@ -410,7 +410,9 @@ func (m *MetaClient) wrapBackfillEvents(ctx context.Context, portal *bridgev2.Po
 		msgID := metaid.MakeFBMessageID(msg.MessageId)
 		converted, err := m.Main.MsgConv.ToMatrix(ctx, portal, m.Client, m.UserLogin, intent, msgID, msg)
 		if err != nil {
-			if !errors.Is(err, bridgev2.ErrIgnoringRemoteEvent) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			} else if !errors.Is(err, bridgev2.ErrIgnoringRemoteEvent) {
 				log.Warn().Err(err).Msg("Failed to convert backfill message")
 			} else if msg.PollEventType == table.PollEventVote {
 				deferredPollVotes = append(deferredPollVotes, msg)

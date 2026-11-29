@@ -286,9 +286,14 @@ func (m *MetaClient) fetchEncryptedCatchup(ctx context.Context, params bridgev2.
 	}
 	response.Messages = sortArchiveMessages(ctx, response.Messages)
 	if readState.lastActivity > meta.CheckedActivityTS {
-		meta.CheckedActivityTS = readState.lastActivity
-		if err := params.Portal.Save(ctx); err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to save checked thread activity")
+		response.CompleteCallback = func() {
+			meta := params.Portal.Metadata.(*metaid.PortalMetadata)
+			if readState.lastActivity > meta.CheckedActivityTS {
+				meta.CheckedActivityTS = readState.lastActivity
+				if err := params.Portal.Save(ctx); err != nil {
+					zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to save checked thread activity")
+				}
+			}
 		}
 	}
 	return response, nil
