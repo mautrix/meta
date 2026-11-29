@@ -48,6 +48,7 @@ type MetaClient struct {
 	backfillCollectors   map[int64]*BackfillCollector
 	historyReadStates    *exsync.Map[int64, historyReadState]
 	backfillLock         sync.Mutex
+	historyEpochsLock    sync.Mutex
 	mediaRefreshLock     exsync.KeyedMutex[int64]
 	connectLock          sync.Mutex
 	pushRegistrationLock sync.Mutex
@@ -157,7 +158,6 @@ func (m *MetaClient) Connect(ctx context.Context) {
 }
 
 func (m *MetaClient) connect(ctx context.Context) {
-	m.historyReadStates.Clear()
 	if m.metaState.StateEvent == "" && m.waState.StateEvent == "" {
 		// Ensure both states start at CONNECTING now
 		m.metaState.StateEvent = status.StateConnecting
