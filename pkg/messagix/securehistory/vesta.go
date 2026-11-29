@@ -116,7 +116,7 @@ func (c *Client) RecoverPIN(ctx context.Context, backup *Backup, pin []byte) (*R
 		"VestaServerGraphQLLoginProviderInitQuery", "fbid_based_auth_layer_vesta_login_init",
 		map[string]any{"request": variables})
 	var gqlErr *types.GraphQLError
-	if errors.As(err, &gqlErr) && !gqlErr.RequiresReauth && !gqlErr.IsTransient {
+	if errors.As(err, &gqlErr) && gqlErr.Summary == "Query Error" {
 		return nil, fmt.Errorf("%w: %w", ErrRecoveryUnavailable, err)
 	} else if err != nil {
 		return nil, err

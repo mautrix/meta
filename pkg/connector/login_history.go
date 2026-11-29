@@ -71,10 +71,12 @@ func historyPINStep(instructions l10n.Message) *bridgev2.LoginStep {
 func (m *MessengerHistoryLogin) startHistory(ctx context.Context, complete *bridgev2.LoginStep) (*bridgev2.LoginStep, error) {
 	m.historyComplete = complete
 	client := complete.CompleteParams.UserLogin.Client.(*MetaClient)
-	if client.canBackfillEncrypted() || !client.Main.Config.E2EEBackfill || client.LoginMeta.HistorySkipped {
+	if client.canBackfillEncrypted() || !client.Main.Config.E2EEBackfill {
 		return complete, nil
 	} else if client.historyDevice() != nil {
 		return historyRestoreStep(msgStepHistoryUnconfirmedInstructions.Message()), nil
+	} else if client.LoginMeta.HistorySkipped {
+		return complete, nil
 	}
 	return historyRestoreStep(msgStepHistoryRestoreInstructions.Message()), nil
 }
@@ -120,6 +122,7 @@ func (m *MessengerHistoryLogin) lookupHistory(ctx context.Context, client *MetaC
 func (m *MessengerHistoryLogin) skipHistory(ctx context.Context, client *MetaClient) (*bridgev2.LoginStep, error) {
 	client.backfillLock.Lock()
 	client.LoginMeta.HistorySkipped = true
+	client.LoginMeta.HistoryDevice = nil
 	err := client.UserLogin.Save(ctx)
 	client.backfillLock.Unlock()
 	if err != nil {
