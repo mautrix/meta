@@ -222,16 +222,16 @@ func (q *historyUploadQueue) next(ctx context.Context) []*historyUpload {
 
 func (q *historyUploadQueue) upload(ctx context.Context, batch []*historyUpload) {
 	log := zerolog.Ctx(ctx)
-	ctx, cancel := context.WithTimeout(ctx, historyUploadTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, historyUploadTimeout)
 	defer cancel()
 	client := batch[0].client
 	userIDs := make([]int64, 0, len(batch)*2)
 	for _, item := range batch {
 		userIDs = append(userIDs, item.msg.SenderID, item.msg.OtherUserID)
 	}
-	recipients, err := q.getRecipients(ctx, client, userIDs)
+	recipients, err := q.getRecipients(reqCtx, client, userIDs)
 	if err != nil {
-		q.handleFailure(log, err)
+		q.handleFailure(ctx, err)
 		return
 	}
 	msgs := make([]*securehistory.MinosSentMessage, len(batch))
@@ -245,9 +245,9 @@ func (q *historyUploadQueue) upload(ctx context.Context, batch []*historyUpload)
 		}
 		msgs[i] = item.msg
 	}
-	result, err := client.UploadSentMessages(ctx, msgs)
+	result, err := client.UploadSentMessages(reqCtx, msgs)
 	if err != nil {
-		q.handleFailure(log, err)
+		q.handleFailure(ctx, err)
 		return
 	}
 	var retry []*historyUpload
@@ -267,6 +267,9 @@ func (q *historyUploadQueue) upload(ctx context.Context, batch []*historyUpload)
 	}
 	q.lock.Lock()
 	defer q.lock.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	if slices.Contains(result.Errors, nil) {
 		q.failures = 0
 	}
@@ -274,7 +277,7 @@ func (q *historyUploadQueue) upload(ctx context.Context, batch []*historyUpload)
 		for _, userID := range userIDs {
 			delete(q.keys, userID)
 		}
-		if len(retry) > 0 && ctx.Err() == nil {
+		if len(retry) > 0 {
 			q.items = append(retry, q.items...)
 		}
 	}
@@ -320,12 +323,13 @@ func (q *historyUploadQueue) getRecipients(ctx context.Context, client *securehi
 	return recipients, nil
 }
 
-func (q *historyUploadQueue) handleFailure(log *zerolog.Logger, err error) {
-	if errors.Is(err, context.Canceled) {
-		return
-	}
+func (q *historyUploadQueue) handleFailure(ctx context.Context, err error) {
 	q.lock.Lock()
 	defer q.lock.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	log := zerolog.Ctx(ctx)
 	var gqlErr *types.GraphQLError
 	if errors.Is(err, httpclient.ErrTokenInvalidated) || errors.Is(err, types.ErrPleaseLogIn) || isMetaAccountError(err) || (errors.As(err, &gqlErr) && gqlErr.RequiresReauth) {
 		q.disabled = true
