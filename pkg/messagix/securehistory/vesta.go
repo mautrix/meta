@@ -116,7 +116,7 @@ func (c *Client) RecoverPIN(ctx context.Context, backup *Backup, pin []byte) (*R
 		"VestaServerGraphQLLoginProviderInitQuery", "fbid_based_auth_layer_vesta_login_init",
 		map[string]any{"request": variables})
 	var gqlErr *types.GraphQLError
-	if errors.As(err, &gqlErr) {
+	if errors.As(err, &gqlErr) && !gqlErr.RequiresReauth && !gqlErr.IsTransient {
 		return nil, fmt.Errorf("%w: %w", ErrRecoveryUnavailable, err)
 	} else if err != nil {
 		return nil, err
@@ -170,6 +170,10 @@ func (c *Client) RecoverPIN(ctx context.Context, backup *Backup, pin []byte) (*R
 }
 
 func request[T any](ctx context.Context, client *httpclient.HTTPClient, name, field string, variables any) (*T, error) {
+	return requestPartial[T](ctx, client, name, field, variables, false)
+}
+
+func requestPartial[T any](ctx context.Context, client *httpclient.HTTPClient, name, field string, variables any, allowErrors bool) (*T, error) {
 	response, body, err := client.MakeGraphQLRequest(ctx, name, variables)
 	if err != nil {
 		return nil, fmt.Errorf("%s failed: %w", name, err)
@@ -185,7 +189,7 @@ func request[T any](ctx context.Context, client *httpclient.HTTPClient, name, fi
 	}
 	data, ok := envelope.Data[field]
 	hasData := ok && !bytes.Equal(data, []byte("null"))
-	if err = envelope.AsError(); err != nil && (envelope.ErrorCode != 0 || !hasData) {
+	if err = envelope.AsError(); err != nil && (!allowErrors || envelope.ErrorCode != 0 || !hasData) {
 		return nil, fmt.Errorf("%s failed: %w", name, err)
 	} else if err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Str("graphql_method", name).Msg("Ignoring GraphQL errors next to response data")
