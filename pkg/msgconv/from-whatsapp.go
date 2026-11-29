@@ -847,6 +847,7 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 			cm.Disappear.Type = event.DisappearingTypeNone
 		}
 		meta := portal.Metadata.(*metaid.PortalMetadata)
+		isBackfill, _ := ctx.Value(mediadl.ContextKeyBackfill).(bool)
 		if evt.Message != nil && cm.Disappear != portal.Disappear && disappear.EphemeralSettingTimestamp != nil && *disappear.EphemeralSettingTimestamp > meta.EphemeralSettingTimestamp {
 			meta.EphemeralSettingTimestamp = *disappear.EphemeralSettingTimestamp
 			portal.UpdateDisappearingSetting(ctx, cm.Disappear, bridgev2.UpdateDisappearingSettingOpts{
@@ -854,7 +855,7 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 				Timestamp:  evt.Info.Timestamp,
 				Implicit:   true,
 				Save:       true,
-				SendNotice: true,
+				SendNotice: !isBackfill,
 			})
 		}
 	}
