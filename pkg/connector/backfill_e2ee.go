@@ -106,7 +106,7 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
 		content := decoded.GetConsumerApplication().GetPayload().GetContent()
 		if reaction := content.GetReactionMessage(); reaction != nil {
 			if target := reaction.GetKey().GetID(); target != "" && target != parent.Info.ID {
-				log.Warn().Str("supplemental_key", key).Str("target_id", target).Msg("Skipping Messenger archive reaction for a different message")
+				log.Debug().Str("supplemental_key", key).Str("target_id", target).Msg("Skipping Messenger archive reaction for a different message")
 				continue
 			}
 			actor := decoded.Info.Sender.User
@@ -116,7 +116,7 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
 			}
 		} else if edit := content.GetEditMessage(); edit != nil {
 			if target := edit.GetKey().GetID(); target != "" && target != parent.Info.ID {
-				log.Warn().Str("supplemental_key", key).Str("target_id", target).Msg("Skipping Messenger archive edit for a different message")
+				log.Debug().Str("supplemental_key", key).Str("target_id", target).Msg("Skipping Messenger archive edit for a different message")
 				continue
 			} else if decoded.Info.Sender != parent.Info.Sender || edit.GetMessage() == nil {
 				log.Warn().Str("supplemental_key", key).Msg("Skipping invalid Messenger archive edit")
@@ -126,6 +126,12 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
 				latestEdit = edit
 				editTimestampMS = timestampMS
 			}
+		} else if revoke := decoded.GetConsumerApplication().GetPayload().GetApplicationData().GetRevoke(); revoke != nil {
+			target := revoke.GetKey().GetID()
+			if target == "" || target == parent.Info.ID {
+				return nil, nil
+			}
+			log.Debug().Str("supplemental_key", key).Str("target_id", target).Msg("Skipping Messenger archive revoke for a different message")
 		} else if content.GetPollUpdateMessage() != nil && parent.GetConsumerApplication().GetPayload().GetContent().GetPollCreationMessage() != nil {
 			continue
 		} else if armadillo := decoded.GetArmadillo(); armadillo != nil && (armadillo.GetPayload().GetContent() == nil || armadillo.GetPayload().GetContent().GetRavenActionNotifMessage() != nil) {
@@ -143,12 +149,15 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
 		}
 	}
 	if latestEdit != nil {
-		switch media := parent.GetConsumerApplication().GetPayload().GetContent().GetContent().(type) {
-		case *waConsumerApplication.ConsumerApplication_Content_ImageMessage:
-			media.ImageMessage.Caption = latestEdit.GetMessage()
-		case *waConsumerApplication.ConsumerApplication_Content_VideoMessage:
-			media.VideoMessage.Caption = latestEdit.GetMessage()
-		default:
+		parentContent := parent.GetConsumerApplication().GetPayload().GetContent()
+		if image := parentContent.GetImageMessage(); image != nil {
+			image.Caption = latestEdit.GetMessage()
+		} else if video := parentContent.GetVideoMessage(); video != nil {
+			video.Caption = latestEdit.GetMessage()
+		} else if parentContent.GetMessageText() == nil && parentContent.GetExtendedTextMessage() == nil {
+			log.Debug().Str("content_type", fmt.Sprintf("%T", parentContent.GetContent())).Msg("Ignoring Messenger archive edit for non-text message")
+			latestEdit = nil
+		} else {
 			parent.Message = &waConsumerApplication.ConsumerApplication{
 				Payload: &waConsumerApplication.ConsumerApplication_Payload{
 					Payload: &waConsumerApplication.ConsumerApplication_Payload_Content{

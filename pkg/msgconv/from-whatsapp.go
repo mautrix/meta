@@ -848,14 +848,14 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 		}
 		meta := portal.Metadata.(*metaid.PortalMetadata)
 		isBackfill, _ := ctx.Value(mediadl.ContextKeyBackfill).(bool)
-		if evt.Message != nil && cm.Disappear != portal.Disappear && disappear.EphemeralSettingTimestamp != nil && *disappear.EphemeralSettingTimestamp > meta.EphemeralSettingTimestamp {
+		if !isBackfill && evt.Message != nil && cm.Disappear != portal.Disappear && disappear.EphemeralSettingTimestamp != nil && *disappear.EphemeralSettingTimestamp > meta.EphemeralSettingTimestamp {
 			meta.EphemeralSettingTimestamp = *disappear.EphemeralSettingTimestamp
 			portal.UpdateDisappearingSetting(ctx, cm.Disappear, bridgev2.UpdateDisappearingSettingOpts{
 				Sender:     intent,
 				Timestamp:  evt.Info.Timestamp,
 				Implicit:   true,
 				Save:       true,
-				SendNotice: !isBackfill,
+				SendNotice: true,
 			})
 		}
 	}
