@@ -93,8 +93,8 @@ type MinosSentMessage struct {
 }
 
 type MinosUploadResult struct {
-	Errors           []error
-	OutdatedContacts []int64
+	Errors       []error
+	KeysOutdated bool
 }
 
 var ErrMissingOwnMinosKey = errors.New("own Minos mailbox key not found")
@@ -181,9 +181,7 @@ type minosUploadResponse struct {
 			ErrorCode any    `json:"error_code"`
 		} `json:"mek_registration_results"`
 		OutdatedContactKeys *struct {
-			Contacts []struct {
-				FBID json.Number `json:"fbid"`
-			} `json:"update_response_params"`
+			Contacts []json.RawMessage `json:"update_response_params"`
 		} `json:"update_outdated_contact_minos_keys"`
 	} `json:"labyrinth_1_1"`
 }
@@ -345,13 +343,7 @@ func (c *Client) UploadSentMessages(ctx context.Context, msgs []*MinosSentMessag
 	} else if resp == nil || resp.Labyrinth == nil || !resp.Labyrinth.Success {
 		return nil, errors.New("history upload was not accepted")
 	}
-	if outdated := resp.Labyrinth.OutdatedContactKeys; outdated != nil {
-		for _, contact := range outdated.Contacts {
-			if id, err := contact.FBID.Int64(); err == nil {
-				result.OutdatedContacts = append(result.OutdatedContacts, id)
-			}
-		}
-	}
+	result.KeysOutdated = resp.Labyrinth.OutdatedContactKeys != nil && len(resp.Labyrinth.OutdatedContactKeys.Contacts) > 0
 	registrations := make(map[string]error, len(resp.Labyrinth.MEKRegistrationResults))
 	for _, registration := range resp.Labyrinth.MEKRegistrationResults {
 		if registration.Success {

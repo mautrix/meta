@@ -137,8 +137,9 @@ func (m *MetaClient) newHistoryUploadMessage(
 }
 
 type historyUpload struct {
-	client *securehistory.Client
-	msg    *securehistory.MinosSentMessage
+	client  *securehistory.Client
+	msg     *securehistory.MinosSentMessage
+	retried bool
 }
 
 type cachedMinosRecipient struct {
@@ -210,7 +211,8 @@ func (q *historyUploadQueue) next(ctx context.Context) []*historyUpload {
 	for n < len(q.items) && n < historyUploadBatchSize && q.items[n].msg.DeletedID == "" && *q.items[n].client == *q.items[0].client {
 		n++
 	}
-	batch := q.items[:n:n]
+	batch := slices.Clone(q.items[:n])
+	clear(q.items[:n])
 	q.items = q.items[n:]
 	return batch
 }
@@ -232,10 +234,11 @@ func (q *historyUploadQueue) upload(ctx context.Context, batch []*historyUpload)
 	msgs := make([]*securehistory.MinosSentMessage, len(batch))
 	for i, item := range batch {
 		item.msg.Recipients = nil
-		for _, userID := range []int64{item.msg.SenderID, item.msg.OtherUserID} {
-			if recipient := recipients[userID]; recipient != nil {
-				item.msg.Recipients = append(item.msg.Recipients, *recipient)
-			}
+		if recipient := recipients[item.msg.SenderID]; recipient != nil {
+			item.msg.Recipients = append(item.msg.Recipients, *recipient)
+		}
+		if recipient := recipients[item.msg.OtherUserID]; recipient != nil && item.msg.OtherUserID != item.msg.SenderID {
+			item.msg.Recipients = append(item.msg.Recipients, *recipient)
 		}
 		msgs[i] = item.msg
 	}
@@ -244,17 +247,32 @@ func (q *historyUploadQueue) upload(ctx context.Context, batch []*historyUpload)
 		q.handleFailure(log, err)
 		return
 	}
-	q.lock.Lock()
-	q.failures = 0
-	for _, userID := range result.OutdatedContacts {
-		delete(q.keys, userID)
-	}
-	q.lock.Unlock()
+	var retry []*historyUpload
 	for i, err := range result.Errors {
-		if err != nil {
+		switch {
+		case result.KeysOutdated && !batch[i].retried && !errors.Is(err, securehistory.ErrMissingOwnMinosKey):
+			batch[i].retried = true
+			retry = append(retry, batch[i])
+			log.Debug().AnErr("upload_error", err).Str("message_id", msgs[i].MessageID).Msg("Retrying encrypted history upload with refreshed keys")
+		case errors.Is(err, securehistory.ErrMissingOwnMinosKey):
+			log.Debug().Str("message_id", msgs[i].MessageID).Msg("Not uploading sent message to encrypted history without own Minos key")
+		case err != nil:
 			log.Warn().Err(err).Str("message_id", msgs[i].MessageID).Msg("Failed to upload sent message to encrypted history")
-		} else {
+		default:
 			log.Debug().Str("message_id", msgs[i].MessageID).Msg("Uploaded sent message to encrypted history")
+		}
+	}
+	q.lock.Lock()
+	defer q.lock.Unlock()
+	if slices.Contains(result.Errors, nil) {
+		q.failures = 0
+	}
+	if result.KeysOutdated {
+		for _, userID := range userIDs {
+			delete(q.keys, userID)
+		}
+		if len(retry) > 0 && ctx.Err() == nil {
+			q.items = append(retry, q.items...)
 		}
 	}
 }
