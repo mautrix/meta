@@ -1,8 +1,10 @@
 package connector
 
 import (
+	"slices"
 	"strings"
 
+	"go.mau.fi/util/l10n"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -73,12 +75,20 @@ var cmdResetHistory = &commands.FullHandler{
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionAuth,
 		Description: "Forget the encrypted Messenger chat history setup so it can be restored again",
+		Args:        "[--force]",
 	},
 	RequiresLogin: true,
 }
 
 func getHistoryClient(ce *commands.Event) *MetaClient {
-	for _, login := range ce.User.GetUserLogins() {
+	logins := ce.User.GetUserLogins()
+	slices.SortFunc(logins, func(a, b *bridgev2.UserLogin) int {
+		return strings.Compare(string(a.ID), string(b.ID))
+	})
+	if defaultLogin := ce.User.GetDefaultLogin(); defaultLogin != nil {
+		logins = append([]*bridgev2.UserLogin{defaultLogin}, logins...)
+	}
+	for _, login := range logins {
 		if client, ok := login.Client.(*MetaClient); ok && client.LoginMeta.Platform.IsMessenger() && client.Main.Config.E2EEBackfill {
 			return client
 		}
@@ -99,6 +109,9 @@ func fnRestoreHistory(ce *commands.Event) {
 	} else if client.canBackfillEncrypted() {
 		ce.Reply("Encrypted chat history is already restored")
 		return
+	} else if !client.IsLoggedIn() {
+		ce.Reply("Log in to Messenger again before restoring encrypted chat history")
+		return
 	}
 	login := &MessengerHistoryLogin{historyRelogin: true, historyComplete: &bridgev2.LoginStep{
 		Type:           bridgev2.LoginStepTypeComplete,
@@ -108,21 +121,33 @@ func fnRestoreHistory(ce *commands.Event) {
 	if err == nil && step.StepID == historyPINStepID {
 		step, err = login.SubmitUserInput(ce.Ctx, map[string]string{"pin": strings.Join(ce.Args, "")})
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		ce.Reply("Failed to restore encrypted chat history: %v", err)
-	} else if client.canBackfillEncrypted() {
+	case step.Type == bridgev2.LoginStepTypeComplete && !step.Instructions.IsZero():
+		ce.Reply("%s", step.Instructions.String())
+	case step.Type == bridgev2.LoginStepTypeComplete && client.canBackfillEncrypted():
 		ce.Reply("Restored encrypted chat history")
-	} else if !step.Instructions.IsZero() {
+	case step.Type == bridgev2.LoginStepTypeComplete:
+		ce.Reply("No encrypted chat history backup found")
+	case step.Instructions.Key == msgStepHistoryUnconfirmedInstructions.Message().Key:
+		ce.Reply("Messenger hasn't confirmed the history setup yet. Try again later, or use `$cmdprefix reset-history` to start over.")
+	case step.Instructions.Key == msgStepHistoryPINWrongInstructions.Render(l10n.Params{"attempts": 1}).Key:
 		message, _, _ := strings.Cut(step.Instructions.String(), "\n\n")
 		ce.Reply("%s", message)
-	} else {
-		ce.Reply("No encrypted chat history backup found")
+	case step.Instructions.Key == msgStepHistoryPINInvalidInstructions.Message().Key:
+		ce.Reply("Enter your six-digit PIN or 40-character recovery code")
+	default:
+		ce.Reply("Failed to restore encrypted chat history, try again later")
 	}
 }
 
 func fnResetHistory(ce *commands.Event) {
 	client := getHistoryClient(ce)
 	if client == nil {
+		return
+	} else if client.canBackfillEncrypted() && (len(ce.Args) == 0 || ce.Args[0] != "--force") {
+		ce.Reply("Encrypted chat history is already restored. Use `$cmdprefix reset-history --force` to forget it anyway. The history device stays on your Messenger account.")
 		return
 	}
 	client.backfillLock.Lock()

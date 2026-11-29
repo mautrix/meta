@@ -35,6 +35,8 @@ const historyPINStepID = "fi.mau.meta.history_pin"
 var historyPINPattern = regexp.MustCompile(`^(?:[0-9]{6}|[0-9A-Za-z]{40})$`)
 var historyPINCleaner = strings.NewReplacer(" ", "", "-", "")
 
+const historyPINFieldPattern = `^[0-9A-Za-z \-]{6,60}$`
+
 func historyRestoreStep(instructions l10n.Message) *bridgev2.LoginStep {
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
@@ -65,6 +67,7 @@ func historyPINStep(instructions l10n.Message) *bridgev2.LoginStep {
 				ID:        "pin",
 				Name:      msgFieldPINName.Message(),
 				Optional:  true,
+				Pattern:   historyPINFieldPattern,
 				MinLength: 6,
 			}},
 		},
@@ -85,9 +88,9 @@ func (m *MessengerHistoryLogin) startHistory(ctx context.Context, complete *brid
 }
 
 func (m *MessengerHistoryLogin) confirmHistory(ctx context.Context, client *MetaClient, device *securehistory.Device) (*bridgev2.LoginStep, error) {
-	_, _, err := waitForHistoryE2EE(ctx, client)
+	cli, _, err := waitForHistoryE2EE(ctx, client)
 	if err == nil {
-		err = m.addHistoryDevice(ctx, client, &securehistory.Enrollment{Device: device, Info: device.Enrollment})
+		err = m.addHistoryDevice(ctx, client, cli, &securehistory.Enrollment{Device: device, Info: device.Enrollment})
 	}
 	if err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to confirm Messenger encrypted history enrollment")
@@ -183,28 +186,39 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	return m.finishHistory(ctx)
 }
 
+type historyAccountError struct {
+	err   error
+	state status.BridgeStateErrorCode
+	resp  bridgev2.RespError
+}
+
+var historyAccountErrors = []historyAccountError{
+	{httpclient.ErrCheckpointRequired, FBCheckpointRequired, loginerrors.Checkpoint},
+	{httpclient.ErrConsentRequired, FBConsentRequired, loginerrors.Consent},
+	{httpclient.ErrChallengeRequired, FBChallengeRequired, loginerrors.Challenge},
+}
+
 func (m *MessengerHistoryLogin) abortLogin(ctx context.Context, client *MetaClient, err error) error {
 	state := status.BridgeState{StateEvent: status.StateBadCredentials, Error: MetaCookieRemoved}
-	prev := client.UserLogin.BridgeState.GetPrevUnsent()
-	switch {
-	case client.permanentErrored.Load() && prev.StateEvent == status.StateBadCredentials:
+	if prev := client.UserLogin.BridgeState.GetPrevUnsent(); client.permanentErrored.Load() && prev.StateEvent == status.StateBadCredentials {
 		state = prev
-	case errors.Is(err, httpclient.ErrCheckpointRequired):
-		state.Error = FBCheckpointRequired
-	case errors.Is(err, httpclient.ErrConsentRequired):
-		state.Error = FBConsentRequired
-	case !errors.Is(err, types.ErrPleaseLogIn) && !errors.Is(err, httpclient.ErrTokenInvalidated):
-		return nil
+	} else {
+		for _, accountErr := range historyAccountErrors {
+			if errors.Is(err, accountErr.err) {
+				state.Error = accountErr.state
+				state.UserAction = status.UserActionRestart
+				state.Info = map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)}
+				break
+			}
+		}
+		if state.Error == MetaCookieRemoved && !errors.Is(err, types.ErrPleaseLogIn) && !errors.Is(err, httpclient.ErrTokenInvalidated) {
+			return nil
+		}
 	}
 	respErr := loginerrors.TokenInvalidated
-	if state.Error == FBCheckpointRequired || state.Error == FBConsentRequired {
-		respErr = loginerrors.Checkpoint
-		if state.Error == FBConsentRequired {
-			respErr = loginerrors.Consent
-		}
-		if state.UserAction == "" {
-			state.UserAction = status.UserActionRestart
-			state.Info = map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)}
+	for _, accountErr := range historyAccountErrors {
+		if state.Error == accountErr.state {
+			respErr = accountErr.resp
 		}
 	}
 	if !m.historyRelogin {
@@ -216,10 +230,10 @@ func (m *MessengerHistoryLogin) abortLogin(ctx context.Context, client *MetaClie
 	if state.Error == MetaCookieRemoved {
 		client.Client = nil
 		client.LoginMeta.Cookies = nil
+		client.LoginMeta.HistorySkipped = true
 	} else {
 		client.permanentErrored.Store(true)
 	}
-	client.LoginMeta.HistorySkipped = true
 	err = client.UserLogin.Save(ctx)
 	client.backfillLock.Unlock()
 	client.UserLogin.BridgeState.Send(state)
@@ -267,7 +281,7 @@ func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *Meta
 	}
 	history := cli.GetSecureHistoryClient()
 	code := pin
-	if len(pin) != 6 {
+	if len(pin) == 40 {
 		client.UserLogin.Log.Info().Msg("Restoring Messenger encrypted history with a recovery code")
 	} else if recovery, err := history.RecoverPIN(ctx, m.historyBackup, pin); err != nil {
 		return err
@@ -295,19 +309,13 @@ func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *Meta
 		return err
 	}
 	client.backfillLock.Unlock()
-	return m.addHistoryDevice(ctx, client, enrollment)
+	return m.addHistoryDevice(ctx, client, cli, enrollment)
 }
 
-func (m *MessengerHistoryLogin) addHistoryDevice(ctx context.Context, client *MetaClient, enrollment *securehistory.Enrollment) error {
+func (m *MessengerHistoryLogin) addHistoryDevice(ctx context.Context, client *MetaClient, cli *messagix.Client, enrollment *securehistory.Enrollment) error {
 	if enrollment.Info == nil {
 		client.UserLogin.Log.Warn().Msg("Dropping unconfirmed Messenger history enrollment without request info")
 		return m.dropHistoryDevice(ctx, client, errors.New("history enrollment is unconfirmed"))
-	}
-	client.e2eeConnectLock.Lock()
-	cli := client.Client
-	client.e2eeConnectLock.Unlock()
-	if cli == nil {
-		return fmt.Errorf("%w: logged out while confirming history enrollment", httpclient.ErrTokenInvalidated)
 	}
 	device, err := cli.GetSecureHistoryClient().AddDevice(ctx, enrollment)
 	if err != nil {
