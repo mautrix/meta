@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -117,7 +118,7 @@ func (m *MetaConnector) Download(ctx context.Context, mediaID networkid.MediaID,
 		return &mediaproxy.GetMediaResponseFile{
 			Callback: func(f *os.File) (*mediaproxy.FileMeta, error) {
 				err := e2eeClient.DownloadToFile(ctx, info, f)
-				if info.ObjectID != "" && (errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410)) {
+				if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) && client.canBackfillEncrypted() {
 					path, refreshErr := m.refreshArchiveMediaPath(ctx, client, msg, info)
 					if refreshErr != nil {
 						zerolog.Ctx(ctx).Warn().Err(refreshErr).AnErr("original_error", err).Msg("Failed to refresh encrypted media path from secure history")
@@ -397,12 +398,40 @@ func (m *MetaConnector) refreshArchiveMediaPath(
 	msg *database.Message,
 	info *msgconv.DirectMediaWhatsApp,
 ) (string, error) {
-	if !client.canBackfillEncrypted() {
-		return "", fmt.Errorf("secure history is not enabled")
+	waMsgID, ok := metaid.ParseMessageID(msg.ID).(metaid.ParsedWAMessageID)
+	if !ok {
+		return "", fmt.Errorf("not a WhatsApp message ID: %s", msg.ID)
 	}
 	threadKey := metaid.ParseFBPortalID(msg.Room.ID)
 	client.mediaRefreshLock.Lock(threadKey)
 	defer client.mediaRefreshLock.Unlock(threadKey)
+	if path := m.getStoredWhatsAppMediaPath(ctx, msg); path != "" && path != info.DirectPath {
+		return path, nil
+	}
+	page, err := client.Client.GetSecureHistoryClient().FetchMessages(ctx, client.historyDevice(), string(msg.Room.ID), true, msg.Timestamp.Add(time.Minute).UnixMilli(), 100)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch secure history: %w", err)
+	}
+	var path string
+	for _, archived := range page.Messages {
+		if archived == nil {
+			continue
+		}
+		for _, attachment := range archived.Attachments {
+			if attachment.URL == "" {
+				continue
+			} else if info.ObjectID != "" && attachment.ObjectID == info.ObjectID {
+				path = attachment.URL
+			} else if info.ObjectID == "" && archived.ID == waMsgID.ID && len(archived.Attachments) == 1 {
+				path = attachment.URL
+			}
+		}
+	}
+	if path == "" {
+		return "", fmt.Errorf("attachment not found in secure history")
+	} else if path == info.DirectPath || !strings.HasPrefix(path, "/") {
+		return "", fmt.Errorf("secure history did not return a new media path")
+	}
 	current, err := m.Bridge.DB.Message.GetPartByID(ctx, msg.Room.Receiver, msg.ID, msg.PartID)
 	if err != nil {
 		return "", err
@@ -413,26 +442,6 @@ func (m *MetaConnector) refreshArchiveMediaPath(
 	var stored msgconv.DirectMediaWhatsApp
 	if err = json.Unmarshal(meta.DirectMediaMeta, &stored); err != nil {
 		return "", err
-	} else if stored.DirectPath != info.DirectPath {
-		return stored.DirectPath, nil
-	}
-	page, err := client.Client.GetSecureHistoryClient().FetchMessages(ctx, client.historyDevice(), string(msg.Room.ID), true, msg.Timestamp.Add(time.Second).UnixMilli(), 20)
-	if err != nil {
-		return "", fmt.Errorf("failed to fetch secure history: %w", err)
-	}
-	var path string
-	for _, archived := range page.Messages {
-		if archived == nil {
-			continue
-		}
-		for _, attachment := range archived.Attachments {
-			if attachment.ObjectID == info.ObjectID && attachment.URL != "" {
-				path = attachment.URL
-			}
-		}
-	}
-	if path == "" || path == info.DirectPath {
-		return "", fmt.Errorf("attachment not found in secure history")
 	}
 	stored.DirectPath = path
 	meta.DirectMediaMeta, err = json.Marshal(&stored)
@@ -442,4 +451,20 @@ func (m *MetaConnector) refreshArchiveMediaPath(
 		return "", fmt.Errorf("failed to save refreshed media path: %w", err)
 	}
 	return path, nil
+}
+
+func (m *MetaConnector) getStoredWhatsAppMediaPath(ctx context.Context, msg *database.Message) string {
+	current, err := m.Bridge.DB.Message.GetPartByID(ctx, msg.Room.Receiver, msg.ID, msg.PartID)
+	if err != nil || current == nil {
+		return ""
+	}
+	meta, ok := current.Metadata.(*metaid.MessageMetadata)
+	if !ok || meta.DirectMediaMeta == nil {
+		return ""
+	}
+	var stored msgconv.DirectMediaWhatsApp
+	if json.Unmarshal(meta.DirectMediaMeta, &stored) != nil {
+		return ""
+	}
+	return stored.DirectPath
 }
