@@ -125,6 +125,7 @@ type DirectMediaWhatsApp struct {
 	SHA256     []byte              `json:"sha256"`
 	EncSHA256  []byte              `json:"enc_sha256"`
 	DirectPath string              `json:"direct_path"`
+	ObjectID   string              `json:"object_id,omitempty"`
 }
 
 func (f *DirectMediaWhatsApp) GetDirectPath() string {
@@ -264,6 +265,7 @@ func (mc *MessageConverter) reuploadWhatsAppAttachment(
 			SHA256:     transport.Integral.FileSHA256,
 			EncSHA256:  transport.Integral.FileEncSHA256,
 			DirectPath: transport.GetIntegral().GetDirectPath(),
+			ObjectID:   transport.GetAncillary().GetObjectID(),
 		})
 		if err != nil {
 			return nil, err

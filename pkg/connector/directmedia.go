@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
+	"go.mau.fi/whatsmeow"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -107,13 +109,29 @@ func (m *MetaConnector) Download(ctx context.Context, mediaID networkid.MediaID,
 		if ul == nil || !ul.Client.IsLoggedIn() {
 			return nil, fmt.Errorf("%w: login %s not found for download", bridgev2.ErrNotLoggedIn, mediaInfo.UserID)
 		}
-		e2eeClient := ul.Client.(*MetaClient).E2EEClient
+		client := ul.Client.(*MetaClient)
+		e2eeClient := client.E2EEClient
 		if e2eeClient == nil {
 			return nil, fmt.Errorf("%w: e2ee client of %s not connected", bridgev2.ErrNotLoggedIn, mediaInfo.UserID)
 		}
 		return &mediaproxy.GetMediaResponseFile{
 			Callback: func(f *os.File) (*mediaproxy.FileMeta, error) {
-				return &mediaproxy.FileMeta{}, e2eeClient.DownloadToFile(ctx, info, f)
+				err := e2eeClient.DownloadToFile(ctx, info, f)
+				if info.ObjectID != "" && (errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410)) {
+					path, refreshErr := m.refreshArchiveMediaPath(ctx, client, msg, info)
+					if refreshErr != nil {
+						zerolog.Ctx(ctx).Warn().Err(refreshErr).AnErr("original_error", err).Msg("Failed to refresh encrypted media path from secure history")
+						return nil, err
+					}
+					info.DirectPath = path
+					if _, err = f.Seek(0, io.SeekStart); err != nil {
+						return nil, fmt.Errorf("failed to seek to start of media file: %w", err)
+					} else if err = f.Truncate(0); err != nil {
+						return nil, fmt.Errorf("failed to truncate media file: %w", err)
+					}
+					err = e2eeClient.DownloadToFile(ctx, info, f)
+				}
+				return &mediaproxy.FileMeta{}, err
 			},
 		}, nil
 	default:
@@ -371,4 +389,57 @@ func (m *MetaConnector) refreshBlobMedia(
 	}
 
 	return "", fmt.Errorf("target attachment not found in re-fetched messages")
+}
+
+func (m *MetaConnector) refreshArchiveMediaPath(
+	ctx context.Context,
+	client *MetaClient,
+	msg *database.Message,
+	info *msgconv.DirectMediaWhatsApp,
+) (string, error) {
+	if !client.canBackfillEncrypted() {
+		return "", fmt.Errorf("secure history is not enabled")
+	}
+	threadKey := metaid.ParseFBPortalID(msg.Room.ID)
+	client.mediaRefreshLock.Lock(threadKey)
+	defer client.mediaRefreshLock.Unlock(threadKey)
+	current, err := m.Bridge.DB.Message.GetPartByID(ctx, msg.Room.Receiver, msg.ID, msg.PartID)
+	if err != nil {
+		return "", err
+	} else if current == nil {
+		return "", fmt.Errorf("message not found")
+	}
+	meta := current.Metadata.(*metaid.MessageMetadata)
+	var stored msgconv.DirectMediaWhatsApp
+	if err = json.Unmarshal(meta.DirectMediaMeta, &stored); err != nil {
+		return "", err
+	} else if stored.DirectPath != info.DirectPath {
+		return stored.DirectPath, nil
+	}
+	page, err := client.Client.GetSecureHistoryClient().FetchMessages(ctx, client.historyDevice(), string(msg.Room.ID), true, msg.Timestamp.Add(time.Second).UnixMilli(), 20)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch secure history: %w", err)
+	}
+	var path string
+	for _, archived := range page.Messages {
+		if archived == nil {
+			continue
+		}
+		for _, attachment := range archived.Attachments {
+			if attachment.ObjectID == info.ObjectID && attachment.URL != "" {
+				path = attachment.URL
+			}
+		}
+	}
+	if path == "" || path == info.DirectPath {
+		return "", fmt.Errorf("attachment not found in secure history")
+	}
+	stored.DirectPath = path
+	meta.DirectMediaMeta, err = json.Marshal(&stored)
+	if err != nil {
+		return "", err
+	} else if err = m.Bridge.DB.Message.Update(ctx, current); err != nil {
+		return "", fmt.Errorf("failed to save refreshed media path: %w", err)
+	}
+	return path, nil
 }
