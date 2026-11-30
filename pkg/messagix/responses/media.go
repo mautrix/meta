@@ -249,8 +249,15 @@ type AchievementsInfo struct {
 	ShowAchievements      bool `json:"show_achievements,omitempty"`
 	NumEarnedAchievements any  `json:"num_earned_achievements,omitempty"`
 }
+type MusicConsumptionInfo struct {
+	ShouldMuteAudio           bool   `json:"should_mute_audio,omitempty"`
+	ShouldMuteAudioReasonType string `json:"should_mute_audio_reason_type,omitempty"`
+}
+type MusicInfo struct {
+	MusicConsumptionInfo MusicConsumptionInfo `json:"music_consumption_info,omitempty"`
+}
 type ClipsMetadata struct {
-	MusicInfo                    any                     `json:"music_info,omitempty"`
+	MusicInfo                    *MusicInfo              `json:"music_info,omitempty"`
 	OriginalSoundInfo            OriginalSoundInfo       `json:"original_sound_info,omitempty"`
 	AudioType                    string                  `json:"audio_type,omitempty"`
 	MusicCanonicalID             string                  `json:"music_canonical_id,omitempty"`
