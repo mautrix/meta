@@ -73,8 +73,9 @@ type Client struct {
 	streamControllerStopped   *exsync.Event
 	streamControllerConnected atomic.Bool
 
-	loadIndexLock sync.Mutex
-	lastReload    time.Time
+	loadIndexLock        sync.Mutex
+	lastReload           time.Time
+	lastViewerlessReload time.Time
 
 	noticeCheckLock sync.Mutex
 	lastNoticeCheck time.Time
@@ -168,6 +169,10 @@ func (c *Client) loadIndex(ctx context.Context) error {
 	moduleLoader := httpclient.NewModuleParser(c, c.http, c.configs)
 	moduleLoader.LS = nil
 	err := moduleLoader.Load(ctx, c.GetEndpoint("messages"))
+	if err == nil && c.cookies.IsLoggedIn() && !c.IsAuthenticated() {
+		c.lastViewerlessReload = time.Now()
+		err = ErrInboxMissingViewer
+	}
 	if err != nil {
 		if prevConfigs != nil {
 			c.configs = prevConfigs
@@ -178,9 +183,6 @@ func (c *Client) loadIndex(ctx context.Context) error {
 	authenticated := c.IsAuthenticated()
 	c.configs.Setup(authenticated)
 	c.lastReload = time.Now()
-	if !authenticated && c.cookies.IsLoggedIn() {
-		zerolog.Ctx(ctx).Warn().Msg("Inbox page didn't include the logged-in viewer")
-	}
 
 	state, err := c.DumpState()
 	if err != nil {
@@ -204,6 +206,8 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 			Time("last_reload", c.lastReload).
 			Msg("Not reloading again as last reload was recent")
 		return false, nil
+	} else if time.Since(c.lastViewerlessReload) < time.Minute {
+		return false, ErrInboxMissingViewer
 	}
 	err := c.loadIndex(ctx)
 	if err != nil {
@@ -312,6 +316,7 @@ const MaxCachedStateAge = 24 * time.Hour
 var ErrCachedStateTooOld = errors.New("cached state is too old")
 var ErrClientIsNil = errors.New("client is nil")
 var ErrMailboxMissing = errors.New("mailbox missing from response")
+var ErrInboxMissingViewer = errors.New("inbox page didn't include the logged-in viewer")
 
 func (c *Client) LoadState(state json.RawMessage) error {
 	if c == nil {
