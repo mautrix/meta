@@ -463,22 +463,26 @@ func LogVideoAudioInfo(ctx context.Context, item *responses.Items, videoURL stri
 		VencodeTag string `json:"vencode_tag"`
 	}
 	if parsedURL, err := url.Parse(videoURL); err == nil {
-		if efgJSON, err := base64.StdEncoding.DecodeString(parsedURL.Query().Get("efg")); err == nil {
+		efgB64 := strings.TrimRight(parsedURL.Query().Get("efg"), "=")
+		if efgJSON, err := base64.RawStdEncoding.DecodeString(efgB64); err == nil {
 			_ = json.Unmarshal(efgJSON, &efg)
 		}
 	}
-	var musicConsumption responses.MusicConsumptionInfo
-	if item.ClipsMetadata.MusicInfo != nil {
-		musicConsumption = item.ClipsMetadata.MusicInfo.MusicConsumptionInfo
+	var musicInfo struct {
+		MusicConsumptionInfo struct {
+			ShouldMuteAudio           any `json:"should_mute_audio"`
+			ShouldMuteAudioReasonType any `json:"should_mute_audio_reason_type"`
+		} `json:"music_consumption_info"`
 	}
+	_ = json.Unmarshal(item.ClipsMetadata.MusicInfo, &musicInfo)
 	zerolog.Ctx(ctx).Debug().
 		Str("media_id", item.Pk.String()).
 		Bool("has_audio", item.HasAudio).
 		Str("vencode_tag", efg.VencodeTag).
-		Bool("dash_has_audio", strings.Contains(item.VideoDashManifest, `contentType="audio"`)).
+		Bool("dash_has_audio", strings.Contains(item.VideoDashManifest, `mimeType="audio/`)).
 		Str("audio_type", item.ClipsMetadata.AudioType).
-		Bool("music_should_mute_audio", musicConsumption.ShouldMuteAudio).
-		Str("music_should_mute_audio_reason_type", musicConsumption.ShouldMuteAudioReasonType).
+		Any("music_should_mute_audio", musicInfo.MusicConsumptionInfo.ShouldMuteAudio).
+		Any("music_should_mute_audio_reason_type", musicInfo.MusicConsumptionInfo.ShouldMuteAudioReasonType).
 		Bool("original_sound_should_mute_audio", item.ClipsMetadata.OriginalSoundInfo.ShouldMuteAudio).
 		Msg("Picked XMA video version")
 }
