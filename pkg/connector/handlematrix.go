@@ -654,9 +654,13 @@ func (m *MetaClient) fetchHybridThreadKey(ctx context.Context, portal *bridgev2.
 		log.Warn().Err(err).Msg("Failed to get persisted hybrid thread key")
 	}
 	if fbThreadKey == 0 {
+		if !m.requestedHybridKeys.Add(threadJID) {
+			return
+		}
 		fbThreadKey, err = m.CreateWhatsAppDM(ctx, threadJID, bumpTS)
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to fetch hybrid thread key")
+			m.requestedHybridKeys.Remove(threadJID)
 			return
 		} else if fbThreadKey == 0 {
 			return
