@@ -471,7 +471,10 @@ func (m *MetaNativeLogin) completePhoneCookieLogin(ctx context.Context, strCooki
 		Bool("has_machine_id", knownDevice.MachineID != "").
 		Msg("Exchanging phone-login cookies for native session")
 	nativeCookies, nativeSession, err := m.SavedClient.MessengerLite.ExchangeCookiesForNativeSession(ctx, webCookies, device)
-	if m.Main.DB != nil && *device != knownDevice {
+	if m.Mode == types.MessengerLiteAndroid {
+		m.SavedClient.MessengerLite.SetLoginDevice(device)
+		m.saveLoginDevice(ctx)
+	} else if m.Main.DB != nil && *device != knownDevice {
 		if dbErr := m.Main.DB.PutMessengerLoginDevice(ctx, m.User.MXID, useragent.MessengerLiteAndroidAppID, *device); dbErr != nil {
 			log.Err(dbErr).Msg("Failed to save Messenger login device")
 		}
