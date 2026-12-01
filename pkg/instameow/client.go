@@ -76,6 +76,7 @@ type Client struct {
 	loadIndexLock        sync.Mutex
 	lastReload           time.Time
 	lastViewerlessReload time.Time
+	viewerlessBackoff    time.Duration
 
 	noticeCheckLock sync.Mutex
 	lastNoticeCheck time.Time
@@ -171,6 +172,7 @@ func (c *Client) loadIndex(ctx context.Context) error {
 	err := moduleLoader.Load(ctx, c.GetEndpoint("messages"))
 	if err == nil && c.cookies.IsLoggedIn() && !c.IsAuthenticated() {
 		c.lastViewerlessReload = time.Now()
+		c.viewerlessBackoff = min(max(c.viewerlessBackoff*2, time.Minute), 15*time.Minute)
 		err = ErrInboxMissingViewer
 	}
 	if err != nil {
@@ -183,6 +185,7 @@ func (c *Client) loadIndex(ctx context.Context) error {
 	authenticated := c.IsAuthenticated()
 	c.configs.Setup(authenticated)
 	c.lastReload = time.Now()
+	c.viewerlessBackoff = 0
 
 	state, err := c.DumpState()
 	if err != nil {
@@ -206,7 +209,7 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 			Time("last_reload", c.lastReload).
 			Msg("Not reloading again as last reload was recent")
 		return false, nil
-	} else if time.Since(c.lastViewerlessReload) < time.Minute {
+	} else if time.Since(c.lastViewerlessReload) < c.viewerlessBackoff {
 		return false, ErrInboxMissingViewer
 	}
 	err := c.loadIndex(ctx)
