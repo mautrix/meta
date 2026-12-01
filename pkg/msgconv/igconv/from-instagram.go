@@ -201,7 +201,7 @@ func (mc *MessageConverter) wrapText(ctx context.Context, text string, mentions 
 
 func (mc *MessageConverter) mutateWrappedAdminText(ctx context.Context, part *bridgev2.ConvertedMessagePart, msg *slidetypes.Message, content *slidetypes.MessageContentAdminText) {
 	switch msg.ContentType {
-	case "IG_VIDEO_CALL_XMAT":
+	case "IG_VIDEO_CALL_XMAT", "GROUP_POLL_XMAT":
 		// TODO include call metadata if possible
 	default:
 		part.DontBridge = true
