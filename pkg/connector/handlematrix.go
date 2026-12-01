@@ -579,6 +579,9 @@ func (m *MetaClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridg
 		Int("message_count", len(messages)).
 		Msg("Handling read receipt")
 	portalMeta := receipt.Portal.Metadata.(*metaid.PortalMetadata)
+	if portalMeta.FBThreadKey == 0 && portalMeta.ThreadType == table.ENCRYPTED_OVER_WA_ONE_TO_ONE && !receipt.Implicit && !receipt.Portal.MessageRequest {
+		m.fetchHybridThreadKey(ctx, receipt.Portal, receipt.ReadUpTo)
+	}
 	waMessagesToRead := make(map[waTypes.JID][]string)
 	fbMessagesToRead := make(map[int64]time.Time)
 	for _, msg := range messages {
@@ -638,6 +641,29 @@ func (m *MetaClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridg
 		}
 	}
 	return nil
+}
+
+func (m *MetaClient) fetchHybridThreadKey(ctx context.Context, portal *bridgev2.Portal, bumpTS time.Time) {
+	log := zerolog.Ctx(ctx)
+	portalMeta := portal.Metadata.(*metaid.PortalMetadata)
+	threadJID := metaid.ParseFBPortalID(portal.ID)
+	fbThreadKey, err := m.CreateWhatsAppDM(ctx, threadJID, bumpTS)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to fetch hybrid thread key")
+	}
+	if fbThreadKey == 0 {
+		return
+	}
+	log.Debug().Int64("fb_thread_key", fbThreadKey).Msg("Fetched hybrid thread key")
+	err = m.Main.DB.PutHybridThreadMapping(ctx, m.UserLogin.ID, fbThreadKey, threadJID, int64(table.ENCRYPTED_OVER_WA_ONE_TO_ONE))
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to persist hybrid thread mapping")
+	}
+	portalMeta.FBThreadKey = fbThreadKey
+	err = portal.Save(ctx)
+	if err != nil {
+		log.Err(err).Msg("Failed to save portal after fetching hybrid thread key")
+	}
 }
 
 // Note: the handling of typing notifications for facebook E2EE is

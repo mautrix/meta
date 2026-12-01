@@ -1,6 +1,8 @@
 package connector
 
 import (
+	"time"
+
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/database"
 
@@ -38,7 +40,7 @@ func fnToggleEncryption(ce *commands.Event) {
 	} else {
 		if len(ce.Args) == 0 || ce.Args[0] != "--force" {
 			threadID := metaid.ParseFBPortalID(ce.Portal.ID)
-			err = cli.CreateWhatsAppDM(ce.Ctx, threadID)
+			_, err = cli.CreateWhatsAppDM(ce.Ctx, threadID, time.Now())
 			if err != nil {
 				ce.Log.Err(err).Msg("Failed to create WhatsApp thread")
 				ce.Reply("Failed to create WhatsApp thread")
