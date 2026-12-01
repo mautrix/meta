@@ -2002,7 +2002,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Continue")).
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
-		if err != nil && !strings.Contains(err.Error(), "Please try again") {
+		if err != nil && !strings.HasSuffix(err.Error(), ": Please try again.") {
 			return nil, fmt.Errorf("tapping continue button: %w", err)
 		}
 
