@@ -1985,7 +1985,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, b.profile.invalidMFAMethodError(chosenMethod)
 		}
 		delete(userInput, "mfatype")
-		b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
 
 		err := foundMethods[chosenMethod].
 			FindContainingButton().
@@ -2002,8 +2001,12 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Continue")).
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
-		if err != nil && !strings.HasSuffix(err.Error(), ": Please try again.") {
+		var checkpointErr CheckpointError
+		if err != nil && (errors.As(err, &checkpointErr) || !strings.HasSuffix(err.Error(), ": Please try again.")) {
 			return nil, fmt.Errorf("tapping continue button: %w", err)
+		}
+		if b.PageTransitionCount == prevPageTransitionCount {
+			b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
 		}
 
 	case StateTOTPPage:
