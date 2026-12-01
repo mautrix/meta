@@ -645,21 +645,25 @@ func (m *MetaClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridg
 
 func (m *MetaClient) fetchHybridThreadKey(ctx context.Context, portal *bridgev2.Portal, bumpTS time.Time) {
 	log := zerolog.Ctx(ctx)
-	portalMeta := portal.Metadata.(*metaid.PortalMetadata)
 	threadJID := metaid.ParseFBPortalID(portal.ID)
-	fbThreadKey, err := m.CreateWhatsAppDM(ctx, threadJID, bumpTS)
-	if err != nil {
-		log.Warn().Err(err).Msg("Failed to fetch hybrid thread key")
-	}
-	if fbThreadKey == 0 {
+	if networkid.UserLoginID(portal.ID) == m.UserLogin.ID {
 		return
 	}
-	log.Debug().Int64("fb_thread_key", fbThreadKey).Msg("Fetched hybrid thread key")
-	err = m.Main.DB.PutHybridThreadMapping(ctx, m.UserLogin.ID, fbThreadKey, threadJID, int64(table.ENCRYPTED_OVER_WA_ONE_TO_ONE))
+	fbThreadKey, _, err := m.Main.DB.GetHybridThreadInfoByJID(ctx, m.UserLogin.ID, threadJID)
 	if err != nil {
-		log.Warn().Err(err).Msg("Failed to persist hybrid thread mapping")
+		log.Warn().Err(err).Msg("Failed to get persisted hybrid thread key")
 	}
-	portalMeta.FBThreadKey = fbThreadKey
+	if fbThreadKey == 0 {
+		fbThreadKey, err = m.CreateWhatsAppDM(ctx, threadJID, bumpTS)
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to fetch hybrid thread key")
+			return
+		} else if fbThreadKey == 0 {
+			return
+		}
+		log.Debug().Int64("fb_thread_key", fbThreadKey).Msg("Fetched hybrid thread key")
+	}
+	portal.Metadata.(*metaid.PortalMetadata).FBThreadKey = fbThreadKey
 	err = portal.Save(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to save portal after fetching hybrid thread key")

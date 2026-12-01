@@ -186,7 +186,7 @@ func (m *MetaClient) CreateWhatsAppDM(ctx context.Context, threadID int64, bumpT
 		}
 		resp, err = m.Client.ExecuteTasks(ctx, tasks...)
 		if err != nil {
-			return fbThreadKey, fmt.Errorf("failed to run WhatsApp thread create subtasks: %w", err)
+			return 0, fmt.Errorf("failed to run WhatsApp thread create subtasks: %w", err)
 		} else {
 			log.Trace().Any("create_resp", resp).Msg("Create thread response")
 		}
