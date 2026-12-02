@@ -463,6 +463,7 @@ func (c *Client) doInstagramCAALoginSteps(ctx context.Context, userInput map[str
 		}
 		delete(userInput, "username")
 		delete(userInput, "password")
+		state.Browser.SubmittedPassword = password
 		encryptedPassword, encryptErr := state.Browser.Config.EncryptPassword(ctx, password)
 		if encryptErr != nil {
 			return nil, encryptErr

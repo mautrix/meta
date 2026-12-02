@@ -371,6 +371,7 @@ type Browser struct {
 	DialogPreviousState BrowserState
 
 	PasswordResetRequested bool
+	SubmittedPassword      string
 
 	LastError           l10n.Message
 	PageTransitionCount uint64
@@ -1400,6 +1401,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		// Set up in case we don't navigate to a new page successfully
 		delete(userInput, "username")
 		delete(userInput, "password")
+		b.SubmittedPassword = password
 		b.LastError = b.profile.loginRejected
 
 		err = b.CurrentPage.
@@ -1546,6 +1548,10 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 	case StatePasswordFormPage:
 		password := userInput["password"]
+		if password == "" && b.PreviousPageState == StateSuggestedAccountPage {
+			password = b.SubmittedPassword
+		}
+		b.SubmittedPassword = ""
 		if password == "" {
 			step = &bridgev2.LoginStep{
 				Type:         bridgev2.LoginStepTypeUserInput,
