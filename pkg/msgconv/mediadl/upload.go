@@ -17,15 +17,22 @@
 package mediadl
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/gif"
+	"math"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/ffmpeg"
 	"go.mau.fi/util/random"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
@@ -42,6 +49,121 @@ var ErrNoNativeSession = bridgev2.WrapErrorInStatus(errors.New("messenger lite l
 	WithErrorReason(event.MessageStatusUnsupported).
 	WithIsCertain(true).
 	WithSendNotice(true)
+
+func GetAudioInfo(content *event.MessageEventContent) (waveform []byte, duration int) {
+	duration = content.Info.Duration
+	audioInfo := content.MSC1767Audio
+	if audioInfo == nil {
+		return
+	}
+	if duration == 0 {
+		duration = audioInfo.Duration
+	}
+	if len(audioInfo.Waveform) == 0 {
+		return
+	}
+	divisor := 1
+	if slices.Max(audioInfo.Waveform) > 256 {
+		divisor = 4
+	}
+	waveform = make([]byte, len(audioInfo.Waveform))
+	for i, part := range audioInfo.Waveform {
+		waveform[i] = byte(min(max(part/divisor, 0), 255))
+	}
+	return
+}
+
+const MaxGIFDimension = 2048
+
+var gifScaleFilter = fmt.Sprintf("scale=%[1]d:%[1]d:force_original_aspect_ratio=decrease:flags=lanczos", MaxGIFDimension)
+
+func downscaleGIF(ctx context.Context, data []byte) ([]byte, error) {
+	cfg, err := gif.DecodeConfig(bytes.NewReader(data))
+	if err != nil || max(cfg.Width, cfg.Height) <= MaxGIFDimension || !ffmpeg.Supported() {
+		return data, nil
+	}
+	tempDir, err := os.MkdirTemp("", "mautrix_meta_gif_*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tempDir)
+	inputPath := filepath.Join(tempDir, "input.gif")
+	palettePath := filepath.Join(tempDir, "palette.png")
+	outputPath := filepath.Join(tempDir, "output.gif")
+	err = os.WriteFile(inputPath, data, 0600)
+	if err != nil {
+		return nil, err
+	}
+	err = ffmpeg.ConvertPathWithDestination(ctx, inputPath, palettePath, nil, []string{
+		"-vf", gifScaleFilter + ",palettegen", "-update", "1",
+	}, false)
+	if err != nil {
+		return nil, err
+	}
+	err = ffmpeg.ConvertPathWithDestination(ctx, inputPath, outputPath, nil, []string{
+		"-i", palettePath, "-lavfi", gifScaleFilter + "[s];[s][1:v]paletteuse",
+	}, false)
+	if err != nil {
+		return nil, err
+	}
+	scaled, err := os.ReadFile(outputPath)
+	if err != nil {
+		return nil, err
+	}
+	zerolog.Ctx(ctx).Debug().
+		Int("width", cfg.Width).
+		Int("height", cfg.Height).
+		Int("original_size", len(data)).
+		Int("new_size", len(scaled)).
+		Msg("Downscaled GIF before upload")
+	return scaled, nil
+}
+
+const ruploadWaveformMaxSamples = 300
+
+func downsampleWaveform(waveform []byte, samples int) []byte {
+	if len(waveform) <= samples {
+		return waveform
+	}
+	output := make([]byte, samples)
+	for i := range output {
+		start := i * len(waveform) / samples
+		end := (i + 1) * len(waveform) / samples
+		output[i] = slices.Max(waveform[start:end])
+	}
+	return output
+}
+
+func makeWaveformData(waveform []byte, duration int) *httpclient.WaveformData {
+	waveformData := &httpclient.WaveformData{
+		Amplitudes:        make([]float64, len(waveform)),
+		SamplingFrequency: 9,
+	}
+	if duration > 0 {
+		waveformData.SamplingFrequency = max(int(math.Round(float64(len(waveform))*1000/float64(duration))), 1)
+	}
+	for i, amp := range waveform {
+		waveformData.Amplitudes[i] = float64(amp) / 255
+	}
+	return waveformData
+}
+
+func makeRUploadWaveformData(waveform []byte, duration int) *httpclient.WaveformData {
+	if len(waveform) <= ruploadWaveformMaxSamples {
+		return makeWaveformData(waveform, duration)
+	} else if duration <= 0 {
+		return makeWaveformData(downsampleWaveform(waveform, ruploadWaveformMaxSamples), 0)
+	}
+	origFreq := max(int(math.Round(float64(len(waveform))*1000/float64(duration))), 1)
+	freq := min(max(ruploadWaveformMaxSamples*1000/duration, 1), origFreq)
+	samples := min(len(waveform), (freq*duration+999)/1000)
+	if samples > ruploadWaveformMaxSamples {
+		return makeWaveformData(downsampleWaveform(waveform, ruploadWaveformMaxSamples), duration)
+	}
+	waveformData := makeWaveformData(downsampleWaveform(waveform, samples), duration)
+	waveformData.SamplingFrequency = freq
+	return waveformData
+}
 
 func ReuploadFileToMeta(
 	ctx context.Context,
@@ -60,16 +182,17 @@ func ReuploadFileToMeta(
 	if mime == "" {
 		mime = http.DetectContentType(data)
 	}
+	if mime == "image/gif" {
+		data, err = downscaleGIF(ctx, data)
+		if err != nil {
+			return 0, fmt.Errorf("%w (downscale gif): %w", bridgev2.ErrMediaConvertFailed, err)
+		}
+	}
 	isVoice := content.MSC3245Voice != nil
+	waveform, duration := GetAudioInfo(content)
 	var waveformData *httpclient.WaveformData
-	if isVoice && content.MSC1767Audio != nil {
-		waveformData = &httpclient.WaveformData{
-			Amplitudes:        make([]float64, len(content.MSC1767Audio.Waveform)),
-			SamplingFrequency: 9,
-		}
-		for i, amp := range content.MSC1767Audio.Waveform {
-			waveformData.Amplitudes[i] = max(min(float64(amp)/256.0, 1.0), 0.0)
-		}
+	if isVoice && len(waveform) > 0 {
+		waveformData = makeWaveformData(waveform, duration)
 	}
 	if client.GetPlatform().IsMessengerLite() {
 		if nativeSession == nil {
@@ -80,20 +203,38 @@ func ReuploadFileToMeta(
 			MimeType:    mime,
 			MediaData:   data,
 			IsVoiceClip: isVoice,
-			DurationMS:  content.Info.Duration,
+			DurationMS:  duration,
 		})
 		if err != nil {
 			return 0, fmt.Errorf("%w: %w", bridgev2.ErrMediaReuploadFailed, err)
 		}
 		return mediaID, nil
 	}
-	resp, err := client.SendMercuryUploadRequest(ctx, threadID, &httpclient.MercuryUploadMedia{
+	media := &httpclient.MercuryUploadMedia{
 		Filename:     fileName,
 		MimeType:     mime,
 		MediaData:    data,
 		IsVoiceClip:  isVoice,
 		WaveformData: waveformData,
-	})
+	}
+	if client.GetPlatform() == types.Instagram {
+		ruploadMedia := *media
+		if waveformData != nil {
+			ruploadMedia.WaveformData = makeRUploadWaveformData(waveform, duration)
+		}
+		mediaID, err := client.SendInstagramRUploadRequest(ctx, &ruploadMedia)
+		if err == nil {
+			zerolog.Ctx(ctx).Debug().
+				Int64("media_id", mediaID).
+				Str("mime_type", mime).
+				Int("size", len(data)).
+				Bool("is_voice_clip", isVoice).
+				Msg("Uploaded attachment via rupload")
+			return mediaID, nil
+		}
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to upload attachment via rupload, falling back to mercury")
+	}
+	resp, err := client.SendMercuryUploadRequest(ctx, threadID, media)
 	if err != nil {
 		zerolog.Ctx(ctx).Debug().
 			Str("file_name", fileName).

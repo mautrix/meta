@@ -52,7 +52,7 @@ var cancelPasskey = flag.Bool("cancel-passkey", false, "Tap the 'try another way
 var isAndroid = flag.Bool("android", false, "Use Android instead of iOS")
 var doPageFromAction = flag.Bool("new-page", false, "Act on new page rendered by action")
 var exchangeToken = flag.String("exchange-token", "", "Exchange an access token for session cookies (auth/create_session_for_app)")
-var machineID = flag.String("machine-id", "", "Machine ID to send with -exchange-token")
+var machineID = flag.String("machine-id", "", "Machine ID to send with -exchange-token or -rpc")
 var sessionEndpoint = flag.String("session-endpoint", "", "Override the create_session_for_app endpoint")
 var newAppID = flag.String("new-app-id", "", "Request the session for this app instead of our own")
 var appAuth = flag.Bool("app-auth", false, "Send the first-party app authorization header with -exchange-token")
@@ -208,7 +208,7 @@ func mainE() error {
 		if err != nil {
 			return err
 		}
-		mcl.GetHTTP().MakeBloksRequest(ctx, doc, *doRPC, paramsInner, *deviceID, *familyDeviceID)
+		mcl.GetHTTP().MakeBloksRequest(ctx, doc, *doRPC, paramsInner, *deviceID, *familyDeviceID, *machineID)
 
 		return nil
 	}
@@ -522,22 +522,15 @@ func mainE() error {
 			return fmt.Errorf("tap continue: %w", err)
 		}
 	} else if *afad {
-		notif := bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
-			if comp.ComponentID != "bk.data.TextSpan" {
-				return false
-			}
-			for _, prefix := range []string{
-				"We sent a",
-				"Open the notification",
-				"You need to sign in on",
-				"Check your notifications",
-			} {
-				if strings.HasPrefix(comp.GetAttribute("text"), prefix) {
-					return true
-				}
-			}
-			return false
-		})
+		notif := bundle.FindDescendant(bloks.FilterByAttributePrefix(
+			"bk.data.TextSpan", "text",
+			"We sent a",
+			"Open the notification",
+			"You need to sign in on",
+		))
+		if notif == nil {
+			notif = bundle.FindDescendant(bloks.FilterByAttributePrefix("bk.data.TextSpan", "text", "Check your notifications"))
+		}
 		if notif == nil {
 			return fmt.Errorf("couldn't find AFAD notification info")
 		}
@@ -720,7 +713,7 @@ func mainE() error {
 			return fmt.Errorf("tapping try another way button: %w", err)
 		}
 	} else if *doRecaptcha {
-		webview := bundle.FindDescendantIncludingEmbedded(bloks.FilterByComponent("webview"))
+		webview := bundle.FindDescendantIncludingEmbedded(bloks.FilterByComponent("webview", "iosWebview"))
 		fmt.Println(webview)
 		fmt.Println("URL:", webview.GetAttribute("url"))
 	} else if *doContinue {
