@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -416,7 +417,7 @@ func (m *MetaConnector) refreshArchiveMediaPath(
 		return path, nil
 	}
 	path, err := client.Client.GetSecureHistoryClient().ResignAttachmentPath(
-		ctx, client.historyDevice(), string(msg.Room.ID), waMsgID.ID, info.ObjectID, info.ServerMediaType, msg.Timestamp,
+		ctx, client.historyDevice(), strconv.FormatInt(threadKey, 10), waMsgID.ID, info.ObjectID, info.ServerMediaType, msg.Timestamp,
 	)
 	if err != nil {
 		return "", err
