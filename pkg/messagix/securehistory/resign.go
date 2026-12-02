@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gtank/ristretto255"
 )
@@ -106,6 +107,16 @@ func encryptSortKey(mailboxRootKey []byte, threadID string, sortOrderMS int64) (
 	return strings.ToUpper(hex.EncodeToString(ciphertext)), nil
 }
 
+func messageSortOrder(serverTS time.Time, messageID string) int64 {
+	sortOrder := serverTS.Unix() * 1000
+	if otid, err := strconv.ParseInt(messageID, 10, 64); err == nil {
+		if ms := int64(uint64(otid)>>22) & (1<<41 - 1); ms > 0 {
+			sortOrder += ms % 100000 / 100
+		}
+	}
+	return sortOrder
+}
+
 func makeResignPayload(device *Device, threadID, messageID, objectID, mediaType string, sortOrderMS int64) (string, error) {
 	if _, err := strconv.ParseUint(device.ID, 10, 64); err != nil {
 		return "", errors.New("invalid Messenger archive device ID")
@@ -162,13 +173,13 @@ func makeResignPayload(device *Device, threadID, messageID, objectID, mediaType 
 	return string(data), err
 }
 
-func (c *Client) ResignAttachmentPath(ctx context.Context, device *Device, threadID, messageID, objectID, mediaType string, sortOrderMS int64) (string, error) {
+func (c *Client) ResignAttachmentPath(ctx context.Context, device *Device, threadID, messageID, objectID, mediaType string, serverTS time.Time) (string, error) {
 	if device == nil || device.ID == "" || device.BackupID == "" || len(device.MailboxRootKey) == 0 || len(device.OCMFClientState) == 0 {
 		return "", errors.New("archive device is not enrolled")
 	} else if threadID == "" || messageID == "" || objectID == "" || mediaType == "" {
 		return "", errors.New("missing Messenger archive attachment metadata")
 	}
-	payload, err := makeResignPayload(device, threadID, messageID, objectID, mediaType, sortOrderMS)
+	payload, err := makeResignPayload(device, threadID, messageID, objectID, mediaType, messageSortOrder(serverTS, messageID))
 	if err != nil {
 		return "", err
 	}
