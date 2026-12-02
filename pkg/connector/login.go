@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -317,6 +318,8 @@ type MetaNativeLogin struct {
 	phoneCookieFallback bool
 }
 
+var errUnsupportedLoginStep = bridgev2.RespError{ErrCode: "FI.MAU.META_UNSUPPORTED_LOGIN_STEP", Err: "Facebook asked for a sign-in step this bridge doesn't support yet. Log in from the official app or website first, then try again.", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUnsupported}
+
 func (m *MetaNativeLogin) Cancel() {}
 
 func (m *MetaNativeLogin) loginDeviceAppID() string {
@@ -533,6 +536,10 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 			err = loginerrors.Checkpoint
 		} else if httpclient.IsClientHTTPError(err) {
 			err = loginerrors.ClientHTTPFailed.WithInternalError(err)
+		} else if bloks.IsRateLimitError(err) {
+			err = loginerrors.RateLimited.WithInternalError(err)
+		} else if bloks.IsUnsupportedFlowError(err) {
+			err = errUnsupportedLoginStep.WithInternalError(err)
 		}
 		return nil, err
 	}

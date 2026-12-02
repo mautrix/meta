@@ -398,6 +398,20 @@ func isInvalidCredentialsError(err error) bool {
 		strings.Contains(message, "The password you entered is incorrect")
 }
 
+func IsUnsupportedFlowError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return instagramLoginSafeDiagnosticPattern.MatchString(message) ||
+		strings.Contains(message, "(unimplemented_function ") ||
+		strings.Contains(message, "(unexpected_screen ")
+}
+
+func IsRateLimitError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "We limit how often you can")
+}
+
 func instagramLoginSubmissionErrorDiagnostic(err error) (kind, detail string) {
 	if err == nil {
 		return "none", ""
@@ -1880,7 +1894,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 	case StateReCaptchaPage:
 		webview := b.CurrentPage.FindDescendantIncludingEmbedded(FilterByComponent("webview", "iosWebview"))
 		if webview == nil {
-			return nil, fmt.Errorf("can't find reCAPTCHA webview")
+			log.Warn().Msg("Can't find reCAPTCHA webview")
+			return nil, b.profile.errors.ReCaptcha
 		}
 		token := userInput["recaptcha_token"]
 		if token == "" {
