@@ -25,8 +25,8 @@ type MessengerHistoryLogin struct {
 	historyRelogin  bool
 }
 
-const historyOptionRestore = "Restore encrypted chat history"
-const historyOptionSkip = "Skip"
+const historyOptionRestore = "restore"
+const historyOptionSkip = "skip"
 
 var historyPINPattern = regexp.MustCompile(`^[0-9]{6}$`)
 
