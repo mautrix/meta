@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"html"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -41,6 +42,8 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/textfmt"
 )
+
+const XMATextBodyPartID networkid.PartID = "xma-text-body"
 
 func (mc *MessageConverter) getBasicUserInfo(ctx context.Context, user networkid.UserID) (id.UserID, string, error) {
 	ghost, err := mc.Bridge.GetGhostByID(ctx, user)
@@ -87,7 +90,7 @@ func (mc *MessageConverter) ToMatrix(
 		cm.Parts = append(cm.Parts, mc.wrapText(ctx, content.TextBody, msg.Mentions))
 	case *slidetypes.MessageContentAdminText:
 		adminText := mc.wrapAdminText(content.TextFragments, msg.IGDSnippet)
-		mc.mutateWrappedAdminText(adminText, msg)
+		mc.mutateWrappedAdminText(ctx, adminText, msg, content)
 		cm.Parts = append(cm.Parts, adminText)
 	case *slidetypes.MessageContentImage:
 		for i, att := range content.Attachments {
@@ -151,7 +154,7 @@ func (mc *MessageConverter) ToMatrix(
 			cm.Parts = append(cm.Parts, xmaPart)
 			if content.XMATextBody != "" {
 				textPart := mc.wrapText(ctx, content.XMATextBody, msg.Mentions)
-				textPart.ID = "xma-text-body"
+				textPart.ID = XMATextBodyPartID
 				cm.Parts = append(cm.Parts, textPart)
 			}
 		} else {
@@ -196,12 +199,20 @@ func (mc *MessageConverter) wrapText(ctx context.Context, text string, mentions 
 	}
 }
 
-func (mc *MessageConverter) mutateWrappedAdminText(part *bridgev2.ConvertedMessagePart, msg *slidetypes.Message) {
+func (mc *MessageConverter) mutateWrappedAdminText(ctx context.Context, part *bridgev2.ConvertedMessagePart, msg *slidetypes.Message, content *slidetypes.MessageContentAdminText) {
 	switch msg.ContentType {
 	case "IG_VIDEO_CALL_XMAT":
 		// TODO include call metadata if possible
 	default:
 		part.DontBridge = true
+		zerolog.Ctx(ctx).Debug().
+			Str("content_type", msg.ContentType).
+			Bool("reaction_action_log", content.IsReactionActionLog).
+			Int("fragment_count", len(content.TextFragments)).
+			Bool("has_link", slices.ContainsFunc(content.TextFragments, func(f slidetypes.TextFragment) bool {
+				return f.LinkFragment != nil
+			})).
+			Msg("Not bridging admin text")
 	}
 }
 

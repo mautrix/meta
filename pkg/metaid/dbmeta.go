@@ -4,7 +4,6 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/json"
-	"sync/atomic"
 
 	"go.mau.fi/util/exerrors"
 	"go.mau.fi/util/random"
@@ -73,6 +72,7 @@ type UserLoginMetadata struct {
 	IGID                   string                        `json:"igid,omitempty"`
 	NativeSession          *types.NativeSession          `json:"native_session,omitempty"`
 	NativePushKeys         *pushcrypto.NativePushKeys    `json:"native_push_keys,omitempty"`
+	NativePushToken        string                        `json:"native_push_token,omitempty"`
 	InstagramNativeSession *types.InstagramNativeSession `json:"instagram_native_session,omitempty"`
 	HistoryDevice          *securehistory.Device         `json:"history_device,omitempty"`
 
@@ -112,8 +112,6 @@ type PortalMetadata struct {
 	IGThreadID string `json:"ig_thread_id,omitempty"`
 
 	EphemeralSettingTimestamp int64 `json:"ephemeral_setting_timestamp,omitempty"`
-
-	FetchAttempted atomic.Bool `json:"-"`
 }
 
 func (meta *PortalMetadata) JID(id networkid.PortalID) waTypes.JID {

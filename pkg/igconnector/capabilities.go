@@ -26,6 +26,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/event"
+
+	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
 var metaGeneralCaps = &bridgev2.NetworkGeneralCapabilities{
@@ -33,6 +35,7 @@ var metaGeneralCaps = &bridgev2.NetworkGeneralCapabilities{
 	AggressiveUpdateInfo: false,
 	ImplicitReadReceipts: true,
 	Provisioning: bridgev2.ProvisioningCapabilities{
+		ImagePackImport: true,
 		ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{
 			CreateDM: true,
 			Search:   true,
@@ -51,12 +54,11 @@ func (ic *IGConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (ic *IGConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 18
+	return 1, 21
 }
 
 const MaxTextLength = 1000
 const MaxFileSize = 25 * 1000 * 1000
-const MaxImageSize = 8 * 1000 * 1000
 
 func supportedIfFFmpeg() event.CapabilitySupportLevel {
 	if ffmpeg.Supported() {
@@ -66,7 +68,7 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 func capID() string {
-	base := "fi.mau.instagram.capabilities.2026_10_01"
+	base := "fi.mau.instagram.capabilities.2026_11_27"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
@@ -93,7 +95,7 @@ var igCaps = &event.RoomFeatures{
 				"image/webp": event.CapLevelFullySupported,
 			},
 			Caption: event.CapLevelDropped,
-			MaxSize: MaxImageSize,
+			MaxSize: MaxFileSize,
 		},
 		event.MsgVideo: {
 			MimeTypes: map[string]event.CapabilitySupportLevel{
@@ -118,8 +120,10 @@ var igCaps = &event.RoomFeatures{
 			MimeTypes: map[string]event.CapabilitySupportLevel{
 				"image/gif": event.CapLevelFullySupported,
 			},
-			Caption: event.CapLevelDropped,
-			MaxSize: MaxImageSize,
+			Caption:   event.CapLevelDropped,
+			MaxSize:   MaxFileSize,
+			MaxWidth:  mediadl.MaxGIFDimension,
+			MaxHeight: mediadl.MaxGIFDimension,
 		},
 		event.CapMsgSticker: {
 			MimeTypes: map[string]event.CapabilitySupportLevel{
@@ -127,7 +131,7 @@ var igCaps = &event.RoomFeatures{
 				"image/webp": event.CapLevelFullySupported,
 			},
 			Caption: event.CapLevelDropped,
-			MaxSize: MaxImageSize,
+			MaxSize: MaxFileSize,
 		},
 		event.CapMsgVoice: {
 			MimeTypes: map[string]event.CapabilitySupportLevel{
@@ -161,6 +165,7 @@ var igCapsSelf *event.RoomFeatures
 func init() {
 	igCapsGroup = igCaps.Clone()
 	igCapsGroup.ID += "+group"
+	igCapsGroup.Formatting[event.FmtAtRoomMention] = event.CapLevelFullySupported
 	igCapsGroup.State = event.StateFeatureMap{
 		event.StateRoomName.Type:   {Level: event.CapLevelFullySupported},
 		event.StateRoomAvatar.Type: {Level: event.CapLevelFullySupported},
