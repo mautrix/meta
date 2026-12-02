@@ -28,9 +28,9 @@ type MessengerHistoryLogin struct {
 	historyRelogin  bool
 }
 
-const historyOptionRestore = "Restore encrypted chat history"
-const historyOptionRecoveryCode = "Restore with recovery code"
-const historyOptionSkip = "Skip"
+const historyOptionRestore = "restore"
+const historyOptionRecoveryCode = "recovery_code"
+const historyOptionSkip = "skip"
 const historyPINStepID = "fi.mau.meta.history_pin"
 const historyRecoveryCodeStepID = "fi.mau.meta.history_recovery_code"
 
