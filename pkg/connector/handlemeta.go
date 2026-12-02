@@ -96,7 +96,6 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			log.Debug().Msg("Handling cached initial table")
 			m.parseAndQueueTable(ctx, tbl, true)
 		}
-		m.startCommunitySync(ctx, false)
 		// Start thread backfill in background after initial sync
 		go func() {
 			if err := m.StartThreadBackfill(ctx); err != nil {
@@ -106,7 +105,6 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 	case *messagix.TransientDisconnectEvent:
 		log.Debug().Err(evt.Err).Msg("Disconnected from Meta socket")
 		m.connectWaiter.Clear()
-		m.stopCommunitySyncLoop()
 		if m.metaState.StateEvent != status.StateBadCredentials {
 			m.metaState = status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
@@ -129,7 +127,6 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		m.connectWaiter.Set()
 		m.requestedThreads.Clear()
 		m.retryPendingPolls(ctx)
-		m.startCommunitySync(ctx, true)
 		if m.metaState.StateEvent != status.StateBadCredentials {
 			m.metaState = status.BridgeState{StateEvent: status.StateConnected}
 			m.sendBridgeState(m.metaState)
