@@ -49,6 +49,7 @@ type MetaClient struct {
 	historyReadStates    *exsync.Map[int64, historyReadState]
 	communitySync        map[int64]communitySyncState
 	communitySyncLock    sync.Mutex
+	communityStaleLock   exsync.KeyedMutex[int64]
 	backfillLock         sync.Mutex
 	mediaRefreshLock     exsync.KeyedMutex[int64]
 	connectLock          sync.Mutex

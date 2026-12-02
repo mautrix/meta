@@ -18,6 +18,7 @@ type communitySyncState struct {
 	SequenceID          int64
 	LastSyncTimestampMs int64
 	LastRequested       time.Time
+	StaleGeneration     uint64
 }
 
 func isSelectiveSyncThread(tt table.ThreadType) bool {
@@ -81,6 +82,23 @@ func (m *MetaClient) setCommunityPortalStale(ctx context.Context, threadKey int6
 }
 
 func (m *MetaClient) saveCommunityPortalStale(ctx context.Context, portal *bridgev2.Portal, isStale bool) {
+	m.saveCommunityPortalStaleIf(ctx, portal, isStale, nil)
+}
+
+func (m *MetaClient) saveCommunityPortalStaleIf(ctx context.Context, portal *bridgev2.Portal, isStale bool, onlyIfGeneration *uint64) {
+	threadKey := metaid.ParseFBPortalID(portal.ID)
+	m.communityStaleLock.Lock(threadKey)
+	defer m.communityStaleLock.Unlock(threadKey)
+	m.communitySyncLock.Lock()
+	st := m.communitySync[threadKey]
+	if isStale {
+		st.StaleGeneration++
+		m.communitySync[threadKey] = st
+	}
+	m.communitySyncLock.Unlock()
+	if onlyIfGeneration != nil && st.StaleGeneration != *onlyIfGeneration {
+		return
+	}
 	meta := portal.Metadata.(*metaid.PortalMetadata)
 	if meta.CommunitySyncStale == isStale || !isSelectiveSyncThread(meta.ThreadType) {
 		return
@@ -129,6 +147,7 @@ func (m *MetaClient) syncStaleCommunityPortal(ctx context.Context, portal *bridg
 	}
 	st.LastRequested = time.Now()
 	m.communitySync[threadKey] = st
+	generation := st.StaleGeneration
 	m.communitySyncLock.Unlock()
 
 	log := zerolog.Ctx(ctx).With().
@@ -160,5 +179,5 @@ func (m *MetaClient) syncStaleCommunityPortal(ctx context.Context, portal *bridg
 	}
 	resp.LSUpdateCommunityThreadStaleState = nil
 	m.parseAndQueueTable(ctx, resp, false)
-	m.saveCommunityPortalStale(ctx, portal, staleAgain)
+	m.saveCommunityPortalStaleIf(ctx, portal, staleAgain, &generation)
 }
