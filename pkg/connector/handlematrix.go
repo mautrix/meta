@@ -663,6 +663,7 @@ func (m *MetaClient) fetchHybridThreadKey(ctx context.Context, portal *bridgev2.
 			m.requestedHybridKeys.Remove(threadJID)
 			return
 		} else if fbThreadKey == 0 {
+			log.Warn().Msg("Didn't get a hybrid thread key")
 			return
 		}
 		log.Debug().Int64("fb_thread_key", fbThreadKey).Msg("Fetched hybrid thread key")
