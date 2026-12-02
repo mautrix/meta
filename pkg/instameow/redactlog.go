@@ -17,6 +17,9 @@ func (c *Client) logRedactedLoginResponse(request string, response *http.Respons
 	evt := c.log.Debug().Str("login_request", request)
 	if response != nil {
 		evt = evt.Int("status_code", response.StatusCode).Str("content_type", response.Header.Get("content-type"))
+		if request == "launcher_sync" {
+			evt = evt.Bool("has_password_key", response.Header.Get("ig-set-password-encryption-key-id") != "" && response.Header.Get("ig-set-password-encryption-pub-key") != "")
+		}
 	}
 	httpclient.AddRedactedResponse(evt, body).Msg("Instagram web login response")
 }
