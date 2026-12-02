@@ -459,9 +459,6 @@ func (m *MetaNativeLogin) instagramWebviewStep(challengeURL string) *bridgev2.Lo
 }
 
 func (m *MetaNativeLogin) instagramWebviewSessionCookies() []bridgev2.LoginCookie {
-	if m.client == nil {
-		return nil
-	}
 	loginCookies := m.client.GetCookies()
 	if loginCookies == nil || loginCookies.Get(cookies.IGCookieSessionID) == "" {
 		return nil
