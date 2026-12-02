@@ -565,6 +565,18 @@ func (m *MetaClient) connectE2EE() error {
 			return fmt.Errorf("failed to register e2ee device: %w", err)
 		}
 		m.LoginMeta.WADeviceID = m.WADevice.ID.Device
+		staleDevice, err := m.Main.DeviceStore.GetDevice(ctx, *m.WADevice.ID)
+		if err != nil {
+			return fmt.Errorf("failed to check for existing whatsmeow device: %w", err)
+		} else if staleDevice != nil {
+			log.Warn().
+				Stringer("jid", m.WADevice.ID).
+				Msg("Meta reissued an existing device ID, deleting old device keys from store")
+			err = m.Main.DeviceStore.DeleteDevice(ctx, staleDevice)
+			if err != nil {
+				return fmt.Errorf("failed to delete old whatsmeow device: %w", err)
+			}
+		}
 		err = m.WADevice.Save(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to save whatsmeow device store: %w", err)
@@ -689,6 +701,12 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 		m.ensureMessagixClient()
 		if cli = m.Client; !cli.GetHTTP().UpdateProxy(ctx, "logout") {
 			cli = nil
+		}
+	}
+	if ecli := m.E2EEClient; ecli != nil && ecli.IsConnected() {
+		ecli.RemoveEventHandlers()
+		if err := ecli.Logout(ctx); err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to remove encrypted chat device")
 		}
 	}
 	m.disconnect(false)

@@ -392,6 +392,12 @@ var instagramLoginSafeDiagnosticPattern = regexp.MustCompile(
 	`(?i)(unimplemented function|unexpected new screen|can't handle new screen)\s+([a-z0-9_.-]+)`,
 )
 
+func isInvalidCredentialsError(err error) bool {
+	message := err.Error()
+	return strings.Contains(message, "Invalid username or password") ||
+		strings.Contains(message, "The password you entered is incorrect")
+}
+
 func instagramLoginSubmissionErrorDiagnostic(err error) (kind, detail string) {
 	if err == nil {
 		return "none", ""
@@ -402,7 +408,7 @@ func instagramLoginSubmissionErrorDiagnostic(err error) (kind, detail string) {
 	}
 	message := err.Error()
 	switch {
-	case strings.Contains(message, "Invalid username or password"):
+	case isInvalidCredentialsError(err):
 		return "invalid_credentials", ""
 	case strings.Contains(message, "isn’t connected to an account") ||
 		strings.Contains(message, "isn't connected to an account"):
@@ -1097,10 +1103,6 @@ var initiateViewMethods = map[string]string{
 // canonical name, the names in display order, and how many recognised but
 // unsupported methods were skipped.
 func (bb *BloksBundle) FindMFAMethods(log *zerolog.Logger) (map[string]*BloksTreeComponent, []string, int) {
-	if bb.hasSessionExpiredWarning() {
-		log.Error().Msg("Got session expired warning on MFA screen")
-	}
-
 	foundMethods := map[string]*BloksTreeComponent{}
 	methodNames := []string{}
 	numIgnored := 0
@@ -1152,15 +1154,6 @@ func (bb *BloksBundle) FindMFAMethods(log *zerolog.Logger) (map[string]*BloksTre
 		methodNames = append(methodNames, method)
 	}
 	return foundMethods, methodNames, numIgnored
-}
-
-func (bb *BloksBundle) hasSessionExpiredWarning() bool {
-	return bb.FindDescendant(func(comp *BloksTreeComponent) bool {
-		if comp.ComponentID != "bk.data.TextSpan" {
-			return false
-		}
-		return strings.HasPrefix(comp.GetAttribute("text"), "Your session expired")
-	}) != nil
 }
 
 func (b *Browser) getCodeInstructions() string {
@@ -1432,7 +1425,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			b.profile.logCredentialSubmissionError(log, err, errorKind, safeDetail)
 			if b.profile.isCheckpointRejection(err) {
 				b.LastError = b.profile.loginRejected
-			} else if strings.Contains(err.Error(), "Invalid username or password") {
+			} else if isInvalidCredentialsError(err) {
 				b.LastError = msgErrInvalidCredentials.Message()
 			} else if strings.Contains(err.Error(), "isn’t connected to an account") || strings.Contains(err.Error(), "isn't connected to an account") {
 				// Note matching both unicode + ASCII apostrophe - unicode appears to be what Meta uses
@@ -1582,7 +1575,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
-			if strings.Contains(err.Error(), "Invalid username or password") {
+			if isInvalidCredentialsError(err) {
 				b.LastError = msgErrIncorrectPassword.Message()
 			} else {
 				return nil, fmt.Errorf("tapping password form log in button: %w", err)
@@ -1666,6 +1659,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			}
 			if strings.Contains(err.Error(), "Please re-enter") {
 				// retry
+			} else if isInvalidCredentialsError(err) {
+				return nil, b.uninformativeLoginError("otp submit invalid username/password")
 			} else if strings.Contains(err.Error(), "An unexpected error occurred") {
 				return nil, b.uninformativeLoginError("otp submit unexpected error")
 			} else {
@@ -1872,7 +1867,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			// happens even if you gave the correct password. If you actually gave a
 			// wrong password, it would have errored out at the password step, if we get
 			// the same error here, it means the Zuck says no.
-			if strings.Contains(err.Error(), "Invalid username or password") {
+			if isInvalidCredentialsError(err) {
 				return nil, b.uninformativeLoginError("captcha submit invalid username/password")
 			}
 			// Another kind of lie that we can get from Facebook.
@@ -1950,9 +1945,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 	case StateChooseMFAPage:
-		if b.profile.hasExpiredMFAPicker(b.CurrentPage) {
-			return nil, loginerrors.SessionExpired
-		}
 		foundMethods, methodNames, numIgnored := b.profile.findMFAMethods(b.CurrentPage, log)
 		b.MFACanGoBack = false
 
@@ -1966,14 +1958,16 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 		chosenMethod := userInput["mfatype"]
-		if chosenMethod == "" && len(foundMethods) == 1 {
+		if chosenMethod == "" && len(foundMethods) == 1 && b.LastError.IsZero() {
 			chosenMethod = methodNames[0]
 		}
 		if chosenMethod == "" {
 			step = &bridgev2.LoginStep{
-				Type:         bridgev2.LoginStepTypeUserInput,
-				StepID:       b.stepID("mfa_type"),
-				Instructions: msgStepMFATypeInstructions.Message(),
+				Type:   bridgev2.LoginStepTypeUserInput,
+				StepID: b.stepID("mfa_type"),
+				Instructions: b.stepInstructions("", instructionTemplates{
+					msgStepMFATypeInstructions, msgStepMFATypeErrorInstructions,
+				}),
 				UserInputParams: &bridgev2.LoginUserInputParams{
 					Fields: []bridgev2.LoginInputDataField{
 						{
@@ -1990,6 +1984,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if foundMethods[chosenMethod] == nil {
 			return nil, b.profile.invalidMFAMethodError(chosenMethod)
 		}
+		delete(userInput, "mfatype")
 
 		err := foundMethods[chosenMethod].
 			FindContainingButton().
@@ -2006,8 +2001,12 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Continue")).
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
-		if err != nil {
+		var checkpointErr CheckpointError
+		if err != nil && (errors.As(err, &checkpointErr) || !strings.HasSuffix(err.Error(), ": Please try again.")) {
 			return nil, fmt.Errorf("tapping continue button: %w", err)
+		}
+		if b.PageTransitionCount == prevPageTransitionCount {
+			b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
 		}
 
 	case StateTOTPPage:
@@ -2276,7 +2275,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				//
 				// Warning: I haven't tested the "return to previous screen" logic.
 				log.Debug().Err(err).Msg("Got error from no-op captcha on_mount script")
-				if strings.Contains(err.Error(), "Invalid username or password") && b.PreviousState == StateEmailPasswordPage {
+				if isInvalidCredentialsError(err) && b.PreviousState == StateEmailPasswordPage {
 					log.Debug().Str("cur_state", string(b.State)).Str("prev_state", string(b.PreviousState)).Msg("Returning to previous Bloks screen")
 					b.State = StateEmailPasswordPage
 					b.CurrentPage = b.PreviousPage
