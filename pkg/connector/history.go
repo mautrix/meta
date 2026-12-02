@@ -176,7 +176,7 @@ func (m *MetaClient) fetchEncryptedHistory(ctx context.Context, params bridgev2.
 	}
 	chat := params.Portal.Metadata.(*metaid.PortalMetadata).JID(params.Portal.ID)
 	page, err := m.Client.GetSecureHistoryClient().FetchMessages(ctx, device, chat.User, true, timestamp, params.Count)
-	if errors.Is(err, securehistory.ErrArchiveThreadNotFound) || (errors.Is(err, securehistory.ErrArchiveRangeRejected) && chat.User == string(m.UserLogin.ID)) {
+	if errors.Is(err, securehistory.ErrArchiveThreadNotFound) || (errors.Is(err, securehistory.ErrArchiveRangeRejected) && metaid.ParseFBPortalID(params.Portal.ID) == metaid.ParseUserLoginID(m.UserLogin.ID)) {
 		zerolog.Ctx(ctx).Debug().Err(err).Msg("Messenger archive has no history for chat")
 		return &bridgev2.FetchMessagesResponse{
 			Cursor:  networkid.PaginationCursor(strconv.FormatInt(timestamp, 10)),
