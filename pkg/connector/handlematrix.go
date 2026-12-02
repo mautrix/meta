@@ -196,6 +196,7 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		}
 
 		log.Trace().Any("response", resp).Msg("Meta send response")
+		log.Debug().Strs("response_table_fields", resp.NonNilFields()).Msg("Got Meta send response")
 		var msgID string
 		if resp != nil {
 			for _, replace := range resp.LSReplaceOptimsiticMessage {
