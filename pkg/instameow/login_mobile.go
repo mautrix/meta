@@ -249,7 +249,10 @@ func (c *Client) prepareMobilePasswordLogin(ctx context.Context) (*mobileLoginSt
 		ID:                    state.DeviceID,
 		ServerConfigRetrieval: "1",
 	}
-	response, _, requestErr := c.makeMobileSignedRequest(ctx, state, "launcher/sync/", keyRequest)
+	response, body, requestErr := c.makeMobileSignedRequest(ctx, state, "launcher/sync/", keyRequest)
+	if requestErr != nil {
+		c.logRedactedLoginResponse("launcher_sync", response, body)
+	}
 	if response != nil {
 		if err := c.updateMobileLoginResponseState(ctx, state, response); err != nil {
 			return nil, err
