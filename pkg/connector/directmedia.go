@@ -46,7 +46,7 @@ func (m *MetaConnector) Download(ctx context.Context, mediaID networkid.MediaID,
 	if err != nil {
 		return nil, err
 	} else if msg == nil {
-		return nil, mautrix.MNotFound.WithMessage("Message not found")
+		return nil, bridgev2.ErrDirectMediaMessageNotFound
 	}
 
 	dmm := msg.Metadata.(*metaid.MessageMetadata).DirectMediaMeta
