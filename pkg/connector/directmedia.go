@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -407,6 +406,8 @@ func (m *MetaConnector) refreshArchiveMediaPath(
 	waMsgID, ok := metaid.ParseMessageID(msg.ID).(metaid.ParsedWAMessageID)
 	if !ok {
 		return "", fmt.Errorf("not a WhatsApp message ID: %s", msg.ID)
+	} else if info.ObjectID == "" || info.ServerMediaType == "" {
+		return "", fmt.Errorf("media is missing its object ID or type")
 	}
 	threadKey := metaid.ParseFBPortalID(msg.Room.ID)
 	client.mediaRefreshLock.Lock(threadKey)
@@ -414,29 +415,11 @@ func (m *MetaConnector) refreshArchiveMediaPath(
 	if path := m.getStoredWhatsAppMediaPath(ctx, msg); path != "" && path != info.DirectPath {
 		return path, nil
 	}
-	page, err := client.Client.GetSecureHistoryClient().FetchMessages(ctx, client.historyDevice(), string(msg.Room.ID), true, msg.Timestamp.Add(time.Minute).UnixMilli(), 100)
+	path, err := client.Client.GetSecureHistoryClient().ResignAttachmentPath(
+		ctx, client.historyDevice(), string(msg.Room.ID), waMsgID.ID, info.ObjectID, info.ServerMediaType, msg.Timestamp.UnixMilli(),
+	)
 	if err != nil {
-		return "", fmt.Errorf("failed to fetch secure history: %w", err)
-	}
-	var path string
-	for _, archived := range page.Messages {
-		if archived == nil {
-			continue
-		}
-		for _, attachment := range archived.Attachments {
-			if attachment.URL == "" {
-				continue
-			} else if info.ObjectID != "" && attachment.ObjectID == info.ObjectID {
-				path = attachment.URL
-			} else if info.ObjectID == "" && archived.ID == waMsgID.ID && len(archived.Attachments) == 1 {
-				path = attachment.URL
-			}
-		}
-	}
-	if path == "" {
-		return "", fmt.Errorf("attachment not found in secure history")
-	} else if path == info.DirectPath || !strings.HasPrefix(path, "/") {
-		return "", fmt.Errorf("secure history did not return a new media path")
+		return "", err
 	}
 	current, err := m.Bridge.DB.Message.GetPartByID(ctx, msg.Room.Receiver, msg.ID, msg.PartID)
 	if err != nil {

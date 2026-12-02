@@ -25,6 +25,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "EBAddDeviceMutation",
 		NoRetry:      true,
 	},
+	"EBBatchRequestResignCdnUrlQuery": {
+		DocID:        "24784488421147370",
+		FriendlyName: "EBBatchRequestResignCdnUrlQuery",
+	},
 	"EBMessageRangeQueryForThreadsQuery": {
 		DocID:        "28543107645309813",
 		FriendlyName: "EBMessageRangeQueryForThreadsQuery",
