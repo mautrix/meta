@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/whatsmeow"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -47,7 +48,7 @@ func (m *MetaConnector) Download(ctx context.Context, mediaID networkid.MediaID,
 	if err != nil {
 		return nil, err
 	} else if msg == nil {
-		return nil, fmt.Errorf("message not found")
+		return nil, mautrix.MNotFound.WithMessage("Message not found")
 	}
 
 	dmm := msg.Metadata.(*metaid.MessageMetadata).DirectMediaMeta
@@ -122,15 +123,20 @@ func (m *MetaConnector) Download(ctx context.Context, mediaID networkid.MediaID,
 					path, refreshErr := m.refreshArchiveMediaPath(ctx, client, msg, info)
 					if refreshErr != nil {
 						zerolog.Ctx(ctx).Warn().Err(refreshErr).AnErr("original_error", err).Msg("Failed to refresh encrypted media path from secure history")
-						return nil, err
+					} else {
+						info.DirectPath = path
+						if _, err = f.Seek(0, io.SeekStart); err != nil {
+							return nil, fmt.Errorf("failed to seek to start of media file: %w", err)
+						} else if err = f.Truncate(0); err != nil {
+							return nil, fmt.Errorf("failed to truncate media file: %w", err)
+						}
+						err = e2eeClient.DownloadToFile(ctx, info, f)
 					}
-					info.DirectPath = path
-					if _, err = f.Seek(0, io.SeekStart); err != nil {
-						return nil, fmt.Errorf("failed to seek to start of media file: %w", err)
-					} else if err = f.Truncate(0); err != nil {
-						return nil, fmt.Errorf("failed to truncate media file: %w", err)
-					}
-					err = e2eeClient.DownloadToFile(ctx, info, f)
+				}
+				if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) ||
+					errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
+					errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
+					err = fmt.Errorf("%w: %w", mautrix.MNotFound.WithMessage("Media no longer exists"), err)
 				}
 				return &mediaproxy.FileMeta{}, err
 			},
