@@ -132,7 +132,7 @@ func wrapInstagramRespError(err error) error {
 	var gqlErr *types.GraphQLError
 	switch {
 	case errors.Is(err, httpclient.ErrRateLimited):
-		mapped = bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("Rate limited by Instagram. Try again later.").WithStatus(http.StatusBadRequest))
+		mapped = bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("Rate limited by Instagram. Try again later.").WithStatus(http.StatusBadRequest)).WithLoginErrorKind(mautrix.LoginErrorKindRemoteLimit)
 	case errors.Is(err, instameow.ErrClientIsNil), errors.Is(err, dgw.ErrSocketNotOpen):
 		mapped = bridgev2.RespError(mautrix.MUnknown.WithMessage("Not connected to Instagram"))
 	case isInstagramTimeout(err):
@@ -140,7 +140,7 @@ func wrapInstagramRespError(err error) error {
 	case errors.Is(err, httpclient.ErrTokenInvalidated):
 		mapped = bridgev2.RespError(mautrix.MForbidden.WithMessage("Logged out of Instagram"))
 	case isInstagramAccountError(err):
-		mapped = bridgev2.RespError(mautrix.MForbidden.WithMessage("Instagram requires you to check your account on the website or app"))
+		mapped = bridgev2.RespError(mautrix.MForbidden.WithMessage("Instagram requires you to check your account on the website or app")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 	case errors.Is(err, instameow.ErrThreadNotFound):
 		mapped = bridgev2.RespError(mautrix.MNotFound.WithMessage("Chat not found on Instagram"))
 	case errors.As(err, &lsErr), errors.As(err, &gqlErr), errors.Is(err, httpclient.ErrUnexpectedError):

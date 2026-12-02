@@ -17,6 +17,8 @@ import (
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
+	"go.mau.fi/util/shape"
+
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/loginerrors"
@@ -268,20 +270,25 @@ func (m *MessengerLiteMethods) submitMRegForm(
 
 func (m *MessengerLiteMethods) exchangeMRegNonce(
 	ctx context.Context,
-	uidStr, nonce, devID, famID string,
+	uidStr, nonce string,
+	device *types.MessengerLoginDevice,
 	expectedUID int64,
 ) (*cookies.Cookies, *types.NativeSession, error) {
 	authForm := url.Values{
 		"format":                   {"json"},
 		"email":                    {uidStr},
 		"password":                 {nonce},
-		"device_id":                {devID},
-		"family_device_id":         {famID},
+		"device_id":                {strings.ToUpper(device.DeviceID.String())},
+		"family_device_id":         {strings.ToUpper(device.FamilyDeviceID.String())},
 		"credentials_type":         {"mobile_web_based_messenger_login_nonce"},
 		"generate_session_cookies": {"1"},
-		"generate_machine_id":      {"1"},
 		"generate_analytics_claim": {"1"},
 		"source":                   {"login"},
+	}
+	if device.MachineID != "" {
+		authForm.Set("machine_id", device.MachineID)
+	} else {
+		authForm.Set("generate_machine_id", "1")
 	}
 	authHeaders := http.Header{}
 	authHeaders.Set("User-Agent", useragent.MessengerLiteAndroidUserAgent)
@@ -299,6 +306,25 @@ func (m *MessengerLiteMethods) exchangeMRegNonce(
 
 	var authResp SessionForAppResponse
 	unmarshalErr := json.Unmarshal(authBytes, &authResp)
+	if unmarshalErr == nil {
+		device.MachineID = cmp.Or(authResp.MachineID, device.MachineID)
+		if authResp.Error != nil {
+			var errData struct {
+				MachineID string `json:"machine_id"`
+			}
+			_ = json.Unmarshal(authResp.Error.ErrorData, &errData)
+			device.MachineID = cmp.Or(errData.MachineID, device.MachineID)
+			m.client.Logger.Warn().
+				Int("error_code", authResp.Error.Code).
+				Int("error_subcode", authResp.Error.Subcode).
+				Str("error_type", authResp.Error.Type).
+				Str("error_user_title", authResp.Error.ErrorUserTitle).
+				Str("error_user_msg", authResp.Error.ErrorUserMsg).
+				Strs("error_data_keys", shape.JSON(authResp.Error.ErrorData, 1)).
+				Str("fbtrace_id", authResp.Error.FBTraceID).
+				Msg("Native session exchange was rejected")
+		}
+	}
 	switch {
 	case unmarshalErr == nil && authResp.Err() != nil:
 		if reqErr != nil {
@@ -331,15 +357,15 @@ func (m *MessengerLiteMethods) exchangeMRegNonce(
 	nativeSession := &types.NativeSession{
 		AccessToken:    authResp.AccessToken,
 		AppID:          useragent.MessengerLiteAndroidAppID,
-		DeviceID:       m.deviceID,
-		FamilyDeviceID: m.familyDeviceID,
-		MachineID:      cmp.Or(authResp.MachineID, m.machineID),
+		DeviceID:       device.DeviceID,
+		FamilyDeviceID: device.FamilyDeviceID,
+		MachineID:      device.MachineID,
 	}
 	m.SetNativeSession(nativeSession)
 	return newCookies, nativeSession, nil
 }
 
-func (m *MessengerLiteMethods) ExchangeCookiesForNativeSession(ctx context.Context, webCookies *cookies.Cookies) (*cookies.Cookies, *types.NativeSession, error) {
+func (m *MessengerLiteMethods) ExchangeCookiesForNativeSession(ctx context.Context, webCookies *cookies.Cookies, device *types.MessengerLoginDevice) (*cookies.Cookies, *types.NativeSession, error) {
 	if webCookies == nil || !webCookies.IsLoggedIn() {
 		return nil, nil, loginerrors.MissingCookies
 	}
@@ -347,21 +373,15 @@ func (m *MessengerLiteMethods) ExchangeCookiesForNativeSession(ctx context.Conte
 	if expectedUID <= 0 {
 		return nil, nil, loginerrors.MissingCookies
 	}
-	if m.client.Platform != types.MessengerLiteAndroid {
-		m.deviceID = uuid.New()
-		m.familyDeviceID = uuid.New()
-		m.machineID = ""
-	} else {
-		if m.deviceID == uuid.Nil {
-			m.deviceID = uuid.New()
-		}
-		if m.familyDeviceID == uuid.Nil {
-			m.familyDeviceID = uuid.New()
-		}
+	if device == nil {
+		device = &types.MessengerLoginDevice{}
 	}
-	devID := strings.ToUpper(m.deviceID.String())
-	famID := strings.ToUpper(m.familyDeviceID.String())
-	dHashSum := md5.Sum([]byte(devID))
+	if device.DeviceID == uuid.Nil || device.FamilyDeviceID == uuid.Nil {
+		device.DeviceID = uuid.New()
+		device.FamilyDeviceID = uuid.New()
+		device.MachineID = ""
+	}
+	dHashSum := md5.Sum([]byte(strings.ToUpper(device.DeviceID.String())))
 	dHash := strings.ToUpper(hex.EncodeToString(dHashSum[:]))
 	clientKey := strings.ReplaceAll(uuid.New().String(), "-", "")
 
@@ -384,5 +404,5 @@ func (m *MessengerLiteMethods) ExchangeCookiesForNativeSession(ctx context.Conte
 	if err != nil {
 		return nil, nil, err
 	}
-	return m.exchangeMRegNonce(ctx, uidStr, nonce, devID, famID, expectedUID)
+	return m.exchangeMRegNonce(ctx, uidStr, nonce, device, expectedUID)
 }

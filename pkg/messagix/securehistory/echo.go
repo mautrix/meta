@@ -190,9 +190,11 @@ func decodeEcho(data []byte, id string) (*DecryptedMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	contentType := fields.text("Message-Content-Type")
 	if fields["Is-Tombstoned"] == "1" ||
-		fields.text("Message-Content-Type") == "decryption_failure" ||
-		(fields.text("Message-Content-Type") == "placeholder" && fields.text("Message-Content-Subtype") == "unsend") {
+		contentType == "decryption_failure" ||
+		(contentType == "placeholder" && fields.text("Message-Content-Subtype") == "unsend") ||
+		(fields.text("Text") == "" && (contentType == "admin_message" || contentType == "unsupported_needs_update" || contentType == "null_state" || contentType == "placeholder")) {
 		return &DecryptedMessage{
 			ID: id,
 			Message: &DecryptedProtobuf{
@@ -223,7 +225,7 @@ func decodeEcho(data []byte, id string) (*DecryptedMessage, error) {
 	}
 	var mainMessage *DecryptedProtobuf
 	var content *waConsumerApplication.ConsumerApplication_Content
-	switch fields.text("Message-Content-Type") {
+	switch contentType {
 	case "text", "admin_message", "unsupported_needs_update", "null_state", "placeholder", "":
 		content = &waConsumerApplication.ConsumerApplication_Content{
 			Content: &waConsumerApplication.ConsumerApplication_Content_MessageText{
@@ -243,7 +245,7 @@ func decodeEcho(data []byte, id string) (*DecryptedMessage, error) {
 			return nil, err
 		}
 	default:
-		return nil, fmt.Errorf("unsupported Echo content type %q", fields.text("Message-Content-Type"))
+		return nil, fmt.Errorf("unsupported Echo content type %q", contentType)
 	}
 	result := &DecryptedMessage{ID: id, Supplementals: make(map[string]*DecryptedProtobuf)}
 	result.Message = mainMessage

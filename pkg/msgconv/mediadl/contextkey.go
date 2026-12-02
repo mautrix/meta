@@ -33,6 +33,7 @@ const (
 	ContextKeyMsgID
 	ContextKeyPartID
 	ContextKeyWAMediaPaths
+	ContextKeyBackfill
 )
 
 func ShouldFetchXMA(ctx context.Context) bool {
