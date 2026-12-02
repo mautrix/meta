@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -317,6 +318,8 @@ type MetaNativeLogin struct {
 	phoneCookieFallback bool
 }
 
+var errUnsupportedLoginStep = bridgev2.RespError{ErrCode: "FI.MAU.META_UNSUPPORTED_LOGIN_STEP", Err: "Facebook asked for a sign-in step this bridge doesn't support yet. Log in from the official app or website first, then try again.", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUnsupported}
+
 func (m *MetaNativeLogin) Cancel() {}
 
 func (m *MetaNativeLogin) loginDeviceAppID() string {
@@ -326,11 +329,10 @@ func (m *MetaNativeLogin) loginDeviceAppID() string {
 	return useragent.MessengerLiteIOSAppID
 }
 
-func (m *MetaNativeLogin) loadLoginDevice(ctx context.Context, override *bridgev2.UserLogin) (*types.MessengerLoginDevice, error) {
+func (m *MetaNativeLogin) loadLoginDevice(ctx context.Context, appID string, override *bridgev2.UserLogin) (*types.MessengerLoginDevice, error) {
 	if m.Main.DB == nil {
 		return nil, nil
 	}
-	appID := m.loginDeviceAppID()
 	device, err := m.Main.DB.GetMessengerLoginDevice(ctx, m.User.MXID, appID)
 	if err != nil || device != nil {
 		return device, err
@@ -379,7 +381,7 @@ func (m *MetaNativeLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error
 
 func (m *MetaNativeLogin) StartWithParams(ctx context.Context, params bridgev2.LoginStartParams) (*bridgev2.LoginStep, error) {
 	log := zerolog.Ctx(ctx).With().Str("component", "messagix").Logger()
-	device, err := m.loadLoginDevice(ctx, params.Override)
+	device, err := m.loadLoginDevice(ctx, m.loginDeviceAppID(), params.Override)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load Messenger login device: %w", err)
 	}
@@ -458,7 +460,28 @@ func (m *MetaNativeLogin) completePhoneCookieLogin(ctx context.Context, strCooki
 	}
 
 	log := zerolog.Ctx(ctx).With().Str("component", "messagix").Logger()
-	nativeCookies, nativeSession, err := m.SavedClient.MessengerLite.ExchangeCookiesForNativeSession(ctx, webCookies)
+	device := &types.MessengerLoginDevice{}
+	if m.Mode == types.MessengerLiteAndroid {
+		*device = m.SavedClient.MessengerLite.GetLoginDevice()
+	} else if knownDevice, err := m.loadLoginDevice(ctx, useragent.MessengerLiteAndroidAppID, nil); err != nil {
+		return nil, fmt.Errorf("failed to load Messenger login device: %w", err)
+	} else if knownDevice != nil {
+		device = knownDevice
+	}
+	knownDevice := *device
+	log.Debug().
+		Bool("known_device", knownDevice.DeviceID != uuid.Nil).
+		Bool("has_machine_id", knownDevice.MachineID != "").
+		Msg("Exchanging phone-login cookies for native session")
+	nativeCookies, nativeSession, err := m.SavedClient.MessengerLite.ExchangeCookiesForNativeSession(ctx, webCookies, device)
+	if m.Mode == types.MessengerLiteAndroid {
+		m.SavedClient.MessengerLite.SetLoginDevice(device)
+		m.saveLoginDevice(ctx)
+	} else if m.Main.DB != nil && *device != knownDevice {
+		if dbErr := m.Main.DB.PutMessengerLoginDevice(ctx, m.User.MXID, useragent.MessengerLiteAndroidAppID, *device); dbErr != nil {
+			log.Err(dbErr).Msg("Failed to save Messenger login device")
+		}
+	}
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to exchange phone-login cookies for native session")
 		var respErr bridgev2.RespError
@@ -513,6 +536,10 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 			err = loginerrors.Checkpoint
 		} else if httpclient.IsClientHTTPError(err) {
 			err = loginerrors.ClientHTTPFailed.WithInternalError(err)
+		} else if bloks.IsRateLimitError(err) {
+			err = loginerrors.RateLimited.WithInternalError(err)
+		} else if bloks.IsUnsupportedFlowError(err) {
+			err = errUnsupportedLoginStep.WithInternalError(err)
 		}
 		return nil, err
 	}
