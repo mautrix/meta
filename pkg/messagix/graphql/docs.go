@@ -175,11 +175,6 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		DocID:        "35211594988486314",
 		FriendlyName: "useIGDMarkThreadAsReadValidationMutation",
 	},
-	"PolarisPostActionLoadPostQueryMediaIdQuery": {
-		DocID:        "28459711433641178",
-		FriendlyName: "PolarisPostActionLoadPostQueryMediaIdQuery",
-		EndpointName: "graphql_query",
-	},
 	"PolarisProfilePageContentQuery": {
 		DocID:        "26672929172408668",
 		FriendlyName: "PolarisProfilePageContentQuery",
@@ -207,6 +202,14 @@ var GraphQLDocs = map[string]GraphQLDoc{
 	"IGDOmniPickerSearchResultsListQuery": {
 		DocID:        "27248216181454285",
 		FriendlyName: "IGDOmniPickerSearchResultsListQuery",
+	},
+	"IGDirectStoreStickerSendMutation": {
+		DocID:        "29499963042934119",
+		FriendlyName: "IGDirectStoreStickerSendMutation",
+	},
+	"IGDComposerRichContentStickersV2Query": {
+		DocID:        "27793508156903587",
+		FriendlyName: "IGDComposerRichContentStickersV2Query",
 	},
 	"useCreateOpenGroupThreadOffMsysMutation": {
 		DocID:        "27529949946640544",

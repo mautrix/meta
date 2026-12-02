@@ -186,6 +186,8 @@ var ErrSocketAlreadyOpen = errors.New("dgw: socket is already open")
 var ErrDial = errors.New("dgw: failed to dial socket")
 var ErrPongTimeout = errors.New("dgw: pong timeout")
 var ErrUnauthorized = errors.New("dgw: unauthorized")
+var ErrDeauthFrame = errors.New("dgw: received deauth frame")
+var ErrDrainFrame = errors.New("dgw: received drain frame")
 
 func IsUnauthorized(err error) bool {
 	return errors.Is(err, ErrUnauthorized) || websocket.CloseStatus(err) == CloseStatusUnauthorized
@@ -396,11 +398,12 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 				s.streams.Delete(streamID)
 			}
 		case *DrainFrame:
-			s.Log.Debug().Stringer("reason", f.DrainReason).Msg("Received drain frame")
+			s.Log.Debug().Stringer("reason", f.DrainReason).Msg("Received drain frame, reconnecting")
+			fatalError(fmt.Errorf("%w (%s)", ErrDrainFrame, f.DrainReason))
 		case *DeauthFrame:
 			s.Log.Debug().Msg("Received deauth frame")
 			if conn.extendedData {
-				fatalError(ErrUnauthorized)
+				fatalError(ErrDeauthFrame)
 			}
 		case *UnsupportedFrame:
 			s.Log.Warn().
