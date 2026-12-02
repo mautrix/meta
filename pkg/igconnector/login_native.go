@@ -260,7 +260,7 @@ func (m *MetaNativeLogin) SubmitUserInput(
 				msgStepTwoFactorMissingInstructions.Message(),
 			), nil
 		}
-		err := m.client.CompleteInstagramWebSessionTwoFactor(ctx, verificationCode)
+		challenge, err := m.client.CompleteInstagramWebSessionTwoFactor(ctx, verificationCode)
 		if err != nil {
 			if httpclient.IsClientHTTPError(err) || errors.Is(err, instameow.ErrInstagramWebCheckpointRequestFailed) {
 				m.User.Log.Warn().Err(err).Msg("Instagram web two-factor request failed on the client")
@@ -286,6 +286,8 @@ func (m *MetaNativeLogin) SubmitUserInput(
 				return nil, loginerrors.AccountSuspended
 			}
 			return nil, wrapInstagramRespError(fmt.Errorf("failed to complete Instagram web two-factor login: %w", err))
+		} else if challenge != nil {
+			return m.startWebChallenge(ctx, challenge)
 		}
 		m.webTwoFactor = nil
 		m.webSessionReady = true
@@ -381,17 +383,21 @@ func (m *MetaNativeLogin) submitWebCredentials(
 		return nil, wrapInstagramRespError(fmt.Errorf("failed to create Instagram web session: %w", err))
 	}
 	if challenge != nil {
-		m.webTwoFactor = challenge
-		if challenge.ChallengeURL != "" {
-			return m.instagramWebChallengeStep(challenge.ChallengeURL)
-		}
-		if challenge.AuthPlatform {
-			return m.continueWebAuthPlatform(ctx, nil)
-		}
-		return instagramWebTwoFactorStep(challenge, l10n.Message{}), nil
+		return m.startWebChallenge(ctx, challenge)
 	}
 	m.webSessionReady = true
 	return m.continueWebAccountManager(ctx, map[string]string{})
+}
+
+func (m *MetaNativeLogin) startWebChallenge(ctx context.Context, challenge *instameow.InstagramWebTwoFactorChallenge) (*bridgev2.LoginStep, error) {
+	m.webTwoFactor = challenge
+	if challenge.ChallengeURL != "" {
+		return m.instagramWebChallengeStep(challenge.ChallengeURL)
+	}
+	if challenge.AuthPlatform {
+		return m.continueWebAuthPlatform(ctx, nil)
+	}
+	return instagramWebTwoFactorStep(challenge, l10n.Message{}), nil
 }
 
 func (m *MetaNativeLogin) CancelStep(ctx context.Context) (*bridgev2.LoginStep, error) {
