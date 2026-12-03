@@ -133,9 +133,7 @@ func (m *MetaClient) downloadStickerPack(ctx context.Context, pack messagix.Stic
 	if cached, ok := m.stickerPacks.Get(pack.ID); ok && time.Since(cached.fetchedAt) < stickerCacheTime {
 		return cached.pack, nil
 	}
-	m.stickerLock.Lock()
 	stickers, err := m.Client.FetchStickerPack(ctx, pack.ID)
-	m.stickerLock.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get sticker pack: %w", err)
 	}
