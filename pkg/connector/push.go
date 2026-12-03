@@ -301,7 +301,7 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 	isProcessing := false
 	waCount := 0
 	waDone := false
-	threadRequested := false
+	var threadRequestedAt time.Time
 	for {
 		select {
 		case <-timer.C:
@@ -314,8 +314,10 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 			if parsedMsgID == nil && m.LoginMeta.Platform.IsMessenger() && !m.connectBackgroundWAOfflineSync.IsSet() {
 				return errors.New("encrypted offline sync did not complete")
 			}
-			if (threadRequested && isProcessing) || (!threadRequested && m.requestPushMessageThread(ctx, parsedMsgID)) {
-				threadRequested = true
+			if threadRequestedAt.IsZero() && m.requestPushMessageThread(ctx, parsedMsgID) || (!threadRequestedAt.IsZero() && isProcessing && time.Since(threadRequestedAt) < 20*time.Second) {
+				if threadRequestedAt.IsZero() {
+					threadRequestedAt = time.Now()
+				}
 				log.Debug().Msg("Extending background connection timeout by 10 seconds to wait for the requested thread")
 				timer.Reset(10 * time.Second)
 				continue
