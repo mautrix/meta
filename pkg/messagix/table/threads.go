@@ -789,7 +789,7 @@ type LSFillDeanonCacheForE2EEThread struct {
 }
 
 type LSDisableSyncForSyncGroup struct {
-	// unknown value 10 in field 0
+	SyncGroup int64 `index:"0" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
