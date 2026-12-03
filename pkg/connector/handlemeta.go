@@ -372,9 +372,14 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	for _, contact := range tbl.LSVerifyContactRowExists {
 		blocks[contact.GetFBID()] = new(contact.IsBlocked || contact.BlockedByViewerStatus != 0)
 	}
+	leftThreads := make(exmaps.Set[int64])
 	for _, thread := range tbl.LSDeleteThenInsertThread {
 		fbKey := thread.ThreadKey
 		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
+		if thread.ThreadType == table.GROUP_THREAD && thread.CannotReplyReason == "viewer_not_subscribed" {
+			leftThreads.Add(thread.ThreadKey)
+			continue
+		}
 		if thread.ThreadType.IsWhatsApp() {
 			m.historyReadStates.Set(thread.ThreadKey, historyReadState{thread.LastReadWatermarkTimestampMs, thread.LastActivityTimestampMs})
 		}
@@ -401,6 +406,13 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	for _, thread := range tbl.LSUpdateOrInsertThread {
 		fbKey := thread.ThreadKey
 		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
+		if leftThreads.Has(thread.ThreadKey) {
+			continue
+		} else if thread.ThreadType == table.GROUP_THREAD && thread.CannotReplyReason == "viewer_not_subscribed" {
+			leftThreads.Add(thread.ThreadKey)
+			delete(threadResyncs, thread.ThreadKey)
+			continue
+		}
 		if _, ok := threadResyncs[thread.ThreadKey]; ok {
 			continue
 		}
@@ -426,6 +438,17 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 
 			UncertainReceiver: thread.ThreadType == table.UNKNOWN_THREAD_TYPE,
 		}
+	}
+
+	for threadKey := range leftThreads {
+		delete(threadExists, threadKey)
+		innerQueue = append(innerQueue, &simplevent.ChatDelete{
+			EventMeta: simplevent.EventMeta{
+				Type:      bridgev2.RemoteEventChatDelete,
+				PortalKey: m.makeFBPortalKey(threadKey, table.GROUP_THREAD),
+			},
+			OnlyForMe: true,
+		})
 	}
 
 	// Deleting a thread will cancel all further events, so handle those first
