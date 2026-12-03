@@ -93,10 +93,11 @@ func (m *MetaClient) uploadSentMessageToHistory(
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to prepare sent message for encrypted history")
 		return
 	}
-	m.historyUploads.enqueue(m.UserLogin.Log.With().Str("action", "upload messages to encrypted history").Logger(), &historyUpload{
-		client: historyClient,
-		msg:    msg,
-	})
+	m.historyUploads.enqueue(
+		m.UserLogin.Log.With().Str("action", "upload messages to encrypted history").Logger().WithContext(m.Main.Bridge.BackgroundCtx),
+		historyClient,
+		&historyUpload{msg: msg},
+	)
 }
 
 func (m *MetaClient) newHistoryUploadMessage(
@@ -137,7 +138,6 @@ func (m *MetaClient) newHistoryUploadMessage(
 }
 
 type historyUpload struct {
-	client  *securehistory.Client
 	msg     *securehistory.MinosSentMessage
 	retried bool
 }
@@ -149,6 +149,7 @@ type cachedMinosRecipient struct {
 
 type historyUploadQueue struct {
 	lock        sync.Mutex
+	client      *securehistory.Client
 	items       []*historyUpload
 	wake        chan struct{}
 	stop        context.CancelFunc
@@ -158,18 +159,21 @@ type historyUploadQueue struct {
 	disabled    bool
 }
 
-func (q *historyUploadQueue) enqueue(log zerolog.Logger, item *historyUpload) {
+func (q *historyUploadQueue) enqueue(ctx context.Context, client *securehistory.Client, item *historyUpload) {
 	q.lock.Lock()
 	defer q.lock.Unlock()
+	if q.client != nil && *q.client != *client {
+		q.stopLocked()
+	}
 	if q.disabled || time.Now().Before(q.pausedUntil) {
 		return
 	}
 	q.items = append(q.items, item)
 	if q.stop == nil {
-		var ctx context.Context
-		ctx, q.stop = context.WithCancel(log.WithContext(context.Background()))
+		ctx, q.stop = context.WithCancel(ctx)
+		q.client = client
 		q.wake = make(chan struct{}, 1)
-		go q.run(ctx, q.wake)
+		go q.run(ctx, client, q.wake)
 	}
 	select {
 	case q.wake <- struct{}{}:
@@ -180,6 +184,11 @@ func (q *historyUploadQueue) enqueue(log zerolog.Logger, item *historyUpload) {
 func (q *historyUploadQueue) Stop() {
 	q.lock.Lock()
 	defer q.lock.Unlock()
+	q.stopLocked()
+}
+
+func (q *historyUploadQueue) stopLocked() {
+	q.client = nil
 	if q.stop != nil {
 		q.stop()
 		q.stop = nil
@@ -190,10 +199,10 @@ func (q *historyUploadQueue) Stop() {
 	q.disabled = false
 }
 
-func (q *historyUploadQueue) run(ctx context.Context, wake <-chan struct{}) {
+func (q *historyUploadQueue) run(ctx context.Context, client *securehistory.Client, wake <-chan struct{}) {
 	for {
 		if batch := q.next(ctx); batch != nil {
-			q.upload(ctx, batch)
+			q.upload(ctx, client, batch)
 			continue
 		}
 		select {
@@ -211,7 +220,7 @@ func (q *historyUploadQueue) next(ctx context.Context) []*historyUpload {
 		return nil
 	}
 	n := 1
-	for n < len(q.items) && n < historyUploadBatchSize && q.items[n].msg.DeletedID == "" && *q.items[n].client == *q.items[0].client {
+	for n < len(q.items) && n < historyUploadBatchSize && q.items[n].msg.DeletedID == "" {
 		n++
 	}
 	batch := slices.Clone(q.items[:n])
@@ -220,11 +229,10 @@ func (q *historyUploadQueue) next(ctx context.Context) []*historyUpload {
 	return batch
 }
 
-func (q *historyUploadQueue) upload(ctx context.Context, batch []*historyUpload) {
+func (q *historyUploadQueue) upload(ctx context.Context, client *securehistory.Client, batch []*historyUpload) {
 	log := zerolog.Ctx(ctx)
 	reqCtx, cancel := context.WithTimeout(ctx, historyUploadTimeout)
 	defer cancel()
-	client := batch[0].client
 	userIDs := make([]int64, 0, len(batch)*2)
 	for _, item := range batch {
 		userIDs = append(userIDs, item.msg.SenderID, item.msg.OtherUserID)

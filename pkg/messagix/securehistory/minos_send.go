@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"go.mau.fi/libsignal/ecc"
+	"go.mau.fi/util/exslices"
 )
 
 const (
@@ -61,10 +62,7 @@ func minosSign(identityPriv *[32]byte, message []byte) []byte {
 }
 
 func minosRosterHash(epochHeads [][]byte) []byte {
-	hexHeads := make([]string, len(epochHeads))
-	for i, head := range epochHeads {
-		hexHeads[i] = hex.EncodeToString(head)
-	}
+	hexHeads := exslices.CastFunc(epochHeads, hex.EncodeToString)
 	slices.Sort(hexHeads)
 	hash := sha256.Sum256([]byte("mek_recipient_list:" + strings.Join(hexHeads, ";")))
 	return hash[:]
