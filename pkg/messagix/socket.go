@@ -52,7 +52,7 @@ func (c *Client) onSocketConnect(ctx context.Context, _ func(error)) error {
 
 	reconnect := c.socketWasSynced.Load()
 	if !reconnect {
-		err := c.sendInitialThreadFetch(ctx)
+		err := c.SendInitialThreadFetch(ctx)
 		if err != nil {
 			return err
 		}
@@ -74,7 +74,7 @@ func (c *Client) onSocketConnect(ctx context.Context, _ func(error)) error {
 	return nil
 }
 
-func (c *Client) sendInitialThreadFetch(ctx context.Context) error {
+func (c *Client) SendInitialThreadFetch(ctx context.Context) error {
 	tskm := c.newTaskManager()
 	ptks := c.configs.ParentThreadKeys
 	if len(ptks) == 0 {

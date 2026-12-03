@@ -91,6 +91,12 @@ type MetaClient struct {
 	requestedThreads    *exsync.Set[int64]
 	requestedHybridKeys *exsync.Set[int64]
 	typingThreads       *exsync.Set[int64]
+	typingFetches       *exsync.Set[int64]
+
+	liveMessagesMissing atomic.Bool
+	inboxFetchLock      sync.Mutex
+	inboxFetchRunning   bool
+	inboxFetchQueued    bool
 }
 
 func (m *MetaConnector) getMessagixConfig() *messagix.Config {
@@ -119,6 +125,7 @@ func (m *MetaConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserL
 		requestedThreads:    exsync.NewSet[int64](),
 		requestedHybridKeys: exsync.NewSet[int64](),
 		typingThreads:       exsync.NewSet[int64](),
+		typingFetches:       exsync.NewSet[int64](),
 
 		connectBackgroundWAOfflineSync: exsync.NewEvent(),
 

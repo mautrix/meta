@@ -94,6 +94,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		m.permanentErrored.Store(false)
 		m.connectWaiter.Set()
 		m.requestedThreads.Clear()
+		m.typingFetches.Clear()
 		m.retryPendingPolls(ctx)
 		m.firstE2EEConnectDone = true
 		go m.tryConnectE2EE(false)
@@ -133,6 +134,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		log.Debug().Msg("Reconnected to Meta socket")
 		m.connectWaiter.Set()
 		m.requestedThreads.Clear()
+		m.typingFetches.Clear()
 		m.retryPendingPolls(ctx)
 		if m.metaState.StateEvent != status.StateBadCredentials {
 			m.metaState = status.BridgeState{StateEvent: status.StateConnected}
@@ -282,16 +284,51 @@ func (m *MetaClient) fetchTypingThreadsAfterEmptySync(ctx context.Context, tbl *
 	}
 	for _, msg := range tbl.LSInsertMessage {
 		m.typingThreads.Remove(msg.ThreadKey)
+		if m.liveMessagesMissing.CompareAndSwap(true, false) {
+			zerolog.Ctx(ctx).Info().Msg("Live sync delivered a message again")
+		}
 	}
 	if len(tbl.LSUpsertSequenceId) == 0 || len(evts) > 0 {
 		return
 	}
-	for threadKey := range m.typingThreads.ReplaceAll(nil) {
+	typingThreads := m.typingThreads.ReplaceAll(nil)
+	if m.liveMessagesMissing.Load() {
+		m.fetchInbox(ctx)
+		return
+	}
+	for threadKey := range typingThreads {
 		zerolog.Ctx(ctx).Debug().
 			Int64("thread_id", threadKey).
 			Msg("Sync transaction after typing had no events, fetching thread")
+		m.typingFetches.Add(threadKey)
 		go m.requestMoreHistory(ctx, threadKey, 0, "")
 	}
+}
+
+func (m *MetaClient) fetchInbox(ctx context.Context) {
+	m.inboxFetchLock.Lock()
+	defer m.inboxFetchLock.Unlock()
+	if m.inboxFetchRunning {
+		m.inboxFetchQueued = true
+		return
+	}
+	m.inboxFetchRunning = true
+	go func() {
+		for {
+			zerolog.Ctx(ctx).Debug().Msg("Sync transaction had no events while live messages are missing, fetching inbox")
+			if err := m.Client.SendInitialThreadFetch(ctx); err != nil {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch inbox")
+			}
+			m.inboxFetchLock.Lock()
+			if !m.inboxFetchQueued {
+				m.inboxFetchRunning = false
+				m.inboxFetchLock.Unlock()
+				return
+			}
+			m.inboxFetchQueued = false
+			m.inboxFetchLock.Unlock()
+		}
+	}()
 }
 
 func (m *MetaClient) syncGhost(ctx context.Context, info types.UserInfo) {

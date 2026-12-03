@@ -200,7 +200,13 @@ func (m *MetaClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 		return m.fetchMixedHistory(ctx, params)
 	}
 	threadID := metaid.ParseFBPortalID(params.Portal.ID)
-	return m.fetchFacebookHistory(ctx, params, threadID, nil)
+	resp, err := m.fetchFacebookHistory(ctx, params, threadID, nil)
+	if params.Forward && m.typingFetches.Pop(threadID) && resp != nil && len(resp.Messages) > 0 && !m.liveMessagesMissing.Swap(true) {
+		zerolog.Ctx(ctx).Info().
+			Int("message_count", len(resp.Messages)).
+			Msg("Thread fetch after typing found messages that live sync didn't deliver")
+	}
+	return resp, err
 }
 
 func (m *MetaClient) fetchFacebookHistory(ctx context.Context, params bridgev2.FetchMessagesParams, threadID int64, cursor *messengerHistoryCursor) (*bridgev2.FetchMessagesResponse, error) {
