@@ -73,8 +73,10 @@ type UserLoginMetadata struct {
 	IGID                   string                        `json:"igid,omitempty"`
 	NativeSession          *types.NativeSession          `json:"native_session,omitempty"`
 	NativePushKeys         *pushcrypto.NativePushKeys    `json:"native_push_keys,omitempty"`
+	NativePushToken        string                        `json:"native_push_token,omitempty"`
 	InstagramNativeSession *types.InstagramNativeSession `json:"instagram_native_session,omitempty"`
 	HistoryDevice          *securehistory.Device         `json:"history_device,omitempty"`
+	HistorySkipped         bool                          `json:"history_skipped,omitempty"`
 
 	// Thread backfill state
 	BackfillCompleted     bool   `json:"backfill_completed,omitempty"`
@@ -84,8 +86,11 @@ type UserLoginMetadata struct {
 
 func (m *UserLoginMetadata) CopyFrom(other any) {
 	updated := *other.(*UserLoginMetadata)
-	if m.Platform.IsMessenger() && updated.Platform.IsMessenger() && m.HistoryDevice != nil {
-		updated.HistoryDevice = m.HistoryDevice
+	if m.Platform.IsMessenger() && updated.Platform.IsMessenger() {
+		if m.HistoryDevice != nil {
+			updated.HistoryDevice = m.HistoryDevice
+		}
+		updated.HistorySkipped = m.HistorySkipped
 	}
 	*m = updated
 }

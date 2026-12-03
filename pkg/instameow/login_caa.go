@@ -463,6 +463,7 @@ func (c *Client) doInstagramCAALoginSteps(ctx context.Context, userInput map[str
 		}
 		delete(userInput, "username")
 		delete(userInput, "password")
+		state.Browser.SubmittedPassword = password
 		encryptedPassword, encryptErr := state.Browser.Config.EncryptPassword(ctx, password)
 		if encryptErr != nil {
 			return nil, encryptErr
@@ -615,7 +616,7 @@ func (c *Client) makeInstagramBloksRequest(
 		}
 		return nil, fmt.Errorf("failed to parse Instagram Bloks response: %w", err)
 	}
-	if appID == instagramCAALegacyHomepage && state != nil && instagramCAAValue(&bundle, state.AAC) == "" {
+	if requestErr == nil && appID == instagramCAALegacyHomepage && state != nil && instagramCAAValue(&bundle, state.AAC) == "" {
 		return nil, errors.New("instagram login page did not expose its CAA account access context")
 	}
 	if c.logRedactedLoginResponses {

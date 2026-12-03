@@ -22,16 +22,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"maps"
 	"net/url"
 	"path"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/ptr"
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -221,7 +220,7 @@ func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMACon
 			Str("target_id", xma.TargetID).
 			Str("target_url", xma.TargetURL).
 			Str("preview_layout_type", xma.PreviewLayoutType).
-			Strs("unrecognized_fields", slices.Sorted(maps.Keys(xma.Unrecognized))).
+			Strs("unrecognized_fields", shape.Keys(xma.Unrecognized)).
 			Msg("XMA target isn't a fetchable post or story")
 		basePart.Extra["fi.mau.instagram.xma_fetch_status"] = "unrecognized type"
 		return basePart
@@ -341,9 +340,6 @@ func (mc *MessageConverter) fetchXMAStory(
 		return nil, "fetch fail", err
 	}
 	reel, ok := resp.Reels[reelID]
-	if !ok {
-		return nil, "empty response", fmt.Errorf("got empty XMA story response")
-	}
 	var targetItem *responses.ReelItem
 	for _, item := range reel.Items {
 		if item.Pk.String() == mediaID {
@@ -352,7 +348,20 @@ func (mc *MessageConverter) fetchXMAStory(
 		}
 	}
 	if targetItem == nil {
-		return nil, "item not found in response", fmt.Errorf("no matching reel item found in XMA response")
+		zerolog.Ctx(ctx).Warn().
+			Str("reel_id", reelID).
+			Str("story_media_id", mediaID).
+			Str("status", resp.Status).
+			Int("reels", len(resp.Reels)).
+			Int("reels_media", len(resp.ReelsMedia)).
+			Bool("reel_found", ok).
+			Int("reel_items", len(reel.Items)).
+			Msg("Story not found in reels_media response")
+		fetchStatus := "item not found in response"
+		if !ok {
+			fetchStatus = "empty response"
+		}
+		return nil, fetchStatus, mautrix.MNotFound.WithMessage("Story isn't available")
 	}
 	return mc.wrapXMAItem(ctx, &targetItem.Items, targetURL.String(), baseContent, baseDirectMediaMeta, &mediadl.MediaRefreshMeta{
 		StoryMediaID: mediaID,

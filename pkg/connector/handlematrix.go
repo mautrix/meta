@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"time"
 
@@ -66,6 +65,12 @@ var ErrNotConnected = bridgev2.WrapErrorInStatus(errors.New("not connected")).Wi
 
 const ConnectWaitTimeout = 1 * time.Minute
 
+const webStanzaIDPlatformBits = 0x1f << 17
+
+func makeWAMessageID(otid int64) waTypes.MessageID {
+	return strconv.FormatInt(otid&^webStanzaIDPlatformBits, 10)
+}
+
 func getOTID(inputTxnID networkid.RawTransactionID) int64 {
 	if inputTxnID != "" {
 		otid, err := strconv.ParseInt(string(inputTxnID), 10, 64)
@@ -95,7 +100,7 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		if err != nil {
 			return nil, wrapConversionError(fmt.Errorf("failed to convert message: %w", err))
 		}
-		messageID := strconv.FormatInt(otid, 10)
+		messageID := makeWAMessageID(otid)
 		chatJID := portalMeta.JID(msg.Portal.ID)
 		senderJID := m.WADevice.ID
 		if waMeta == nil {
@@ -191,6 +196,7 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		}
 
 		log.Trace().Any("response", resp).Msg("Meta send response")
+		log.Debug().Strs("response_table_fields", resp.NonNilFields()).Msg("Got Meta send response")
 		var msgID string
 		if resp != nil {
 			for _, replace := range resp.LSReplaceOptimsiticMessage {
@@ -334,7 +340,7 @@ func (m *MetaClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 		})
 		portalJID := msg.Portal.Metadata.(*metaid.PortalMetadata).JID(msg.Portal.ID)
 		resp, err := m.E2EEClient.SendFBMessage(ctx, portalJID, consumerMsg, nil, whatsmeow.SendRequestExtra{
-			ID: waTypes.MessageID(msg.InputTransactionID),
+			ID: makeWAMessageID(getOTID(msg.InputTransactionID)),
 		})
 		zerolog.Ctx(ctx).Trace().Any("response", resp).Msg("WhatsApp reaction response")
 		return nil, wrapMetaError(err)
@@ -383,7 +389,7 @@ func (m *MetaClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridge
 		})
 		portalJID := msg.Portal.Metadata.(*metaid.PortalMetadata).JID(msg.Portal.ID)
 		resp, err := m.E2EEClient.SendFBMessage(ctx, portalJID, consumerMsg, nil, whatsmeow.SendRequestExtra{
-			ID: waTypes.MessageID(msg.InputTransactionID),
+			ID: makeWAMessageID(getOTID(msg.InputTransactionID)),
 		})
 		zerolog.Ctx(ctx).Trace().Any("response", resp).Msg("WhatsApp reaction response")
 		return wrapMetaError(err)
@@ -501,7 +507,7 @@ func (m *MetaClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.Matrix
 		edit.EditTarget.Metadata.(*metaid.MessageMetadata).EditTimestamp = edit.Event.Timestamp
 		portalJID := edit.Portal.Metadata.(*metaid.PortalMetadata).JID(edit.Portal.ID)
 		resp, err := m.E2EEClient.SendFBMessage(ctx, portalJID, consumerMsg, nil, whatsmeow.SendRequestExtra{
-			ID: strconv.FormatInt(otid, 10),
+			ID: makeWAMessageID(otid),
 		})
 		log.Trace().Any("response", resp).Msg("WhatsApp edit response")
 		return wrapMetaError(err)
@@ -535,7 +541,7 @@ func (m *MetaClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev
 			Key: m.messageIDToWAKey(messageID),
 		})
 		portalJID := msg.Portal.Metadata.(*metaid.PortalMetadata).JID(msg.Portal.ID)
-		revokeID := strconv.FormatInt(getOTID(msg.InputTransactionID), 10)
+		revokeID := makeWAMessageID(getOTID(msg.InputTransactionID))
 		waMeta := &waMsgApplication.MessageApplication_Metadata{}
 		resp, err := m.E2EEClient.SendFBMessage(ctx, portalJID, consumerMsg, waMeta, whatsmeow.SendRequestExtra{
 			ID: revokeID,
@@ -574,6 +580,9 @@ func (m *MetaClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridg
 		Int("message_count", len(messages)).
 		Msg("Handling read receipt")
 	portalMeta := receipt.Portal.Metadata.(*metaid.PortalMetadata)
+	if portalMeta.FBThreadKey == 0 && portalMeta.ThreadType == table.ENCRYPTED_OVER_WA_ONE_TO_ONE && !receipt.Implicit && !receipt.Portal.MessageRequest {
+		m.fetchHybridThreadKey(ctx, receipt.Portal, receipt.ReadUpTo)
+	}
 	waMessagesToRead := make(map[waTypes.JID][]string)
 	fbMessagesToRead := make(map[int64]time.Time)
 	for _, msg := range messages {
@@ -633,6 +642,38 @@ func (m *MetaClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridg
 		}
 	}
 	return nil
+}
+
+func (m *MetaClient) fetchHybridThreadKey(ctx context.Context, portal *bridgev2.Portal, bumpTS time.Time) {
+	log := zerolog.Ctx(ctx)
+	threadJID := metaid.ParseFBPortalID(portal.ID)
+	if networkid.UserLoginID(portal.ID) == m.UserLogin.ID {
+		return
+	}
+	fbThreadKey, _, err := m.Main.DB.GetHybridThreadInfoByJID(ctx, m.UserLogin.ID, threadJID)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to get persisted hybrid thread key")
+	}
+	if fbThreadKey == 0 {
+		if !m.requestedHybridKeys.Add(threadJID) {
+			return
+		}
+		fbThreadKey, err = m.CreateWhatsAppDM(ctx, threadJID, bumpTS)
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to fetch hybrid thread key")
+			m.requestedHybridKeys.Remove(threadJID)
+			return
+		} else if fbThreadKey == 0 {
+			log.Warn().Msg("Didn't get a hybrid thread key")
+			return
+		}
+		log.Debug().Int64("fb_thread_key", fbThreadKey).Msg("Fetched hybrid thread key")
+	}
+	portal.Metadata.(*metaid.PortalMetadata).FBThreadKey = fbThreadKey
+	err = portal.Save(ctx)
+	if err != nil {
+		log.Err(err).Msg("Failed to save portal after fetching hybrid thread key")
+	}
 }
 
 // Note: the handling of typing notifications for facebook E2EE is
@@ -801,6 +842,8 @@ func (m *MetaClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.Mat
 func (m *MetaClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.MatrixRoomAvatar) (bool, error) {
 	if msg.Portal.RoomType == database.RoomTypeDM {
 		return false, fmt.Errorf("changing avatar not supported in DMs")
+	} else if m.Client == nil {
+		return false, bridgev2.ErrNotLoggedIn
 	}
 	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
 	var imageID int64
@@ -808,37 +851,18 @@ func (m *MetaClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.M
 		// TODO: handle removing avatar. Messenger web doesn't have a remove option?
 		return false, fmt.Errorf("removing avatar not implemented")
 	} else {
-		data, err := m.Main.Bridge.Bot.DownloadMedia(ctx, msg.Content.URL, nil)
+		var err error
+		imageID, err = mediadl.ReuploadFileToMeta(ctx, m.Client.GetHTTP(), m.Client.MessengerLite.GetNativeSession(), msg.Portal, &event.MessageEventContent{
+			MsgType:  event.MsgImage,
+			URL:      msg.Content.URL,
+			FileName: "avatar.jpg",
+			Info:     &event.FileInfo{},
+		})
 		if err != nil {
-			return false, fmt.Errorf("failed to download avatar: %w", err)
+			return false, wrapMetaError(fmt.Errorf("failed to upload avatar: %w", err))
 		}
-		mimeType := http.DetectContentType(data)
-		if m.Client.GetPlatform().IsMessengerLite() {
-			session := m.Client.MessengerLite.GetNativeSession()
-			if session == nil {
-				return false, mediadl.ErrNoNativeSession
-			}
-			imageID, err = m.Client.GetHTTP().SendRUploadRequest(ctx, session, &httpclient.RUploadMedia{
-				Filename:  "avatar.jpg",
-				MimeType:  mimeType,
-				MediaData: data,
-			})
-			if err != nil {
-				return false, wrapMetaError(fmt.Errorf("failed to upload avatar: %w", err))
-			}
-		} else {
-			resp, err := m.Client.GetHTTP().SendMercuryUploadRequest(ctx, threadID, &httpclient.MercuryUploadMedia{
-				Filename:  "avatar.jpg",
-				MimeType:  mimeType,
-				MediaData: data,
-			})
-			if err != nil {
-				return false, wrapMetaError(fmt.Errorf("failed to upload avatar: %w", err))
-			}
-			imageID = resp.Payload.RealMetadata.GetFbId()
-			if imageID == 0 {
-				return false, fmt.Errorf("no image ID received from upload")
-			}
+		if imageID == 0 {
+			return false, fmt.Errorf("no image ID received from upload")
 		}
 	}
 	_, err := m.Client.ExecuteTasks(ctx, &socket.SetThreadImageTask{

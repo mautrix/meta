@@ -25,10 +25,13 @@ import (
 	"strings"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/l10n"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/loginerrors"
@@ -51,14 +54,14 @@ const (
 )
 
 var loginFlowInstagramNative = bridgev2.LoginFlow{
-	Name:        "Native Android",
-	Description: "Log in with your username and password using the Instagram Android API",
+	Name:        msgFlowAndroidNativeName.Message(),
+	Description: msgFlowAndroidNativeDescription.Message(),
 	ID:          FlowIDAndroidNative,
 }
 
 var loginFlowInstagramPassword = bridgev2.LoginFlow{
-	Name:        "Native Web",
-	Description: "Log in with your username and password using the Instagram web API",
+	Name:        msgFlowWebNativeName.Message(),
+	Description: msgFlowWebNativeDescription.Message(),
 	ID:          FlowIDWebNative,
 }
 
@@ -96,9 +99,9 @@ func getInstaNativeClient(
 	if transport != nil {
 		client.GetHTTP().GetNewProxy = nil
 		client.GetHTTP().SetTransportOverride(transport)
-	} else if useProxy && (conn.Config.GetProxyFrom != "" || conn.Config.Proxy != "") {
-		client.GetHTTP().GetNewProxy = conn.getProxy
-		if !client.GetHTTP().UpdateProxy("login") {
+	} else if useProxy && conn.Bridge.Config.Proxy.IsConfigured() {
+		client.GetHTTP().GetNewProxy = conn.Bridge.GetProxy
+		if !client.GetHTTP().UpdateProxy(ctx, "login") {
 			return nil, errors.New("failed to update proxy")
 		}
 	}
@@ -131,16 +134,17 @@ var _ bridgev2.LoginProcessWithParams = (*MetaNativeLogin)(nil)
 var _ bridgev2.LoginProcessDisplayAndWait = (*MetaNativeLogin)(nil)
 var _ bridgev2.LoginProcessStepCancel = (*MetaNativeLogin)(nil)
 
-var errInstagramCAAUnsupportedStep = bridgev2.RespError{ErrCode: "FI.MAU.META_UNSUPPORTED_CAA_STEP", Err: "Instagram returned a sign-in step this bridge cannot safely complete", StatusCode: http.StatusBadRequest}
+var errInstagramCAAUnsupportedStep = bridgev2.RespError{ErrCode: "FI.MAU.META_UNSUPPORTED_CAA_STEP", Err: "Instagram returned a sign-in step this bridge cannot safely complete", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUnsupported}
 var errCAAFlowFailed = bridgev2.RespError{ErrCode: "FI.MAU.META_CAA_FAILED", Err: "Instagram couldn't complete this sign-in step. Try again.", StatusCode: http.StatusBadRequest}
 var errCAAClientHTTPFailed = bridgev2.RespError{ErrCode: "FI.MAU.META_CAA_CLIENT_HTTP_FAILED", Err: "Instagram couldn't complete this sign-in step. Try again.", StatusCode: http.StatusBadRequest}
 var errCAARequestFailed = bridgev2.RespError{ErrCode: "FI.MAU.META_CAA_REQUEST_FAILED", Err: "Couldn't reach Instagram. Try again.", StatusCode: http.StatusBadRequest}
 var errMissingAuth = bridgev2.RespError{ErrCode: "FI.MAU.IG_MISSING_AUTH", Err: "Native auth token missing after login. Please try again.", StatusCode: http.StatusBadRequest}
-var errUnexpectedCheckpoint = bridgev2.RespError{ErrCode: "FI.MAU.IG_CAA_FALLBACK_DISABLED", Err: "Instagram returned an unexpected verification step.", StatusCode: http.StatusBadRequest}
-var errInstagramWebCheckpointUnsupported = bridgev2.RespError{ErrCode: "FI.MAU.META_UNSUPPORTED_WEB_CHECKPOINT", Err: "Instagram returned a verification step this bridge cannot safely complete. Finish it in Instagram, then start a new login.", StatusCode: http.StatusBadRequest}
-var errInstagramRiskyContactPoint = bridgev2.RespError{ErrCode: "FI.MAU.META_RISKY_CONTACT_POINT", Err: "Instagram wants you to add a new email address to your account. Do that in the Instagram app or on instagram.com, then start a new login.", StatusCode: http.StatusBadRequest}
-var errInstagramNoChallenge = bridgev2.RespError{ErrCode: "FI.MAU.META_NO_CHALLENGE", Err: "Instagram wants this sign-in approved on a device you've used before and isn't offering a code right now. Wait a few hours, then try once more.", StatusCode: http.StatusBadRequest}
-var errInstagramWebCheckpointCAPTCHA = bridgev2.RespError{ErrCode: "FI.MAU.META_WEB_CHECKPOINT_CAPTCHA", Err: "Instagram requires an interactive CAPTCHA check. This login flow cannot display that check yet.", StatusCode: http.StatusBadRequest}
+var errUnexpectedCheckpoint = bridgev2.RespError{ErrCode: "FI.MAU.IG_CAA_FALLBACK_DISABLED", Err: "Instagram returned an unexpected verification step.", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUnsupported}
+var errInstagramWebCheckpointUnsupported = bridgev2.RespError{ErrCode: "FI.MAU.META_UNSUPPORTED_WEB_CHECKPOINT", Err: "Instagram returned a verification step this bridge cannot safely complete. Finish it in Instagram, then start a new login.", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUnsupported}
+var errInstagramRiskyContactPoint = bridgev2.RespError{ErrCode: "FI.MAU.META_RISKY_CONTACT_POINT", Err: "Instagram wants you to add a new email address to your account. Do that in the Instagram app or on instagram.com, then start a new login.", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUserAccount}
+var errInstagramPasskeyRequired = loginerrors.WithMessage(loginerrors.MandatoryPasskey, "Instagram requires a passkey for this sign-in, which isn't supported. Add another two-factor method in Instagram, or use the cookie login instead.")
+var errInstagramNoChallenge = bridgev2.RespError{ErrCode: "FI.MAU.META_NO_CHALLENGE", Err: "Instagram wants this sign-in approved on a device you've used before and isn't offering a code right now. Wait a few hours, then try once more.", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindRemoteLimit}
+var errInstagramWebCheckpointCAPTCHA = bridgev2.RespError{ErrCode: "FI.MAU.META_WEB_CHECKPOINT_CAPTCHA", Err: "Instagram requires an interactive CAPTCHA check. This login flow cannot display that check yet.", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUnsupported}
 
 func (m *MetaNativeLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 	return m.StartWithParams(ctx, bridgev2.LoginStartParams{})
@@ -155,14 +159,14 @@ func (m *MetaNativeLogin) StartWithParams(
 	params bridgev2.LoginStartParams,
 ) (*bridgev2.LoginStep, error) {
 	m.transport = params.HTTP
-	step, err := m.start(ctx, "Enter your Instagram email or username and password.")
+	step, err := m.start(ctx, msgStepCredentialsInstructions.Message())
 	if err == nil && params.Override != nil {
 		step.UserInputParams.Fields[0].DefaultValue = params.Override.RemoteProfile.Username
 	}
 	return step, err
 }
 
-func (m *MetaNativeLogin) start(ctx context.Context, instructions string) (*bridgev2.LoginStep, error) {
+func (m *MetaNativeLogin) start(ctx context.Context, instructions l10n.Message) (*bridgev2.LoginStep, error) {
 	m.clearCAAFallback()
 	m.client = nil
 	m.webIdentifier, m.webPassword = "", ""
@@ -233,7 +237,7 @@ func (m *MetaNativeLogin) SubmitUserInput(
 ) (*bridgev2.LoginStep, error) {
 	if m.client == nil {
 		return instagramCredentialsStep(
-			"This Instagram login session expired. Start the login again.",
+			msgStepCredentialsExpiredInstructions.Message(),
 		), nil
 	}
 	if m.caaIdentifier != "" {
@@ -253,28 +257,28 @@ func (m *MetaNativeLogin) SubmitUserInput(
 		if verificationCode == "" {
 			return instagramWebTwoFactorStep(
 				m.webTwoFactor,
-				"Enter the verification code to continue creating the Instagram messaging session.",
+				msgStepTwoFactorMissingInstructions.Message(),
 			), nil
 		}
-		err := m.client.CompleteInstagramWebSessionTwoFactor(ctx, verificationCode)
+		challenge, err := m.client.CompleteInstagramWebSessionTwoFactor(ctx, verificationCode)
 		if err != nil {
 			if httpclient.IsClientHTTPError(err) || errors.Is(err, instameow.ErrInstagramWebCheckpointRequestFailed) {
 				m.User.Log.Warn().Err(err).Msg("Instagram web two-factor request failed on the client")
 				return instagramWebTwoFactorStep(
 					m.webTwoFactor,
-					"The request did not complete on this device. Enter a fresh verification code and try again.",
+					msgStepTwoFactorRetryInstructions.Message(),
 				), nil
 			} else if errors.Is(err, instameow.ErrInstagramWebCheckpointUnsupported) {
 				return nil, errInstagramWebCheckpointUnsupported
 			} else if errors.Is(err, instameow.ErrInstagramWebTwoFactorCodeResent) {
 				return instagramWebTwoFactorStep(
 					m.webTwoFactor,
-					"Instagram rejected that code. A fresh SMS code was requested. Enter it when it arrives.",
+					msgStepTwoFactorResentInstructions.Message(),
 				), nil
 			} else if errors.Is(err, instameow.ErrInstagramWebTwoFactorCodeRejected) {
 				return instagramWebTwoFactorStep(
 					m.webTwoFactor,
-					"Instagram did not accept that code. Check that it is the latest code from Instagram, then try again.",
+					msgStepTwoFactorRejectedInstructions.Message(),
 				), nil
 			} else if errors.Is(err, httpclient.ErrRateLimited) {
 				return nil, loginerrors.WithMessage(loginerrors.RateLimited, "Instagram is temporarily limiting verification attempts. Wait a while before starting a new login.")
@@ -282,6 +286,8 @@ func (m *MetaNativeLogin) SubmitUserInput(
 				return nil, loginerrors.AccountSuspended
 			}
 			return nil, wrapInstagramRespError(fmt.Errorf("failed to complete Instagram web two-factor login: %w", err))
+		} else if challenge != nil {
+			return m.startWebChallenge(ctx, challenge)
 		}
 		m.webTwoFactor = nil
 		m.webSessionReady = true
@@ -292,7 +298,7 @@ func (m *MetaNativeLogin) SubmitUserInput(
 	password := input[loginFieldPassword]
 	if identifier == "" || password == "" {
 		return instagramCredentialsStep(
-			"Enter both your Instagram email or username and password.",
+			msgStepCredentialsMissingInstructions.Message(),
 		), nil
 	}
 	m.clearCAAFallback()
@@ -322,9 +328,11 @@ func (m *MetaNativeLogin) submitWebCredentials(
 	if err != nil {
 		if httpclient.IsClientHTTPError(err) || errors.Is(err, instameow.ErrInstagramWebCheckpointRequestFailed) {
 			m.User.Log.Warn().Err(err).Msg("Instagram web login request failed on the client")
-			return m.start(ctx, "The request did not complete on this device. Please try again.")
+			return m.start(ctx, msgStepCredentialsRetryInstructions.Message())
 		} else if errors.Is(err, instameow.ErrInstagramWebCheckpointUnsupported) {
 			return nil, errInstagramWebCheckpointUnsupported
+		} else if errors.Is(err, instameow.ErrInstagramPasskeyRequired) {
+			return nil, errInstagramPasskeyRequired
 		} else if errors.Is(err, instameow.ErrInstagramWebCheckpointCAPTCHA) {
 			return nil, errInstagramWebCheckpointCAPTCHA
 		} else if errors.Is(err, instameow.ErrInstagramWebLoginRejected) {
@@ -337,23 +345,23 @@ func (m *MetaNativeLogin) submitWebCredentials(
 				m.User.Log.Info().Err(err).Msg("Instagram rejected web login again, handing login to client webview")
 				return m.instagramWebLoginStep(), nil
 			}
-			return instagramCredentialsStep("Instagram couldn't sign you in. Check your account in Instagram before trying again."), nil
+			return instagramCredentialsStep(msgStepCredentialsLoginRejectedInstructions.Message()), nil
 		} else if errors.Is(err, instameow.ErrInstagramWebCredentialsRejected) {
 			m.clearCAAFallback()
 			return instagramCredentialsStep(
-				"Instagram didn't accept that username or password. Check your credentials and try again.",
+				msgStepCredentialsInvalidInstructions.Message(),
 			), nil
 		} else if errors.Is(err, instameow.ErrInstagramWebRegistrationOffered) {
 			m.clearCAAFallback()
 			return instagramCredentialsStep(
-				"Instagram offered to create a new account for those details instead of signing in. Check that you're using the username or email of your Instagram account.",
+				msgStepCredentialsRegistrationInstructions.Message(),
 			), nil
 		} else if errors.Is(err, httpclient.ErrRateLimited) {
 			return nil, loginerrors.WithMessage(loginerrors.RateLimited, "Instagram is temporarily limiting login attempts from this network. Wait a while or try a different network before starting a new login.")
 		} else if errors.Is(err, httpclient.ErrAccountSuspended) {
 			return nil, loginerrors.AccountSuspended
 		} else if errors.Is(err, instameow.ErrInstagramWebAccountPendingDeletion) {
-			return nil, bridgev2.RespError{ErrCode: "FI.MAU.META_ACCOUNT_PENDING_DELETION", Err: "Instagram reports that this account is scheduled for deletion. Open Instagram to review the deletion request before starting a new login.", StatusCode: http.StatusForbidden}
+			return nil, bridgev2.RespError{ErrCode: "FI.MAU.META_ACCOUNT_PENDING_DELETION", Err: "Instagram reports that this account is scheduled for deletion. Open Instagram to review the deletion request before starting a new login.", StatusCode: http.StatusForbidden, LoginErrorKind: mautrix.LoginErrorKindUserAccount}
 		} else if errors.Is(err, httpclient.ErrChallengeRequired) || errors.Is(err, httpclient.ErrCheckpointRequired) {
 			if !allowCAAFallback {
 				return nil, errUnexpectedCheckpoint
@@ -370,22 +378,26 @@ func (m *MetaNativeLogin) submitWebCredentials(
 				loginFieldPassword:   password,
 			})
 		} else if isMissingInstagramWebTwoFactorCSRF(err) {
-			return m.start(ctx, "Instagram did not return the security state needed to continue. Please try again.")
+			return m.start(ctx, msgStepCredentialsCSRFInstructions.Message())
 		}
 		return nil, wrapInstagramRespError(fmt.Errorf("failed to create Instagram web session: %w", err))
 	}
 	if challenge != nil {
-		m.webTwoFactor = challenge
-		if challenge.ChallengeURL != "" {
-			return m.instagramWebChallengeStep(challenge.ChallengeURL)
-		}
-		if challenge.AuthPlatform {
-			return m.continueWebAuthPlatform(ctx, nil)
-		}
-		return instagramWebTwoFactorStep(challenge, ""), nil
+		return m.startWebChallenge(ctx, challenge)
 	}
 	m.webSessionReady = true
 	return m.continueWebAccountManager(ctx, map[string]string{})
+}
+
+func (m *MetaNativeLogin) startWebChallenge(ctx context.Context, challenge *instameow.InstagramWebTwoFactorChallenge) (*bridgev2.LoginStep, error) {
+	m.webTwoFactor = challenge
+	if challenge.ChallengeURL != "" {
+		return m.instagramWebChallengeStep(challenge.ChallengeURL)
+	}
+	if challenge.AuthPlatform {
+		return m.continueWebAuthPlatform(ctx, nil)
+	}
+	return instagramWebTwoFactorStep(challenge, l10n.Message{}), nil
 }
 
 func (m *MetaNativeLogin) CancelStep(ctx context.Context) (*bridgev2.LoginStep, error) {
@@ -423,7 +435,9 @@ func (m *MetaNativeLogin) instagramWebChallengeStep(challengeURL string) (*bridg
 			return nil, errInstagramNoChallenge
 		}
 	}
-	return m.instagramWebviewStep(challengeURL), nil
+	step := m.instagramWebviewStep(challengeURL)
+	step.CookiesParams.InitialCookies = m.instagramWebviewSessionCookies()
+	return step, nil
 }
 
 // instagramWebviewStep hands a verification the bridge cannot drive itself to
@@ -440,7 +454,7 @@ func (m *MetaNativeLogin) instagramWebviewStep(challengeURL string) *bridgev2.Lo
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeCookies,
 		StepID:       LoginStepIDWebChallenge,
-		Instructions: "Instagram needs you to finish a verification step. Complete it in the browser (you may need to sign in again), then your login will continue here.",
+		Instructions: msgStepWebChallengeInstructions.Message(),
 		CookiesParams: &bridgev2.LoginCookiesParams{
 			URL: challengeURL,
 			Fields: append(
@@ -452,9 +466,28 @@ func (m *MetaNativeLogin) instagramWebviewStep(challengeURL string) *bridgev2.Lo
 	}
 }
 
+func (m *MetaNativeLogin) instagramWebviewSessionCookies() []bridgev2.LoginCookie {
+	loginCookies := m.client.GetCookies()
+	if loginCookies == nil || loginCookies.Get(cookies.IGCookieSessionID) == "" {
+		return nil
+	}
+	names := loginCookies.GetNames()
+	initialCookies := make([]bridgev2.LoginCookie, 0, len(names))
+	for _, name := range names {
+		initialCookies = append(initialCookies, bridgev2.LoginCookie{
+			Name:     name,
+			Value:    loginCookies.Get(cookies.MetaCookieName(name)),
+			Domain:   ".instagram.com",
+			Secure:   true,
+			HTTPOnly: name == string(cookies.IGCookieSessionID),
+		})
+	}
+	return initialCookies
+}
+
 func (m *MetaNativeLogin) instagramWebLoginStep() *bridgev2.LoginStep {
 	loginStep := m.instagramWebviewStep("https://www.instagram.com/accounts/login/")
-	loginStep.Instructions = "Instagram couldn't sign you in here. Sign in on Instagram's page instead, then your login will continue here."
+	loginStep.Instructions = msgStepWebLoginInstructions.Message()
 	return loginStep
 }
 
@@ -493,7 +526,9 @@ func (m *MetaNativeLogin) handleWebAuthPlatformResult(ctx context.Context, step 
 			return m.instagramWebLoginStep(), nil
 		}
 		m.User.Log.Info().Err(err).Msg("Instagram rejected web login after AuthPlatform, asking for credentials again")
-		return instagramCredentialsStep("Instagram couldn't sign you in. Check your account in Instagram before trying again."), nil
+		return instagramCredentialsStep(msgStepCredentialsLoginRejectedInstructions.Message()), nil
+	} else if errors.Is(err, instameow.ErrInstagramPasskeyRequired) {
+		return nil, errInstagramPasskeyRequired
 	} else if errors.Is(err, instameow.ErrInstagramWebCheckpointCAPTCHA) {
 		return nil, errInstagramWebCheckpointCAPTCHA
 	} else if errors.Is(err, httpclient.ErrRateLimited) {
@@ -505,9 +540,9 @@ func (m *MetaNativeLogin) handleWebAuthPlatformResult(ctx context.Context, step 
 	} else if errors.Is(err, instameow.ErrInstagramAuthPlatformApprovalExpired) {
 		return nil, loginerrors.AFADStopped
 	} else if errors.Is(err, instameow.ErrInstagramWebCheckpointRequestFailed) {
-		return nil, bridgev2.RespError{ErrCode: "FI.MAU.META_WEB_CHECKPOINT_FAILED", Err: "The Instagram verification request did not complete. Start a new login when your connection is stable.", StatusCode: http.StatusInternalServerError}
+		return nil, bridgev2.RespError{ErrCode: "FI.MAU.META_WEB_CHECKPOINT_FAILED", Err: "The Instagram verification request did not complete. Start a new login when your connection is stable.", StatusCode: http.StatusInternalServerError}.WithInternalError(err)
 	} else if err != nil {
-		return nil, errInstagramWebCheckpointUnsupported
+		return nil, errInstagramWebCheckpointUnsupported.WithInternalError(err)
 	} else if step != nil {
 		return step, nil
 	}
@@ -522,7 +557,7 @@ func (m *MetaNativeLogin) tryNativeLogin(ctx context.Context) (*bridgev2.LoginSt
 		return nil, nil
 	}
 	m.nativeLogin = true
-	_, err := m.start(ctx, "")
+	_, err := m.start(ctx, l10n.Message{})
 	var step *bridgev2.LoginStep
 	if err == nil {
 		step, err = m.client.DoInstagramCAALoginSteps(ctx, map[string]string{
@@ -576,15 +611,15 @@ func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[str
 		} else if errors.Is(err, httpclient.ErrAccountSuspended) {
 			return nil, loginerrors.AccountSuspended
 		} else if httpclient.IsClientHTTPError(err) {
-			m.User.Log.Warn().Msg("Instagram CAA login request failed on the client")
+			m.User.Log.Warn().Err(err).Msg("Instagram CAA login request failed on the client")
 			if !m.webSessionReady {
-				return m.start(ctx, "The request did not complete on this device. Please try again.")
+				return m.start(ctx, msgStepCredentialsRetryInstructions.Message())
 			}
-			return nil, errCAAClientHTTPFailed
+			return nil, errCAAClientHTTPFailed.WithInternalError(err)
 		} else if errors.Is(err, instameow.ErrInstagramCAAUnsafeAccountStep) {
 			return nil, errInstagramCAAUnsupportedStep
 		} else if errors.Is(err, instameow.ErrInstagramAccountManagerTwoFactorRequired) {
-			return m.start(ctx, "That profile uses two-factor authentication. Log in with its own username and password to continue.")
+			return m.start(ctx, msgStepCredentialsTwoFactorInstructions.Message())
 		}
 		var responseError bridgev2.RespError
 		if errors.As(err, &responseError) {
@@ -592,10 +627,13 @@ func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[str
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, wrapInstagramRespError(err)
 		} else if errors.Is(err, httpclient.ErrRequestFailed) {
-			return nil, errCAARequestFailed
+			return nil, errCAARequestFailed.WithInternalError(err)
 		}
 		zerolog.Ctx(ctx).Err(err).Msg("Unexpected error during Instagram CAA login flow")
-		return nil, errCAAFlowFailed
+		if bloks.IsUnsupportedFlowError(err) {
+			return nil, errCAAFlowFailed.WithInternalError(err).WithLoginErrorKind(mautrix.LoginErrorKindUnsupported)
+		}
+		return nil, errCAAFlowFailed.WithInternalError(err)
 	} else if step != nil {
 		return step, nil
 	}
@@ -633,9 +671,9 @@ func (m *MetaNativeLogin) continueWebAccountManager(
 	} else if errors.Is(err, httpclient.ErrAccountSuspended) {
 		return nil, loginerrors.AccountSuspended
 	} else if errors.Is(err, instameow.ErrInstagramAccountManagerTwoFactorRequired) {
-		return m.start(ctx, "That profile uses two-factor authentication. Log in with its own username and password to continue.")
+		return m.start(ctx, msgStepCredentialsTwoFactorInstructions.Message())
 	} else if errors.Is(err, instameow.ErrInstagramAccountManagerSwitchFailed) {
-		return m.start(ctx, "Instagram didn't let Beeper switch to that profile. Log in with its own username and password to continue.")
+		return m.start(ctx, msgStepCredentialsSwitchFailedInstructions.Message())
 	} else if err != nil {
 		return nil, wrapInstagramRespError(fmt.Errorf("failed to select Instagram web Account Manager profile: %w", err))
 	} else if step != nil {
@@ -655,7 +693,7 @@ func (m *MetaNativeLogin) complete(ctx context.Context) (*bridgev2.LoginStep, er
 		return nil, loginerrors.MissingCookies.AppendMessage(": %v", missingCookies)
 	}
 	m.clearCAAFallback()
-	client, err := getInstaClient(log, m.Main, loginCookies, m.Main.Config.ProxyOther)
+	client, err := getInstaClient(ctx, log, m.Main, loginCookies, m.Main.Config.ProxyOther)
 	if err != nil {
 		return nil, err
 	}
@@ -688,10 +726,10 @@ func (m *MetaNativeLogin) complete(ctx context.Context) (*bridgev2.LoginStep, er
 		return &bridgev2.LoginStep{
 			Type:         bridgev2.LoginStepTypeUserInput,
 			StepID:       "fi.mau.meta.instagram.inbox_retry",
-			Instructions: "Your device couldn't load the Instagram inbox. Check your connection and retry to finish signing in.",
+			Instructions: msgStepInboxRetryInstructions.Message(),
 			UserInputParams: &bridgev2.LoginUserInputParams{Fields: []bridgev2.LoginInputDataField{{
-				Type: bridgev2.LoginInputFieldTypeSelect, ID: "retry", Name: "Finish signing in",
-				Options: []string{"Retry loading inbox"},
+				Type: bridgev2.LoginInputFieldTypeSelect, ID: "retry", Name: msgFieldRetryName.Message(),
+				Options: []bridgev2.LoginInputOption{{Value: "Retry loading inbox", Label: msgFieldRetryOptionRetry.Message()}},
 			}}},
 		}, nil
 	}
@@ -702,7 +740,7 @@ func isMissingInstagramWebTwoFactorCSRF(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "instagram web two-factor challenge is missing a CSRF token")
 }
 
-func instagramCredentialsStep(instructions string) *bridgev2.LoginStep {
+func instagramCredentialsStep(instructions l10n.Message) *bridgev2.LoginStep {
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
 		StepID:       LoginStepIDCredentials,
@@ -710,16 +748,18 @@ func instagramCredentialsStep(instructions string) *bridgev2.LoginStep {
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
 				{
-					Type:        bridgev2.LoginInputFieldTypeUsername,
-					ID:          loginFieldIdentifier,
-					Name:        "Email or username",
-					Description: "The email address or username for your Instagram account.",
+					Type:           bridgev2.LoginInputFieldTypeUsername,
+					ID:             loginFieldIdentifier,
+					Name:           msgFieldUsernameName.Message(),
+					Description:    msgFieldUsernameDescription.Message(),
+					AutofillDomain: "instagram.com",
 				},
 				{
-					Type:        bridgev2.LoginInputFieldTypePassword,
-					ID:          loginFieldPassword,
-					Name:        "Password",
-					Description: "Your Instagram password.",
+					Type:           bridgev2.LoginInputFieldTypePassword,
+					ID:             loginFieldPassword,
+					Name:           msgFieldPasswordName.Message(),
+					Description:    msgFieldPasswordDescription.Message(),
+					AutofillDomain: "instagram.com",
 				},
 			},
 		},
@@ -728,23 +768,27 @@ func instagramCredentialsStep(instructions string) *bridgev2.LoginStep {
 
 func instagramWebTwoFactorStep(
 	challenge *instameow.InstagramWebTwoFactorChallenge,
-	instructions string,
+	instructions l10n.Message,
 ) *bridgev2.LoginStep {
-	if instructions == "" {
+	if instructions.IsZero() {
 		switch {
 		case challenge != nil && challenge.TOTP:
-			instructions = "Enter the verification code from your authenticator app."
+			instructions = msgStepTwoFactorTOTPInstructions.Message()
 		case challenge != nil && challenge.Email:
-			instructions = "Enter the verification code Instagram sent to your email."
+			instructions = msgStepTwoFactorEmailInstructions.Message()
 		case challenge != nil && challenge.SMSOrWhatsApp:
-			instructions = "Enter the verification code Instagram sent to your phone by WhatsApp or SMS."
+			instructions = msgStepTwoFactorSMSOrWhatsAppInstructions.Message()
 		case challenge != nil && challenge.SMS:
-			instructions = "Enter the verification code Instagram sent to your phone by SMS."
+			instructions = msgStepTwoFactorSMSInstructions.Message()
 		case challenge != nil && challenge.WhatsApp:
-			instructions = "Enter the verification code Instagram sent to your WhatsApp."
+			instructions = msgStepTwoFactorWhatsAppInstructions.Message()
 		default:
-			instructions = "Enter your Instagram verification code."
+			instructions = msgStepTwoFactorInstructions.Message()
 		}
+	}
+	var autofillDomain string
+	if challenge != nil && challenge.TOTP {
+		autofillDomain = "instagram.com"
 	}
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
@@ -753,10 +797,11 @@ func instagramWebTwoFactorStep(
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
 				{
-					Type:        bridgev2.LoginInputFieldType2FACode,
-					ID:          loginFieldWebTwoFactorCode,
-					Name:        "Verification code",
-					Description: "The verification code for your Instagram account.",
+					Type:           bridgev2.LoginInputFieldType2FACode,
+					ID:             loginFieldWebTwoFactorCode,
+					Name:           msgFieldVerificationCodeName.Message(),
+					Description:    msgFieldVerificationCodeDescription.Message(),
+					AutofillDomain: autofillDomain,
 				},
 			},
 		},

@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -55,7 +56,7 @@ func (m *MetaClient) ResolveIdentifier(ctx context.Context, identifier string, c
 			PreviewOnly:               0,
 		})
 		log.Debug().Any("response_data", resp).Err(err).Msg("Create chat response")
-		err = m.CreateWhatsAppDM(ctx, id)
+		_, err = m.CreateWhatsAppDM(ctx, id, time.Now())
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to create WhatsApp DM")
 		}
@@ -155,34 +156,42 @@ func (m *MetaClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCrea
 	}, nil
 }
 
-func (m *MetaClient) CreateWhatsAppDM(ctx context.Context, threadID int64) error {
+func (m *MetaClient) CreateWhatsAppDM(ctx context.Context, threadID int64, bumpTS time.Time) (fbThreadKey int64, err error) {
 	log := zerolog.Ctx(ctx)
 	resp, err := m.Client.ExecuteTasks(ctx, &socket.CreateWhatsAppThreadTask{
 		WAJID:            threadID,
 		OfflineThreadKey: methods.GenerateEpochID(),
 		ThreadType:       table.ENCRYPTED_OVER_WA_ONE_TO_ONE,
 		FolderType:       table.INBOX,
-		BumpTimestampMS:  time.Now().UnixMilli(),
+		BumpTimestampMS:  bumpTS.UnixMilli(),
 		TAMThreadSubtype: 0,
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	log.Trace().Any("create_resp", resp).Msg("Create WhatsApp thread response")
 	if len(resp.LSIssueNewTask) > 0 {
 		tasks := make([]socket.Task, len(resp.LSIssueNewTask))
 		for i, task := range resp.LSIssueNewTask {
 			log.Trace().Any("task", task).Msg("Create WhatsApp thread response task")
+			if task.GetLabel() == socket.TaskLabels["CreateThreadTask"] {
+				var createThread struct {
+					ThreadFBID int64 `json:"thread_fbid"`
+				}
+				if json.Unmarshal([]byte(task.TaskValue), &createThread) == nil {
+					fbThreadKey = createThread.ThreadFBID
+				}
+			}
 			tasks[i] = task
 		}
 		resp, err = m.Client.ExecuteTasks(ctx, tasks...)
 		if err != nil {
-			return fmt.Errorf("failed to run WhatsApp thread create subtasks: %w", err)
+			return 0, fmt.Errorf("failed to run WhatsApp thread create subtasks: %w", err)
 		} else {
 			log.Trace().Any("create_resp", resp).Msg("Create thread response")
 		}
 	}
-	return nil
+	return fbThreadKey, nil
 }
 
 func (m *MetaClient) SearchUsers(ctx context.Context, search string) ([]*bridgev2.ResolveIdentifierResponse, error) {

@@ -37,6 +37,10 @@ func (c *Client) SendMedia(ctx context.Context, req *slidetypes.SendMediaRequest
 	return makeGraphQLRequest[*slidetypes.SendMediaResponse](ctx, c, "IGDirectMediaSendMutation", req, true)
 }
 
+func (c *Client) SendStoreSticker(ctx context.Context, req *slidetypes.SendStoreStickerRequest) (*slidetypes.SendStoreStickerResponse, error) {
+	return makeGraphQLRequest[*slidetypes.SendStoreStickerResponse](ctx, c, "IGDirectStoreStickerSendMutation", req, true)
+}
+
 func (c *Client) EditMessage(ctx context.Context, req *slidetypes.EditMessageRequest) (*slidetypes.EditMessageResponse, error) {
 	return makeGraphQLRequest[*slidetypes.EditMessageResponse](ctx, c, "IGDirectEditMessageMutation", req, true)
 }
@@ -143,6 +147,10 @@ func (c *Client) SearchUsers(ctx context.Context, query string) (*slidetypes.Sea
 	return makeGraphQLRequest[*slidetypes.SearchResponse](ctx, c, "IGDOmniPickerSearchResultsListQuery", slidetypes.SearchRequest{SearchText: query}, true)
 }
 
+func (c *Client) GetStickerTray(ctx context.Context) (*slidetypes.StickerTrayResponse, error) {
+	return makeGraphQLRequest[*slidetypes.StickerTrayResponse](ctx, c, "IGDComposerRichContentStickersV2Query", slidetypes.StickerTrayRequest{}, true)
+}
+
 func (c *Client) CreateGroup(ctx context.Context, req *slidetypes.CreateGroupRequest) (*slidetypes.CreateGroupResponse, error) {
 	return makeGraphQLRequest[*slidetypes.CreateGroupResponse](ctx, c, "useCreateOpenGroupThreadOffMsysMutation", req, true)
 }
@@ -230,7 +238,7 @@ func makeGraphQLRequest[T any](ctx context.Context, c *Client, name string, req 
 			Msg("Got please reload page error, reloading index and retrying")
 		didReload, reloadErr := c.ReloadIndex(context.WithoutCancel(ctx))
 		if reloadErr != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to reload page to retry GraphQL request")
+			zerolog.Ctx(ctx).Err(reloadErr).Msg("Failed to reload page to retry GraphQL request")
 		} else if didReload {
 			zerolog.Ctx(ctx).Debug().Msg("Successfully reloaded index, retrying GraphQL request")
 			return makeGraphQLRequest[T](ctx, c, name, req, false)

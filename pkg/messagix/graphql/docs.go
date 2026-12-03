@@ -25,6 +25,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "EBAddDeviceMutation",
 		NoRetry:      true,
 	},
+	"EBBatchRequestResignCdnUrlQuery": {
+		DocID:        "24784488421147370",
+		FriendlyName: "EBBatchRequestResignCdnUrlQuery",
+	},
 	"EBMessageRangeQueryForThreadsQuery": {
 		DocID:        "28543107645309813",
 		FriendlyName: "EBMessageRangeQueryForThreadsQuery",
@@ -202,6 +206,14 @@ var GraphQLDocs = map[string]GraphQLDoc{
 	"IGDOmniPickerSearchResultsListQuery": {
 		DocID:        "27248216181454285",
 		FriendlyName: "IGDOmniPickerSearchResultsListQuery",
+	},
+	"IGDirectStoreStickerSendMutation": {
+		DocID:        "29499963042934119",
+		FriendlyName: "IGDirectStoreStickerSendMutation",
+	},
+	"IGDComposerRichContentStickersV2Query": {
+		DocID:        "27793508156903587",
+		FriendlyName: "IGDComposerRichContentStickersV2Query",
 	},
 	"useCreateOpenGroupThreadOffMsysMutation": {
 		DocID:        "27529949946640544",

@@ -26,7 +26,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -34,6 +33,8 @@ import (
 	"github.com/google/go-querystring/query"
 	"github.com/tidwall/gjson"
 	"golang.org/x/net/html"
+
+	"go.mau.fi/util/shape"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/crypto"
@@ -241,19 +242,6 @@ func instagramWebLoginResponseKind(body []byte) string {
 	}
 }
 
-func instagramWebLoginResponseKeys(body []byte) []string {
-	var response map[string]json.RawMessage
-	if json.Unmarshal(body, &response) != nil {
-		return nil
-	}
-	keys := make([]string, 0, len(response))
-	for key := range response {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
 func instagramWebLoginResponseClass(result instagramWebLoginResponse) string {
 	detail := strings.ToLower(result.Message + " " + result.ErrorType)
 	switch {
@@ -322,15 +310,6 @@ func normalizeInstagramWebChallengeURL(raw string) (string, bool) {
 	return parsed.String(), true
 }
 
-func instagramWebFormFields(form url.Values) []string {
-	fields := make([]string, 0, len(form))
-	for field := range form {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
-	return fields
-}
-
 func (c *Client) logInstagramWebRequestRejection(
 	message string,
 	requestErr error,
@@ -350,8 +329,8 @@ func (c *Client) logInstagramWebRequestRejection(
 		Bool("web_session_header_present", headers.Get("x-web-session-id") != "").
 		Bool("web_device_header_present", headers.Get("x-web-device-id") != "").
 		Str("response_class", responseClass).
-		Strs("response_keys", instagramWebLoginResponseKeys(body)).
-		Strs("form_fields", instagramWebFormFields(form))
+		Strs("response_keys", shape.JSON(body, 1)).
+		Strs("form_fields", shape.Keys(form))
 	checkpointURL := gjson.GetBytes(body, "checkpoint_url").String()
 	redirectURL := gjson.GetBytes(body, "redirect_url").String()
 	logEvent = logEvent.
@@ -653,7 +632,8 @@ type instagramWebTwoFactorGraphQLVariables struct {
 type instagramWebTwoFactorGraphQLResponse struct {
 	Data *struct {
 		ValidateCode *struct {
-			IsCodeValid bool `json:"is_code_valid"`
+			IsCodeValid bool   `json:"is_code_valid"`
+			Next        string `json:"next"`
 		} `json:"xfb_two_factor_login_validate_code"`
 	} `json:"data"`
 }
@@ -782,11 +762,20 @@ func instagramWebTwoFactorSMSWasRejected(result instagramWebLoginResponse) bool 
 	return strings.EqualFold(result.ErrorType, "sms_code_validation_failed") || strings.EqualFold(result.ErrorType, "invalid_verficaition_code")
 }
 
+func (c *Client) rejectedInstagramWebTwoFactor(ctx context.Context, result instagramWebLoginResponse) (*InstagramWebTwoFactorChallenge, error) {
+	if instagramWebTwoFactorSMSWasRejected(result) {
+		return nil, errInstagramWebTwoFactorSMSRejected
+	} else if instagramWebChallengeRequired(result) {
+		return c.startInstagramWebCheckpoint(ctx, result)
+	}
+	return nil, ErrInstagramWebTwoFactorCodeRejected
+}
+
 func (c *Client) completeInstagramWebTwoFactorLegacy(
 	ctx context.Context,
 	state *instagramWebTwoFactorState,
 	verificationCode string,
-) error {
+) (*InstagramWebTwoFactorChallenge, error) {
 	form, err := newInstagramWebTwoFactorForm(
 		state,
 		verificationCode,
@@ -794,11 +783,11 @@ func (c *Client) completeInstagramWebTwoFactorLegacy(
 		c.configs.BrowserConfigTable.SprinkleConfig,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	headers, err := c.instagramWebTwoFactorHeaders(c.GetEndpoint("login_two_factor"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	response, body, requestErr := c.http.MakeRequest(
 		ctx,
@@ -828,23 +817,17 @@ func (c *Client) completeInstagramWebTwoFactorLegacy(
 			instagramWebLoginResponseClass(result),
 		)
 		if response != nil && response.StatusCode >= 400 && response.StatusCode < 500 && parseErr == nil {
-			if instagramWebTwoFactorSMSWasRejected(result) {
-				return errInstagramWebTwoFactorSMSRejected
-			}
-			return ErrInstagramWebTwoFactorCodeRejected
+			return c.rejectedInstagramWebTwoFactor(ctx, result)
 		}
-		return fmt.Errorf("instagram web two-factor request failed: %w", requestErr)
+		return nil, fmt.Errorf("instagram web two-factor request failed: %w", requestErr)
 	} else if response == nil {
-		return errors.New("instagram web two-factor login returned no response")
+		return nil, errors.New("instagram web two-factor login returned no response")
 	} else if parseErr != nil {
-		return fmt.Errorf("failed to parse Instagram web two-factor login: %w", parseErr)
+		return nil, fmt.Errorf("failed to parse Instagram web two-factor login: %w", parseErr)
 	} else if !result.Authenticated && !strings.EqualFold(result.Status, "ok") {
-		if instagramWebTwoFactorSMSWasRejected(result) {
-			return errInstagramWebTwoFactorSMSRejected
-		}
-		return ErrInstagramWebTwoFactorCodeRejected
+		return c.rejectedInstagramWebTwoFactor(ctx, result)
 	}
-	return nil
+	return nil, nil
 }
 
 func (c *Client) sendInstagramWebTwoFactorCode(ctx context.Context, state *instagramWebTwoFactorState) error {
@@ -883,10 +866,10 @@ func (c *Client) completeInstagramWebTwoFactorEncrypted(
 	ctx context.Context,
 	state *instagramWebTwoFactorState,
 	verificationCode string,
-) error {
+) (*InstagramWebTwoFactorChallenge, error) {
 	form, err := c.newInstagramWebTwoFactorGraphQLForm(state, verificationCode)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	headers := c.http.BuildHeaders(true, false)
 	headers.Set("origin", c.GetEndpoint("base_url"))
@@ -896,7 +879,7 @@ func (c *Client) completeInstagramWebTwoFactorEncrypted(
 	headers.Set("sec-fetch-mode", "cors")
 	headers.Set("sec-fetch-site", "same-origin")
 	if err = c.addInstagramWebLoginHeaders(headers); err != nil {
-		return err
+		return nil, err
 	}
 	response, body, requestErr := c.http.MakeRequest(
 		ctx,
@@ -927,17 +910,19 @@ func (c *Client) completeInstagramWebTwoFactorEncrypted(
 			"two_factor_code_rejected",
 		)
 		if response != nil && response.StatusCode >= 400 && response.StatusCode < 500 && parseErr == nil {
-			return ErrInstagramWebTwoFactorCodeRejected
+			return nil, ErrInstagramWebTwoFactorCodeRejected
 		}
-		return fmt.Errorf("instagram encrypted web two-factor request failed: %w", requestErr)
+		return nil, fmt.Errorf("instagram encrypted web two-factor request failed: %w", requestErr)
 	} else if response == nil {
-		return errors.New("instagram encrypted web two-factor login returned no response")
+		return nil, errors.New("instagram encrypted web two-factor login returned no response")
 	} else if parseErr != nil {
-		return fmt.Errorf("failed to parse Instagram encrypted web two-factor login: %w", parseErr)
-	} else if result.Data == nil || result.Data.ValidateCode == nil || !result.Data.ValidateCode.IsCodeValid {
-		return ErrInstagramWebTwoFactorCodeRejected
+		return nil, fmt.Errorf("failed to parse Instagram encrypted web two-factor login: %w", parseErr)
+	} else if result.Data == nil || result.Data.ValidateCode == nil {
+		return nil, ErrInstagramWebTwoFactorCodeRejected
+	} else if !result.Data.ValidateCode.IsCodeValid {
+		return c.rejectedInstagramWebTwoFactor(ctx, instagramWebLoginResponse{RedirectURL: result.Data.ValidateCode.Next})
 	}
-	return nil
+	return nil, nil
 }
 
 // CompleteInstagramWebSessionTwoFactor finishes a challenge returned by
@@ -946,19 +931,19 @@ func (c *Client) completeInstagramWebTwoFactorEncrypted(
 func (c *Client) CompleteInstagramWebSessionTwoFactor(
 	ctx context.Context,
 	verificationCode string,
-) error {
+) (*InstagramWebTwoFactorChallenge, error) {
 	if c == nil {
-		return ErrClientIsNil
+		return nil, ErrClientIsNil
 	} else if c.webTwoFactor == nil {
-		return errors.New("instagram web two-factor challenge is not active")
+		return nil, errors.New("instagram web two-factor challenge is not active")
 	}
 	verificationCode = strings.TrimSpace(verificationCode)
 	if verificationCode == "" {
-		return errors.New("instagram web two-factor code is empty")
+		return nil, errors.New("instagram web two-factor code is empty")
 	}
 	state := c.webTwoFactor
 	if state.csrfToken == "" {
-		return errInstagramWebTwoFactorMissingCSRF
+		return nil, errInstagramWebTwoFactorMissingCSRF
 	}
 	c.cookies.Set(cookies.IGCookieCSRFToken, state.csrfToken)
 	headers := c.http.BuildHeaders(true, false)
@@ -967,31 +952,34 @@ func (c *Client) CompleteInstagramWebSessionTwoFactor(
 		Bool("cookie_header_present", headers.Get("cookie") != "").
 		Bool("csrf_header_present", headers.Get("x-csrftoken") != "").
 		Msg("Prepared Instagram web two-factor CSRF state")
+	var challenge *InstagramWebTwoFactorChallenge
 	var err error
 	if state.checkpointURL != "" {
 		err = c.completeInstagramWebCheckpoint(ctx, state, verificationCode)
 	} else if state.encryptedContext == "" {
-		err = c.completeInstagramWebTwoFactorLegacy(ctx, state, verificationCode)
+		challenge, err = c.completeInstagramWebTwoFactorLegacy(ctx, state, verificationCode)
 	} else {
-		err = c.completeInstagramWebTwoFactorEncrypted(ctx, state, verificationCode)
+		challenge, err = c.completeInstagramWebTwoFactorEncrypted(ctx, state, verificationCode)
 	}
 	if err != nil {
 		if errors.Is(err, errInstagramWebTwoFactorSMSRejected) && !state.smsReplacementSent &&
 			state.encryptedContext == "" && state.method == "SMS" {
 			c.cookies.Set(cookies.IGCookieCSRFToken, state.csrfToken)
 			if resendErr := c.resendInstagramWebTwoFactorSMS(ctx, state); resendErr != nil {
-				return fmt.Errorf("failed to request a replacement Instagram SMS code: %w", resendErr)
+				return nil, fmt.Errorf("failed to request a replacement Instagram SMS code: %w", resendErr)
 			}
-			return ErrInstagramWebTwoFactorCodeResent
+			return nil, ErrInstagramWebTwoFactorCodeResent
 		}
-		return err
+		return nil, err
+	} else if challenge != nil {
+		return challenge, nil
 	}
 	c.ensureInstagramWebUserID()
 	if missing := c.cookies.GetMissingCookieNames(); len(missing) > 0 {
-		return fmt.Errorf("instagram web two-factor login succeeded without required cookies: %v", missing)
+		return nil, fmt.Errorf("instagram web two-factor login succeeded without required cookies: %v", missing)
 	}
 	c.webTwoFactor = nil
-	return nil
+	return nil, nil
 }
 
 // ensureInstagramWebUserID derives the ds_user_id cookie from the sessionid when
@@ -1074,7 +1062,7 @@ func (c *Client) instagramWebGraphQLRequest(ctx context.Context, rq *httpclient.
 	rq.Jazoest = instagramRelaySprinkleToken(cmp.Or(rq.FbDtsg, rq.Lsd), config.SprinkleConfig)
 	form, err := query.Values(rq)
 	if err != nil {
-		return nil, ErrInstagramWebCheckpointRequestFailed
+		return nil, fmt.Errorf("%w: %v", ErrInstagramWebCheckpointRequestFailed, err)
 	}
 	headers := c.http.BuildHeaders(true, false)
 	if userAgent != "" && !strings.Contains(userAgent, "Chrome/") {
@@ -1106,7 +1094,9 @@ func (c *Client) instagramWebGraphQLRequest(ctx context.Context, rq *httpclient.
 	}
 	if errors.Is(err, httpclient.ErrRateLimited) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return nil, err
-	} else if err != nil || response == nil || response.StatusCode != http.StatusOK {
+	} else if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInstagramWebCheckpointRequestFailed, err)
+	} else if response == nil || response.StatusCode != http.StatusOK {
 		return nil, ErrInstagramWebCheckpointRequestFailed
 	} else if gjson.GetBytes(bytes.TrimPrefix(bytes.TrimSpace(body), httpclient.AntiJSPrefix), "errors.#(code==1675004)").Exists() {
 		return nil, httpclient.ErrRateLimited
