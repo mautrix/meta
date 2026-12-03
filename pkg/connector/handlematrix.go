@@ -196,6 +196,7 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		}
 
 		log.Trace().Any("response", resp).Msg("Meta send response")
+		log.Debug().Strs("response_table_fields", resp.NonNilFields()).Msg("Got Meta send response")
 		var msgID string
 		if resp != nil {
 			for _, replace := range resp.LSReplaceOptimsiticMessage {
@@ -580,6 +581,9 @@ func (m *MetaClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridg
 		Int("message_count", len(messages)).
 		Msg("Handling read receipt")
 	portalMeta := receipt.Portal.Metadata.(*metaid.PortalMetadata)
+	if portalMeta.FBThreadKey == 0 && portalMeta.ThreadType == table.ENCRYPTED_OVER_WA_ONE_TO_ONE && !receipt.Implicit && !receipt.Portal.MessageRequest {
+		m.fetchHybridThreadKey(ctx, receipt.Portal, receipt.ReadUpTo)
+	}
 	waMessagesToRead := make(map[waTypes.JID][]string)
 	fbMessagesToRead := make(map[int64]time.Time)
 	for _, msg := range messages {
@@ -639,6 +643,38 @@ func (m *MetaClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridg
 		}
 	}
 	return nil
+}
+
+func (m *MetaClient) fetchHybridThreadKey(ctx context.Context, portal *bridgev2.Portal, bumpTS time.Time) {
+	log := zerolog.Ctx(ctx)
+	threadJID := metaid.ParseFBPortalID(portal.ID)
+	if networkid.UserLoginID(portal.ID) == m.UserLogin.ID {
+		return
+	}
+	fbThreadKey, _, err := m.Main.DB.GetHybridThreadInfoByJID(ctx, m.UserLogin.ID, threadJID)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to get persisted hybrid thread key")
+	}
+	if fbThreadKey == 0 {
+		if !m.requestedHybridKeys.Add(threadJID) {
+			return
+		}
+		fbThreadKey, err = m.CreateWhatsAppDM(ctx, threadJID, bumpTS)
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to fetch hybrid thread key")
+			m.requestedHybridKeys.Remove(threadJID)
+			return
+		} else if fbThreadKey == 0 {
+			log.Warn().Msg("Didn't get a hybrid thread key")
+			return
+		}
+		log.Debug().Int64("fb_thread_key", fbThreadKey).Msg("Fetched hybrid thread key")
+	}
+	portal.Metadata.(*metaid.PortalMetadata).FBThreadKey = fbThreadKey
+	err = portal.Save(ctx)
+	if err != nil {
+		log.Err(err).Msg("Failed to save portal after fetching hybrid thread key")
+	}
 }
 
 // Note: the handling of typing notifications for facebook E2EE is

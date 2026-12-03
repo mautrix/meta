@@ -294,12 +294,18 @@ type SessionForAppResponse struct {
 	ErrorSubcode int    `json:"error_subcode"`
 	ErrorMsg     string `json:"error_msg"`
 	// ...while the graph API uses the usual graph error object
-	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-		Code    int    `json:"code"`
-		Subcode int    `json:"error_subcode"`
-	} `json:"error"`
+	Error *SessionForAppError `json:"error"`
+}
+
+type SessionForAppError struct {
+	Message        string          `json:"message"`
+	Type           string          `json:"type"`
+	Code           int             `json:"code"`
+	Subcode        int             `json:"error_subcode"`
+	ErrorUserTitle string          `json:"error_user_title"`
+	ErrorUserMsg   string          `json:"error_user_msg"`
+	ErrorData      json.RawMessage `json:"error_data"`
+	FBTraceID      string          `json:"fbtrace_id"`
 }
 
 func (resp *SessionForAppResponse) Err() error {

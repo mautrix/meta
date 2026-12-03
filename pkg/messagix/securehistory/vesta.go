@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsonbytes"
 	"google.golang.org/protobuf/proto"
 
@@ -25,6 +26,7 @@ import (
 )
 
 var ErrNoPINBackup = errors.New("no Messenger PIN backup found")
+var ErrRecoveryUnavailable = errors.New("recovery is unavailable for this Messenger session")
 
 type Client struct {
 	HTTP           *httpclient.HTTPClient
@@ -113,7 +115,10 @@ func (c *Client) RecoverPIN(ctx context.Context, backup *Backup, pin []byte) (*R
 	init, err := request[vestaInit](ctx, c.HTTP,
 		"VestaServerGraphQLLoginProviderInitQuery", "fbid_based_auth_layer_vesta_login_init",
 		map[string]any{"request": variables})
-	if err != nil {
+	var gqlErr *types.GraphQLError
+	if errors.As(err, &gqlErr) && gqlErr.Summary == "Query Error" {
+		return nil, fmt.Errorf("%w: %w", ErrRecoveryUnavailable, err)
+	} else if err != nil {
 		return nil, err
 	} else if init == nil || !init.Registered {
 		return nil, ErrNoPINBackup
@@ -137,7 +142,14 @@ func (c *Client) RecoverPIN(ctx context.Context, backup *Backup, pin []byte) (*R
 		return nil, errors.New("invalid Messenger recovery response signature")
 	}
 	result, err := login.Finish(begin.L2)
-	if err != nil {
+	if errors.Is(err, opaque.ErrInvalidPIN) {
+		recoveryErr := &RecoveryError{Code: err.Error()}
+		if init.AttemptsRemaining != nil {
+			remaining := max(*init.AttemptsRemaining-1, 0)
+			recoveryErr.AttemptsRemaining = &remaining
+		}
+		return nil, recoveryErr
+	} else if err != nil {
 		return nil, err
 	}
 	delete(variables, "base64url_encoded_opaque_l1")
@@ -158,6 +170,10 @@ func (c *Client) RecoverPIN(ctx context.Context, backup *Backup, pin []byte) (*R
 }
 
 func request[T any](ctx context.Context, client *httpclient.HTTPClient, name, field string, variables any) (*T, error) {
+	return requestPartial[T](ctx, client, name, field, variables, false)
+}
+
+func requestPartial[T any](ctx context.Context, client *httpclient.HTTPClient, name, field string, variables any, allowErrors bool) (*T, error) {
 	response, body, err := client.MakeGraphQLRequest(ctx, name, variables)
 	if err != nil {
 		return nil, fmt.Errorf("%s failed: %w", name, err)
@@ -170,13 +186,16 @@ func request[T any](ctx context.Context, client *httpclient.HTTPClient, name, fi
 	}
 	if err = json.Unmarshal(body, &envelope); err != nil {
 		return nil, fmt.Errorf("invalid %s response: %w", name, err)
-	} else if err = envelope.AsError(); err != nil {
-		return nil, fmt.Errorf("%s failed: %w", name, err)
 	}
 	data, ok := envelope.Data[field]
-	if !ok {
+	hasData := ok && !bytes.Equal(data, []byte("null"))
+	if err = envelope.AsError(); err != nil && (!allowErrors || envelope.ErrorCode != 0 || !hasData) {
+		return nil, fmt.Errorf("%s failed: %w", name, err)
+	} else if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Str("graphql_method", name).Msg("Ignoring GraphQL errors next to response data")
+	} else if !ok {
 		return nil, fmt.Errorf("%s response is missing %s", name, field)
-	} else if bytes.Equal(data, []byte("null")) {
+	} else if !hasData {
 		return nil, nil
 	}
 	var result T

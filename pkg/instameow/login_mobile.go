@@ -39,6 +39,7 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
@@ -249,10 +250,16 @@ func (c *Client) prepareMobilePasswordLogin(ctx context.Context) (*mobileLoginSt
 		ID:                    state.DeviceID,
 		ServerConfigRetrieval: "1",
 	}
-	response, _, requestErr := c.makeMobileSignedRequest(ctx, state, "launcher/sync/", keyRequest)
+	response, body, requestErr := c.makeMobileSignedRequest(ctx, state, "launcher/sync/", keyRequest)
+	if requestErr != nil {
+		c.logRedactedLoginResponse("launcher_sync", response, body)
+		if isInstagramMobileRateLimit(response, body) {
+			requestErr = fmt.Errorf("%w: %w", httpclient.ErrRateLimited, requestErr)
+		}
+	}
 	if response != nil {
 		if err := c.updateMobileLoginResponseState(ctx, state, response); err != nil {
-			return nil, err
+			return nil, errors.Join(requestErr, err)
 		}
 	}
 	if requestErr != nil {
@@ -340,8 +347,27 @@ func (c *Client) mobileLoginHeaders(state *mobileLoginState) http.Header {
 	return headers
 }
 
+func isInstagramMobileRateLimit(response *http.Response, body []byte) bool {
+	if response == nil || (response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusBadRequest) {
+		return false
+	}
+	var result struct {
+		Status    string `json:"status"`
+		ErrorType string `json:"error_type"`
+		Message   string `json:"message"`
+	}
+	if json.Unmarshal(body, &result) != nil || result.Status != "fail" {
+		return false
+	}
+	return result.ErrorType == "rate_limit_error" ||
+		strings.Contains(strings.ToLower(result.Message), "please wait a few minutes before you try again")
+}
+
 func (c *Client) makeMobileLoginRequest(ctx context.Context, state *mobileLoginState, requestURL string, headers http.Header, body []byte) ([]byte, error) {
 	response, responseBody, err := c.http.MakeRequest(ctx, requestURL, http.MethodPost, headers, body, types.FORM)
+	if err != nil && isInstagramMobileRateLimit(response, responseBody) {
+		err = fmt.Errorf("%w: %w", httpclient.ErrRateLimited, err)
+	}
 	if response != nil {
 		err = errors.Join(err, c.updateMobileLoginResponseState(ctx, state, response))
 	}
