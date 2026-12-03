@@ -156,6 +156,7 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 	} else if tbl, err := prd.Parse(ctx); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to parse table")
 	} else {
+		c.logLiveFrameShape(&prd, tbl)
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
 	}
@@ -234,4 +235,62 @@ func (c *Client) makeLSRequest(ctx context.Context, payload []byte, t int) (*Pub
 		return nil, fmt.Errorf("failed to parse response payload: %w", err)
 	}
 	return &prd, nil
+}
+
+var liveMessageProcedures = []string{"insertMessage", "upsertMessage", "insertBlobAttachment", "insertXmaAttachment", "insertStickerAttachment"}
+
+func (c *Client) logLiveFrameShape(prd *PublishResponseData, tbl *table.LSTable) {
+	hasMessageProc := false
+	for _, sp := range prd.Sp {
+		if slices.Contains(liveMessageProcedures, sp) {
+			hasMessageProc = true
+			break
+		}
+	}
+	evt := c.Logger.Debug().
+		Strs("sp", prd.Sp).
+		Int("payload_len", len(prd.Payload)).
+		Int("parsed_insert_message", len(tbl.LSInsertMessage)).
+		Int("parsed_upsert_message", len(tbl.LSUpsertMessage))
+	if hasMessageProc && len(tbl.LSInsertMessage) == 0 && len(tbl.LSUpsertMessage) == 0 {
+		var lsData lightspeed.LightSpeedData
+		if err := json.Unmarshal([]byte(prd.Payload), &lsData); err == nil {
+			evt.Any("step_shape", redactStepShape(lsData.Steps, 0))
+		}
+	}
+	evt.Msg("Live frame shape")
+}
+
+func redactStepShape(v any, depth int) any {
+	if depth > 40 {
+		return "<deep>"
+	}
+	switch val := v.(type) {
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			if i == 0 {
+				if f, ok := item.(float64); ok {
+					out[i] = f
+					continue
+				}
+			}
+			if i == 1 {
+				if s, ok := item.(string); ok && len(s) < 64 && len(val) > 0 && val[0] == float64(lightspeed.CALL_STORED_PROCEDURE) {
+					out[i] = s
+					continue
+				}
+			}
+			out[i] = redactStepShape(item, depth+1)
+		}
+		return out
+	case string:
+		return fmt.Sprintf("<s%d>", len(val))
+	case float64:
+		return "<n>"
+	case nil:
+		return nil
+	default:
+		return fmt.Sprintf("<%T>", val)
+	}
 }
