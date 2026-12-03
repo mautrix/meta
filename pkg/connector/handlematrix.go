@@ -817,10 +817,14 @@ func (m *MetaClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *
 		threadKey = portalMeta.FBThreadKey
 		syncGroup = 95
 	}
-	_, err := m.Client.ExecuteTasks(ctx, &socket.AcceptMessageRequestTask{
+	tasks := []socket.Task{&socket.AcceptMessageRequestTask{
 		ThreadKey: threadKey,
 		SyncGroup: syncGroup,
-	})
+	}}
+	if portalMeta.ThreadType == table.ENCRYPTED_OVER_WA_ONE_TO_ONE {
+		tasks = append(tasks, &socket.AddMessengerContactTask{ContactID: threadID})
+	}
+	_, err := m.Client.ExecuteTasks(ctx, tasks...)
 	return wrapMetaError(err)
 }
 

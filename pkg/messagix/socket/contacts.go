@@ -37,6 +37,18 @@ func (t *GetContactsFullTask) Create() (any, string) {
 	return t, queueName
 }
 
+type AddMessengerContactTask struct {
+	ContactID int64 `json:"contact_id"`
+}
+
+func (t *AddMessengerContactTask) GetLabel() string {
+	return TaskLabels["AddMessengerContactTask"]
+}
+
+func (t *AddMessengerContactTask) Create() (any, string) {
+	return t, "add_messenger_contact"
+}
+
 type SearchUserTask struct {
 	Query                string             `json:"query"`
 	SupportedTypes       []table.SearchType `json:"supported_types"`       // [1,3,4,2,6,7,8,9] on instagram, also 13 on messenger

@@ -30,6 +30,7 @@ var TaskLabels = map[string]string{
 	"GetContactsFullTask":          "207",
 	"CreateThreadTask":             "209",
 	"FetchMessagesTask":            "228",
+	"AddMessengerContactTask":      "308",
 	"FetchCommunityMemberList":     "355",
 	"CreateWhatsAppThreadTask":     "388",
 	"GetContactsTask":              "452",
