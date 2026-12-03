@@ -79,6 +79,12 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 	case *table.LSTable:
 		log.Trace().Any("table", evt).Msg("Got new event")
 		log.Debug().Strs("table_fields", evt.NonNilFields()).Msg("Got new table")
+		for _, dis := range evt.LSDisableSyncForSyncGroup {
+			log.Debug().
+				Int64("sync_group", dis.SyncGroup).
+				Any("unrecognized", dis.Unrecognized).
+				Msg("Meta disabled sync for sync group")
+		}
 		for _, rng := range evt.LSInsertNewMessageRange {
 			log.Debug().Any("message_range", rng).Msg("Message range in publish response")
 		}
