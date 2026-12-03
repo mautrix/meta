@@ -84,7 +84,8 @@ func (c *Client) SetTyping(ctx context.Context, threadID string, typing bool) er
 	return nil
 }
 
-func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
+func (c *Client) newMQTTBypassSocket() *dgw.Socket {
+	var sock *dgw.Socket
 	options := dgw.SocketOptions{
 		GetCookies: c.cookies.String,
 		Origin:     c.GetEndpoint("base_url"),
@@ -128,7 +129,7 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 			if err != nil {
 				return err
 			}
-			stream, err := c.mqttBypassSocket.EstablishStream(ctx, dgw.StreamInit{
+			stream, err := sock.EstablishStream(ctx, dgw.StreamInit{
 				InitPayload:  payload,
 				FrameHandler: c.handleMQTTBypassFrame,
 				OnClose: func() {
@@ -151,7 +152,8 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 		options.DeviceID = session.Device.DeviceID
 		options.UserID = session.UserID
 	}
-	return options
+	sock = dgw.NewSocket(options)
+	return sock
 }
 
 func (c *Client) mqttBypassNativeHeaders() http.Header {
@@ -163,7 +165,7 @@ func (c *Client) connectMQTTBypassSocket(ctx context.Context) {
 	c.mqttBypassConnectLock.Lock()
 	sock := c.mqttBypassSocket
 	if sock == nil {
-		sock = dgw.NewSocket(c.getMQTTBypassSocketOptions())
+		sock = c.newMQTTBypassSocket()
 		c.mqttBypassSocket = sock
 		c.mqttBypassConnected.Clear()
 	}
