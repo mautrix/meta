@@ -529,9 +529,15 @@ func (c *Client) DoInstagramWebAuthPlatformSteps(ctx context.Context, input map[
 		return nil, err
 	}
 	redirect := data.Get("redirect_uri").String()
-	if data.Get("error_style").String() == "INLINE" && redirect == "" && op == instagramAPSubmit {
+	noError := data.Get("error_message").String() == "" && data.Get("ap_error_code").Type == gjson.Null
+	if redirect == "" && noError {
+		c.log.Warn().Str("auth_platform_operation", op.name).Msg("Instagram returned no redirect after verification request")
+	}
+	if redirect == "" && op == instagramAPSubmit && (data.Get("error_style").String() == "INLINE" || noError) {
 		return s.stepWithInstructions(msgStepAPCodeRejectedInstructions.Message(), msgStepAPCodeRejectedHintInstructions.Message()), nil
-	} else if redirect == "" || data.Get("error_message").String() != "" || data.Get("ap_error_code").Type != gjson.Null {
+	} else if redirect == "" && op == instagramAPSelect && noError {
+		return s.stepWithInstructions(msgStepAPMethodRetryInstructions.Message(), l10n.Message{}), nil
+	} else if redirect == "" || !noError {
 		return nil, ErrInstagramWebCheckpointUnsupported
 	}
 	return c.followInstagramAuthPlatformRedirect(ctx, redirect)

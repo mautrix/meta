@@ -340,9 +340,6 @@ func (mc *MessageConverter) fetchXMAStory(
 		return nil, "fetch fail", err
 	}
 	reel, ok := resp.Reels[reelID]
-	if !ok {
-		return nil, "empty response", fmt.Errorf("got empty XMA story response")
-	}
 	var targetItem *responses.ReelItem
 	for _, item := range reel.Items {
 		if item.Pk.String() == mediaID {
@@ -351,7 +348,20 @@ func (mc *MessageConverter) fetchXMAStory(
 		}
 	}
 	if targetItem == nil {
-		return nil, "item not found in response", fmt.Errorf("no matching reel item found in XMA response")
+		zerolog.Ctx(ctx).Warn().
+			Str("reel_id", reelID).
+			Str("story_media_id", mediaID).
+			Str("status", resp.Status).
+			Int("reels", len(resp.Reels)).
+			Int("reels_media", len(resp.ReelsMedia)).
+			Bool("reel_found", ok).
+			Int("reel_items", len(reel.Items)).
+			Msg("Story not found in reels_media response")
+		fetchStatus := "item not found in response"
+		if !ok {
+			fetchStatus = "empty response"
+		}
+		return nil, fetchStatus, mautrix.MNotFound.WithMessage("Story isn't available")
 	}
 	return mc.wrapXMAItem(ctx, &targetItem.Items, targetURL.String(), baseContent, baseDirectMediaMeta, &mediadl.MediaRefreshMeta{
 		StoryMediaID: mediaID,

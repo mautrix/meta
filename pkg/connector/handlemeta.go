@@ -78,6 +78,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 	switch evt := rawEvt.(type) {
 	case *table.LSTable:
 		log.Trace().Any("table", evt).Msg("Got new event")
+		log.Debug().Strs("table_fields", evt.NonNilFields()).Msg("Got new table")
 		for _, rng := range evt.LSInsertNewMessageRange {
 			log.Debug().Any("message_range", rng).Msg("Message range in publish response")
 		}
