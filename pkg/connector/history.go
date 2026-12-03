@@ -169,14 +169,18 @@ func (m *MetaClient) fetchEncryptedHistory(ctx context.Context, params bridgev2.
 		return nil, err
 	}
 	response := &bridgev2.FetchMessagesResponse{
-		Messages: make([]*bridgev2.BackfillMessage, 0, len(page.Messages)),
-		Cursor:   networkid.PaginationCursor(strconv.FormatInt(next, 10)),
-		HasMore:  *page.Range.HasMoreBefore,
-		Forward:  params.Forward,
+		Messages:                make([]*bridgev2.BackfillMessage, 0, len(page.Messages)),
+		Cursor:                  networkid.PaginationCursor(strconv.FormatInt(next, 10)),
+		HasMore:                 *page.Range.HasMoreBefore,
+		Forward:                 params.Forward,
+		AggressiveDeduplication: true,
 	}
 	messages := page.Decrypt(ctx, device, chat.User, metaid.ParseUserLoginID(m.UserLogin.ID), chat.Server == types.GroupServer)
 	var newestTimestamp int64
 	for _, message := range messages {
+		if params.Forward && params.AnchorMessage != nil && message != nil && message.Message != nil && message.Message.TimestampMS < params.AnchorMessage.Timestamp.UnixMilli() {
+			continue
+		}
 		converted, err := m.convertArchiveMessage(ctx, params.Portal, message)
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Str("message_id", message.ID).Msg("Failed to convert Messenger archive message")

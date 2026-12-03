@@ -89,7 +89,8 @@ type MetaClient struct {
 
 	pollQueries sync.Map
 
-	requestedThreads *exsync.Set[int64]
+	requestedThreads    *exsync.Set[int64]
+	requestedHybridKeys *exsync.Set[int64]
 }
 
 func (m *MetaConnector) getMessagixConfig() *messagix.Config {
@@ -112,10 +113,11 @@ func (m *MetaConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserL
 		LoginMeta: loginMetadata,
 		UserLogin: login,
 
-		parsedTablesWake:   make(chan struct{}, 1),
-		backfillCollectors: make(map[int64]*BackfillCollector),
-		historyReadStates:  exsync.NewMap[int64, historyReadState](),
-		requestedThreads:   exsync.NewSet[int64](),
+		parsedTablesWake:    make(chan struct{}, 1),
+		backfillCollectors:  make(map[int64]*BackfillCollector),
+		historyReadStates:   exsync.NewMap[int64, historyReadState](),
+		requestedThreads:    exsync.NewSet[int64](),
+		requestedHybridKeys: exsync.NewSet[int64](),
 
 		connectBackgroundWAOfflineSync: exsync.NewEvent(),
 
@@ -556,6 +558,18 @@ func (m *MetaClient) connectE2EE() error {
 			return fmt.Errorf("failed to register e2ee device: %w", err)
 		}
 		m.LoginMeta.WADeviceID = m.WADevice.ID.Device
+		staleDevice, err := m.Main.DeviceStore.GetDevice(ctx, *m.WADevice.ID)
+		if err != nil {
+			return fmt.Errorf("failed to check for existing whatsmeow device: %w", err)
+		} else if staleDevice != nil {
+			log.Warn().
+				Stringer("jid", m.WADevice.ID).
+				Msg("Meta reissued an existing device ID, deleting old device keys from store")
+			err = m.Main.DeviceStore.DeleteDevice(ctx, staleDevice)
+			if err != nil {
+				return fmt.Errorf("failed to delete old whatsmeow device: %w", err)
+			}
+		}
 		err = m.WADevice.Save(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to save whatsmeow device store: %w", err)
