@@ -6,22 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/rs/zerolog"
-	waTypes "go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types"
 	"maunium.net/go/mautrix/bridgev2"
-	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
-	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
-	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
+
+var errEncryptedHistoryUnavailable = errors.New("encrypted history backfill is not available")
 
 type historyReadState struct {
 	readWatermark int64
@@ -64,275 +62,30 @@ func (m *MetaClient) saveHistoryEpochs(ctx context.Context, fetchedDevice *secur
 	return device, nil
 }
 
-var errEncryptedHistoryUnavailable = errors.New("encrypted history backfill is not available")
-
-var (
-	EncryptedBackfillDelay          = 5 * time.Second
-	EncryptedBackfillRetryDelay     = time.Minute
-	EncryptedBackfillMaxRetryDelay  = 30 * time.Minute
-	EncryptedBackfillBatchTimeout   = 5 * time.Minute
-	EncryptedBackfillThreadWait     = time.Minute
-	EncryptedBackfillMaxThreadWaits = 30
-	EncryptedBackfillMaxFailures    = 3
-)
-
-func (m *MetaClient) encryptedBackfillEnabled() bool {
-	return m.Main.Bridge.Config.Backfill.Enabled && m.Main.Bridge.Config.Backfill.Queue.AnyEnabled()
-}
-
 func (m *MetaClient) queueEncryptedBackfill(ctx context.Context) error {
-	if !m.encryptedBackfillEnabled() {
+	if !m.Main.Bridge.Config.Backfill.Enabled || !m.Main.Bridge.Config.Backfill.Queue.AnyEnabled() {
 		return nil
 	}
-	if stop := m.stopHistoryBackfill.Swap(nil); stop != nil {
-		(*stop)()
-	}
-	m.historyBackfillLock.Lock()
-	if m.LoginMeta.HistoryBackfillCompleted {
-		m.LoginMeta.HistoryBackfillStart = 0
-		m.LoginMeta.HistoryBackfillCompleted = false
-	}
-	err := m.UserLogin.Save(ctx)
-	m.historyBackfillLock.Unlock()
+	portals, err := m.Main.Bridge.DB.UserPortal.GetAllForLogin(ctx, m.UserLogin.UserLogin)
 	if err != nil {
 		return err
 	}
-	m.startEncryptedBackfill()
-	return nil
-}
-
-func (m *MetaClient) wakeupEncryptedBackfill(ctx context.Context) {
-	if m.Main.Bridge.Config.Backfill.Queue.Enabled {
-		m.Main.Bridge.WakeupBackfillQueue()
-		return
-	} else if !m.encryptedBackfillEnabled() || !m.canBackfillEncrypted() {
-		return
-	}
-	m.historyBackfillLock.Lock()
-	wasCompleted := m.LoginMeta.HistoryBackfillCompleted
-	m.LoginMeta.HistoryBackfillCompleted = false
-	err := m.UserLogin.Save(ctx)
-	m.historyBackfillLock.Unlock()
-	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to save encrypted history backfill state")
-	}
-	if wasCompleted || m.stopHistoryBackfill.Load() == nil {
-		m.startEncryptedBackfill()
-	}
-}
-
-func (m *MetaClient) resumeEncryptedBackfill() {
-	m.historyBackfillLock.Lock()
-	completed := m.LoginMeta.HistoryBackfillCompleted
-	m.historyBackfillLock.Unlock()
-	if m.encryptedBackfillEnabled() && m.canBackfillEncrypted() && !completed {
-		m.startEncryptedBackfill()
-	}
-}
-
-func (m *MetaClient) startEncryptedBackfill() {
-	log := m.UserLogin.Log.With().Str("action", "encrypted history backfill").Logger()
-	ctx, cancel := context.WithCancel(log.WithContext(m.Main.Bridge.BackgroundCtx))
-	if stop := m.stopHistoryBackfill.Swap(&cancel); stop != nil {
-		(*stop)()
-	}
-	go func() {
-		m.runEncryptedBackfill(ctx)
-		m.stopHistoryBackfill.CompareAndSwap(&cancel, nil)
-		cancel()
-	}()
-}
-
-func sleepCtx(ctx context.Context, duration time.Duration) bool {
-	select {
-	case <-time.After(duration):
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-
-func isHistoryAuthError(err error) bool {
-	return errors.Is(err, types.ErrPleaseLogIn) ||
-		errors.Is(err, httpclient.ErrTokenInvalidated) ||
-		errors.Is(err, bridgev2.ErrNotLoggedIn) ||
-		errors.Is(err, errEncryptedHistoryUnavailable) ||
-		isMetaAccountError(err)
-}
-
-func (m *MetaClient) runEncryptedBackfill(ctx context.Context) {
-	log := zerolog.Ctx(ctx)
-	if !m.canBackfillEncrypted() {
-		return
-	}
-	m.historyBackfillLock.Lock()
-	if ctx.Err() != nil {
-		m.historyBackfillLock.Unlock()
-		return
-	} else if m.LoginMeta.HistoryBackfillStart == 0 {
-		m.LoginMeta.HistoryBackfillStart = time.Now().UnixMilli()
-		if err := m.UserLogin.Save(ctx); err != nil {
-			m.historyBackfillLock.Unlock()
-			log.Err(err).Msg("Failed to save encrypted history backfill start")
-			return
-		}
-	}
-	start := time.UnixMilli(m.LoginMeta.HistoryBackfillStart)
-	m.historyBackfillLock.Unlock()
-	log.Info().Time("started_at", start).Msg("Starting encrypted history backfill")
-	failures := make(map[networkid.PortalKey]int)
-	retryDelay := EncryptedBackfillRetryDelay
-	threadWaits := 0
-	for {
-		m.historyBackfillLock.Lock()
-		portals, err := m.getEncryptedBackfillPortals(ctx, start, failures)
-		if err != nil {
-			m.historyBackfillLock.Unlock()
-			log.Err(err).Msg("Failed to get chats for encrypted history backfill")
-			return
-		} else if m.Main.Bridge.Config.Backfill.Queue.Enabled {
-			m.Main.Bridge.WakeupBackfillQueue()
-			m.finishEncryptedBackfill(ctx, failures)
-			return
-		} else if len(portals) == 0 {
-			if m.Main.Config.ThreadBackfill.BatchCount == 0 || m.LoginMeta.E2EEBackfillCompleted {
-				m.finishEncryptedBackfill(ctx, failures)
-				return
-			}
-			m.historyBackfillLock.Unlock()
-			if threadWaits++; threadWaits > EncryptedBackfillMaxThreadWaits {
-				log.Warn().Msg("Thread list sync didn't finish, pausing encrypted history backfill until next connect")
-				return
-			} else if !sleepCtx(ctx, EncryptedBackfillThreadWait) {
-				return
-			}
-			continue
-		}
-		m.historyBackfillLock.Unlock()
-		threadWaits = 0
-		log.Debug().Int("chat_count", len(portals)).Msg("Backfilling next batch of encrypted chats")
-		for _, portal := range portals {
-			if !sleepCtx(ctx, EncryptedBackfillDelay+rand.N(EncryptedBackfillDelay)) {
-				return
-			}
-			progressed, err := m.backfillEncryptedBatch(ctx, portal)
-			switch {
-			case ctx.Err() != nil:
-				return
-			case isHistoryAuthError(err):
-				log.Warn().Err(err).Msg("Stopping encrypted history backfill")
-				return
-			case errors.Is(err, httpclient.ErrRateLimited):
-				log.Warn().Err(err).Stringer("retry_in", retryDelay).Msg("Encrypted history backfill was rate limited")
-				if !sleepCtx(ctx, retryDelay) {
-					return
-				}
-				retryDelay = min(retryDelay*2, EncryptedBackfillMaxRetryDelay)
-				continue
-			case err == nil:
-				retryDelay = EncryptedBackfillRetryDelay
-			}
-			if !progressed {
-				failures[portal.PortalKey]++
-				log.Warn().Err(err).
-					Object("portal_key", portal.PortalKey).
-					Int("failures", failures[portal.PortalKey]).
-					Msg("Encrypted chat backfill didn't make progress")
-			} else if err != nil {
-				log.Warn().Err(err).Object("portal_key", portal.PortalKey).Msg("Encrypted chat backfill failed")
-			}
-		}
-	}
-}
-
-func (m *MetaClient) finishEncryptedBackfill(ctx context.Context, failures map[networkid.PortalKey]int) {
-	defer m.historyBackfillLock.Unlock()
-	if ctx.Err() != nil {
-		return
-	}
-	completed := true
-	for _, count := range failures {
-		if count >= EncryptedBackfillMaxFailures {
-			completed = false
-		}
-	}
-	m.LoginMeta.HistoryBackfillCompleted = completed
-	if err := m.UserLogin.Save(ctx); err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to save encrypted history backfill state")
-	}
-	zerolog.Ctx(ctx).Info().Bool("completed", completed).Msg("Finished encrypted history backfill")
-}
-
-func (m *MetaClient) getEncryptedBackfillPortals(ctx context.Context, start time.Time, failures map[networkid.PortalKey]int) ([]*bridgev2.Portal, error) {
-	userPortals, err := m.Main.Bridge.DB.UserPortal.GetAllForLogin(ctx, m.UserLogin.UserLogin)
-	if err != nil {
-		return nil, err
-	}
-	portals := make([]*bridgev2.Portal, 0)
-	for _, userPortal := range userPortals {
+	for _, userPortal := range portals {
 		portal, err := m.Main.Bridge.GetExistingPortalByKey(ctx, userPortal.Portal)
 		if err != nil {
-			return nil, err
+			return err
 		} else if portal == nil || portal.MXID == "" || !portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() {
 			continue
-		} else if failures[portal.PortalKey] >= EncryptedBackfillMaxFailures {
-			continue
 		}
-		task, err := m.Main.Bridge.DB.BackfillTask.GetNextForPortal(ctx, portal.PortalKey, true)
+		reopened, err := m.resetMessengerBackfill(ctx, portal.PortalKey)
 		if err != nil {
-			return nil, err
-		} else if task != nil && task.UserLoginID != "" && task.UserLoginID != m.UserLogin.ID {
+			return err
+		} else if !reopened {
 			continue
-		} else if task == nil || task.UserLoginID == "" || ((task.IsDone || task.QueueDone) && task.DispatchedAt.Before(start)) {
-			if reopened, err := m.resetMessengerBackfill(ctx, portal.PortalKey); err != nil {
-				return nil, err
-			} else if !reopened {
-				continue
-			}
-		} else if task.IsDone {
-			continue
-		} else if m.Main.Bridge.Config.Backfill.Queue.Enabled && task.NextDispatchMinTS.After(time.Now()) && task.NextDispatchMinTS.After(task.DispatchedAt.Add(database.UnfinishedBackfillBackoff)) {
-			task.NextDispatchMinTS = time.Now()
-			if err = m.Main.Bridge.DB.BackfillTask.Upsert(ctx, task); err != nil {
-				return nil, err
-			}
 		}
-		portals = append(portals, portal)
+		m.Main.Bridge.WakeupBackfillQueue(&bridgev2.ManualBackfill{Source: m.UserLogin, Portal: portal})
 	}
-	return portals, nil
-}
-
-func (m *MetaClient) backfillEncryptedBatch(ctx context.Context, portal *bridgev2.Portal) (bool, error) {
-	before, err := m.Main.Bridge.DB.BackfillTask.GetNextForPortal(ctx, portal.PortalKey, false)
-	if err != nil {
-		return false, err
-	} else if before == nil {
-		return true, nil
-	}
-	done := make(chan error, 1)
-	m.Main.Bridge.WakeupBackfillQueue(&bridgev2.ManualBackfill{
-		Source:     m.UserLogin,
-		Portal:     portal,
-		RequestCtx: ctx,
-		DoneCallback: func(err error) {
-			select {
-			case done <- err:
-			default:
-			}
-		},
-	})
-	select {
-	case err = <-done:
-	case <-time.After(EncryptedBackfillBatchTimeout):
-		err = errors.New("timed out waiting for backfill")
-	case <-ctx.Done():
-		return false, ctx.Err()
-	}
-	after, getErr := m.Main.Bridge.DB.BackfillTask.GetNextForPortal(ctx, portal.PortalKey, true)
-	if getErr != nil {
-		return false, errors.Join(err, getErr)
-	}
-	return after == nil || after.IsDone || after.Cursor != before.Cursor, err
+	return nil
 }
 
 type messengerHistoryCursor struct {
@@ -432,7 +185,7 @@ func (m *MetaClient) fetchEncryptedHistory(ctx context.Context, params bridgev2.
 		Forward:                 params.Forward,
 		AggressiveDeduplication: true,
 	}
-	messages := page.Decrypt(ctx, device, chat.User, metaid.ParseUserLoginID(m.UserLogin.ID), chat.Server == waTypes.GroupServer)
+	messages := page.Decrypt(ctx, device, chat.User, metaid.ParseUserLoginID(m.UserLogin.ID), chat.Server == types.GroupServer)
 	var newestTimestamp int64
 	for _, message := range messages {
 		if params.Forward && params.AnchorMessage != nil && message != nil && message.Message != nil && message.Message.TimestampMS < params.AnchorMessage.Timestamp.UnixMilli() {

@@ -71,9 +71,6 @@ type MetaClient struct {
 	lastStateSave     time.Time
 	lastStateSaveLock sync.Mutex
 
-	stopHistoryBackfill atomic.Pointer[context.CancelFunc]
-	historyBackfillLock sync.Mutex
-
 	E2EEClient            *whatsmeow.Client
 	WADevice              *store.Device
 	e2eeConnectLock       sync.Mutex
@@ -675,9 +672,6 @@ func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
 	}
 	if stopE2EEReconnect := m.stopE2EEReconnect.Swap(nil); stopE2EEReconnect != nil {
 		(*stopE2EEReconnect)()
-	}
-	if stopHistoryBackfill := m.stopHistoryBackfill.Swap(nil); stopHistoryBackfill != nil {
-		(*stopHistoryBackfill)()
 	}
 	m.e2eeReconnectAttempts.Store(0)
 	m.e2eeLogoutRetried.Store(false)

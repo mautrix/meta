@@ -81,9 +81,6 @@ type UserLoginMetadata struct {
 	BackfillCompleted     bool   `json:"backfill_completed,omitempty"`
 	E2EEBackfillCompleted bool   `json:"e2ee_backfill_completed,omitempty"`
 	ThreadBackfillCursor  string `json:"thread_backfill_cursor,omitempty"`
-
-	HistoryBackfillStart     int64 `json:"history_backfill_start,omitempty"`
-	HistoryBackfillCompleted bool  `json:"history_backfill_completed,omitempty"`
 }
 
 func (m *UserLoginMetadata) CopyFrom(other any) {
@@ -91,8 +88,6 @@ func (m *UserLoginMetadata) CopyFrom(other any) {
 	if m.Platform.IsMessenger() && updated.Platform.IsMessenger() {
 		if m.HistoryDevice != nil {
 			updated.HistoryDevice = m.HistoryDevice
-			updated.HistoryBackfillStart = m.HistoryBackfillStart
-			updated.HistoryBackfillCompleted = m.HistoryBackfillCompleted
 		}
 		updated.HistorySkipped = m.HistorySkipped
 	}
