@@ -37,6 +37,7 @@ const (
 
 	LoginStepIDCookies      = "fi.mau.meta.cookies"
 	LoginStepIDPhoneCookies = "fi.mau.meta.phone_cookies"
+	LoginStepIDInboxCookies = "fi.mau.meta.inbox_cookies"
 	LoginStepIDComplete     = "fi.mau.meta.complete"
 
 	LoginStepIDCredentials = "fi.mau.meta.credentials"
@@ -157,10 +158,10 @@ func facebookCookieStep(stepID string, instructions l10n.Message) *bridgev2.Logi
 	}
 }
 
-func messengerCookieStep(instructions l10n.Message) *bridgev2.LoginStep {
+func messengerCookieStep(stepID string, instructions l10n.Message) *bridgev2.LoginStep {
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeCookies,
-		StepID:       LoginStepIDCookies,
+		StepID:       stepID,
 		Instructions: instructions,
 		CookiesParams: &bridgev2.LoginCookiesParams{
 			URL:               "https://www.messenger.com/?no_redirect=true",
@@ -177,7 +178,7 @@ func (m *MetaCookieLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error
 	case types.Facebook, types.FacebookTor:
 		return facebookCookieStep(LoginStepIDCookies, instructions), nil
 	case types.Messenger:
-		return messengerCookieStep(instructions), nil
+		return messengerCookieStep(LoginStepIDCookies, instructions), nil
 	default:
 		return nil, fmt.Errorf("unknown mode %s", m.Mode)
 	}
@@ -580,13 +581,13 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 }
 
 func (m *MetaNativeLogin) handleLoginError(ctx context.Context, err error) (*bridgev2.LoginStep, error) {
-	if !errors.Is(err, loginerrors.InboxLoadFailed) {
+	if !errors.Is(err, httpclient.ErrPageInternalServerError) {
 		return nil, err
 	}
 	zerolog.Ctx(ctx).Warn().Err(err).Msg("Continuing Messenger Lite login on messenger.com after inbox load failure")
 	m.phoneCookieFallback = false
 	m.inboxCookieFallback = true
-	return messengerCookieStep(msgStepInboxCookiesInstructions.Message()), nil
+	return messengerCookieStep(LoginStepIDInboxCookies, msgStepInboxCookiesInstructions.Message()), nil
 }
 
 var _ bridgev2.LoginProcessUserInput = (*MetaNativeLogin)(nil)
