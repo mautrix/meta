@@ -264,6 +264,7 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 				event.EventReaction:             powerDefault,
 				event.EventRedaction:            powerDefault,
 				event.EventUnstablePollResponse: powerDefault,
+				event.BeeperDeleteChat:          powerDefault,
 			},
 		}
 	}
