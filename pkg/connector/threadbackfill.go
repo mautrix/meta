@@ -160,3 +160,7 @@ func (m *MetaClient) markBackfillComplete(ctx context.Context, meta *metaid.User
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to save backfill completion state")
 	}
 }
+
+func (m *MetaClient) threadBackfillDone() bool {
+	return m.Main.Config.ThreadBackfill.BatchCount == 0 || (m.LoginMeta.BackfillCompleted && m.LoginMeta.E2EEBackfillCompleted)
+}

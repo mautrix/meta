@@ -292,7 +292,7 @@ func (m *MetaClient) fetchTypingThreadsAfterEmptySync(ctx context.Context, tbl *
 		return
 	}
 	typingThreads := m.typingThreads.ReplaceAll(nil)
-	if m.liveMessagesMissing.Load() {
+	if m.liveMessagesMissing.Load() && m.threadBackfillDone() {
 		m.fetchInbox(ctx)
 		return
 	}
