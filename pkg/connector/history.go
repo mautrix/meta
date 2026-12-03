@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
+
+var errEncryptedHistoryUnavailable = bridgev2.RespError{Err: "Encrypted history backfill not set up", ErrCode: "FI.MAU.META.ENCRYPTED_HISTORY_UNAVAILABLE", StatusCode: http.StatusNotFound}
 
 type historyReadState struct {
 	readWatermark int64
@@ -94,8 +97,15 @@ type messengerHistoryCursor struct {
 }
 
 func (m *MetaClient) fetchMixedHistory(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
-	if !m.canBackfillEncrypted() || params.ThreadRoot != "" {
+	if params.ThreadRoot != "" {
 		return nil, nil
+	} else if !m.canBackfillEncrypted() {
+		if params.Forward {
+			return nil, nil
+		} else if params.Task != nil && params.Task.FromQueue {
+			return &bridgev2.FetchMessagesResponse{Pending: true}, nil
+		}
+		return nil, errEncryptedHistoryUnavailable
 	} else if params.Forward {
 		return m.fetchEncryptedHistory(ctx, params)
 	}
