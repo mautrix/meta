@@ -374,12 +374,12 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	}
 	leftThreads := make(exmaps.Set[int64])
 	for _, thread := range tbl.LSDeleteThenInsertThread {
+		fbKey := thread.ThreadKey
+		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
 		if thread.ThreadType == table.GROUP_THREAD && thread.CannotReplyReason == "viewer_not_subscribed" {
 			leftThreads.Add(thread.ThreadKey)
 			continue
 		}
-		fbKey := thread.ThreadKey
-		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
 		if thread.ThreadType.IsWhatsApp() {
 			m.historyReadStates.Set(thread.ThreadKey, historyReadState{thread.LastReadWatermarkTimestampMs, thread.LastActivityTimestampMs})
 		}
@@ -404,6 +404,8 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 		}
 	}
 	for _, thread := range tbl.LSUpdateOrInsertThread {
+		fbKey := thread.ThreadKey
+		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
 		if leftThreads.Has(thread.ThreadKey) {
 			continue
 		} else if thread.ThreadType == table.GROUP_THREAD && thread.CannotReplyReason == "viewer_not_subscribed" {
@@ -411,8 +413,6 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 			delete(threadResyncs, thread.ThreadKey)
 			continue
 		}
-		fbKey := thread.ThreadKey
-		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
 		if _, ok := threadResyncs[thread.ThreadKey]; ok {
 			continue
 		}
