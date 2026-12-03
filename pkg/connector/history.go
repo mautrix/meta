@@ -65,23 +65,25 @@ func (m *MetaClient) queueEncryptedBackfill(ctx context.Context) error {
 	}
 	portals, err := m.Main.Bridge.DB.UserPortal.GetAllForLogin(ctx, m.UserLogin.UserLogin)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to get user portals to queue backfill: %w", err)
 	}
+	tasks := make([]*bridgev2.ManualBackfill, 0, len(portals))
 	for _, userPortal := range portals {
 		portal, err := m.Main.Bridge.GetExistingPortalByKey(ctx, userPortal.Portal)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to get existing portal by key: %w", err)
 		} else if portal == nil || portal.MXID == "" || !portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() {
 			continue
 		}
 		reopened, err := m.resetMessengerBackfill(ctx, portal.PortalKey)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to reset Messenger backfill state for portal: %w", err)
 		} else if !reopened {
 			continue
 		}
-		m.Main.Bridge.WakeupBackfillQueue(&bridgev2.ManualBackfill{Source: m.UserLogin, Portal: portal})
+		tasks = append(tasks, &bridgev2.ManualBackfill{Source: m.UserLogin, Portal: portal})
 	}
+	go m.Main.Bridge.WakeupBackfillQueue(tasks...)
 	return nil
 }
 
