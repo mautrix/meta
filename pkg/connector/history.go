@@ -4,8 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -19,7 +19,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
-var errEncryptedHistoryUnavailable = errors.New("encrypted history backfill is not available")
+var errEncryptedHistoryUnavailable = bridgev2.RespError{Err: "Encrypted history backfill not set up", ErrCode: "FI.MAU.META.ENCRYPTED_HISTORY_UNAVAILABLE", StatusCode: http.StatusNotFound}
 
 type historyReadState struct {
 	readWatermark int64
