@@ -30,6 +30,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/pushcrypto"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
@@ -150,6 +151,45 @@ type connectBackgroundEvent struct {
 	isProcessing bool
 }
 
+func (m *MetaClient) pushMessageChat(parsed *methods.MetaMessageID) (int64, table.ThreadType) {
+	if parsed.ChatType == 'g' {
+		return parsed.ChatID, table.GROUP_THREAD
+	} else if parsed.ChatType == 'c' {
+		return parsed.ChatID ^ metaid.ParseUserLoginID(m.UserLogin.ID), table.ONE_TO_ONE
+	}
+	return parsed.ChatID, table.ONE_TO_ONE
+}
+
+func (m *MetaClient) requestPushMessageThread(ctx context.Context, parsed *methods.MetaMessageID) bool {
+	client := m.Client
+	if parsed == nil || client == nil {
+		return false
+	}
+	log := zerolog.Ctx(ctx)
+	msgID := parsed.String()
+	if part, err := m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID)); err != nil || part != nil {
+		return false
+	}
+	chatID, threadType := m.pushMessageChat(parsed)
+	portal, err := m.Main.Bridge.GetExistingPortalByKey(ctx, m.makeFBPortalKey(chatID, threadType))
+	if err != nil || (portal != nil && portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp()) {
+		return false
+	}
+	log.Debug().
+		Str("message_id", msgID).
+		Int64("chat_id", chatID).
+		Msg("Push message wasn't bridged, requesting thread")
+	_, err = client.ExecuteTasks(ctx, &socket.CreateThreadTask{
+		ThreadFBID: chatID,
+		SyncGroup:  1,
+	})
+	if err != nil {
+		log.Err(err).Int64("chat_id", chatID).Msg("Failed to request thread for push message")
+		return false
+	}
+	return true
+}
+
 func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcrypto.DecryptedPushData, parsed *methods.MetaMessageID) error {
 	if pd == nil || parsed == nil {
 		return nil
@@ -168,13 +208,7 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 			Msg("Confirmed push message was bridged")
 		return nil
 	}
-	threadType := table.ONE_TO_ONE
-	chatID := parsed.ChatID
-	if parsed.ChatType == 'g' {
-		threadType = table.GROUP_THREAD
-	} else if parsed.ChatType == 'c' {
-		chatID ^= metaid.ParseUserLoginID(m.UserLogin.ID)
-	}
+	chatID, threadType := m.pushMessageChat(parsed)
 	log.Warn().
 		Str("message_id", msgID).
 		Int64("chat_id", chatID).
@@ -214,18 +248,20 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 	log := zerolog.Ctx(ctx)
 	var parsedMsgID *methods.MetaMessageID
 	var envelope struct {
-		PIM  string `json:"pim"`
-		Data struct {
-			PIM string `json:"pim"`
-		} `json:"data"`
+		pushcrypto.NativePushData
+		Data pushcrypto.NativePushData `json:"data"`
 	}
 	var data *pushcrypto.DecryptedPushData
 	var err error
 	if json.Unmarshal(params.RawData, &envelope) != nil || (envelope.PIM == "" && envelope.Data.PIM == "") {
 		data, err = m.LoginMeta.PushKeys.Decrypt(ctx, params.RawData)
+	} else if envelope.Data.PIM != "" {
+		data, err = m.LoginMeta.NativePushKeys.Decrypt(ctx, &envelope.Data)
+	} else {
+		data, err = m.LoginMeta.NativePushKeys.Decrypt(ctx, &envelope.NativePushData)
 	}
 	if err != nil {
-		log.Warn().Err(err).Msg("Failed to decrypt web push")
+		log.Warn().Err(err).Msg("Failed to decrypt push")
 	} else if data != nil {
 		parsedMsgID, err = methods.ParseMessageIDFull(data.MessageID)
 		if err != nil || parsedMsgID == nil {
@@ -265,6 +301,7 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 	isProcessing := false
 	waCount := 0
 	waDone := false
+	threadRequested := false
 	for {
 		select {
 		case <-timer.C:
@@ -276,6 +313,12 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 				Msg("Closing background connection due to timeout")
 			if parsedMsgID == nil && m.LoginMeta.Platform.IsMessenger() && !m.connectBackgroundWAOfflineSync.IsSet() {
 				return errors.New("encrypted offline sync did not complete")
+			}
+			if !threadRequested && m.requestPushMessageThread(ctx, parsedMsgID) {
+				threadRequested = true
+				log.Debug().Msg("Extending background connection timeout by 10 seconds to wait for the requested thread")
+				timer.Reset(10 * time.Second)
+				continue
 			}
 			return m.ensurePushMessageReceived(ctx, data, parsedMsgID)
 		case <-ctx.Done():
