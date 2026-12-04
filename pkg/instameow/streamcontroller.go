@@ -51,7 +51,7 @@ func (c *Client) connectStreamController(ctx context.Context) {
 		} else if ctx.Err() != nil {
 			sock.Log.Debug().Err(err).Msg("Context canceled, stopping socket reconnect attempts")
 			return
-		} else if dgw.IsUnauthorized(err) {
+		} else if dgw.IsUnauthorized(err) || errors.Is(err, ErrNativeSessionMissing) {
 			sock.Log.Err(err).Msg("Unauthorized error, not reconnecting")
 			return
 		}
@@ -167,7 +167,7 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 func (c *Client) streamControllerNativeHeaders() (http.Header, error) {
 	session := c.mobileSession.Load()
 	if session == nil {
-		return nil, ErrNativeStreamSessionMissing
+		return nil, ErrNativeSessionMissing
 	}
 	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", newStreamGroupTraceID(), ""), nil
 }

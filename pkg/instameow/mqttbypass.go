@@ -168,7 +168,7 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 func (c *Client) mqttBypassNativeHeaders() (http.Header, error) {
 	session := c.mobileSession.Load()
 	if session == nil {
-		return nil, ErrNativeStreamSessionMissing
+		return nil, ErrNativeSessionMissing
 	}
 	return nativeStreamHeaders(session, "authorization="+session.Authorization, session.UserID, "MqttBypass", uuid.NewString(), session.DirectRegionHint), nil
 }
@@ -187,16 +187,14 @@ func (c *Client) connectMQTTBypassSocket(ctx context.Context) {
 	if errors.Is(err, dgw.ErrSocketAlreadyOpen) {
 		return
 	}
-	if errors.Is(err, ErrNativeStreamSessionMissing) {
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("MQTT bypass socket can't connect")
-	} else if err != nil {
+	if err != nil {
 		zerolog.Ctx(ctx).Debug().Err(err).Msg("MQTT bypass socket connection lost")
 	}
 
 	c.mqttBypassConnectLock.Lock()
 	if c.mqttBypassSocket.Load() == nil || c.mqttBypassSocket.CompareAndSwap(sock, nil) {
 		// Let anything waiting for the connection fail immediately when unauthorized
-		if dgw.IsUnauthorized(err) || errors.Is(err, ErrNativeStreamSessionMissing) {
+		if dgw.IsUnauthorized(err) || errors.Is(err, ErrNativeSessionMissing) {
 			c.mqttBypassConnected.Set()
 		} else {
 			c.mqttBypassConnected.Clear()

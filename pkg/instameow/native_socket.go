@@ -3,7 +3,6 @@ package instameow
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -19,12 +18,10 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
-var ErrNativeStreamSessionMissing = errors.New("native Instagram session missing for DGW stream")
-
 func (c *Client) nativeSocketHeaders() (http.Header, error) {
 	session := c.mobileSession.Load()
 	if session == nil {
-		return nil, ErrNativeStreamSessionMissing
+		return nil, ErrNativeSessionMissing
 	}
 	authorization, _ := json.Marshal(map[string]string{"authorization": session.Authorization})
 	return nativeStreamHeaders(session, base64.RawURLEncoding.EncodeToString(authorization), strconv.FormatInt(c.GetOwnFBID(), 10), "lightspeed", newStreamGroupTraceID(), session.DirectRegionHint), nil
