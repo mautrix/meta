@@ -127,8 +127,6 @@ const pandoAnalyticsTags = `{"network_tags":{"product":"` + useragent.IGAndroidA
 var msgrRegionDocs = map[string]bool{
 	"IGDirectGetInboxQuery":                         true,
 	"IGDirectGetThreadAndPaginatedMessageListQuery": true,
-	"IGDirectGetThreadItemsV2":                      true,
-	"IGDirectEditMessageMutation":                   true,
 }
 
 func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName string, variables interface{}) ([]byte, error) {
