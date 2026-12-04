@@ -151,6 +151,10 @@ func NewClient(params ClientParams) *Client {
 	return c
 }
 
+func (c *Client) SetSaveNativeSession(fn func(context.Context, *types.InstagramNativeSession) error) {
+	c.saveNativeSession = fn
+}
+
 func (c *Client) SetEventHandler(handler func(context.Context, slidetypes.ClientEvent) error) {
 	if handler == nil {
 		handler = func(_ context.Context, evt slidetypes.ClientEvent) error {
