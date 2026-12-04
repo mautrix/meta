@@ -310,17 +310,21 @@ func (sm *SyncManager) SyncTransactions(transactions []*table.LSExecuteFirstBloc
 			return fmt.Errorf("failed to update database %d by block transaction", transaction.DatabaseID)
 		}
 
+		prevCursor := database.LastAppliedCursor
 		database.LastAppliedCursor = &transaction.NextCursor
 		database.SendSyncParams = transaction.SendSyncParams
 		database.SyncChannel = socket.SyncChannel(transaction.SyncChannel)
 		database.CurrentSeqID = transaction.CurrentSeqID
 		sm.client.Logger.Debug().
+			Any("prev_cursor", prevCursor).
 			Any("new_cursor", database.LastAppliedCursor).
+			Str("txn_prev_cursor", transaction.CurrentCursor).
+			Str("txn_next_cursor", transaction.NextCursor).
 			Any("sync_channel", database.SyncChannel).
 			Any("send_sync_params", database.SendSyncParams).
 			Int64("current_seq_id", database.CurrentSeqID).
 			Any("database_id", transaction.DatabaseID).
-			Msg("Updated database by transaction...")
+			Msg("Updated database by transaction")
 	}
 
 	return nil

@@ -172,6 +172,7 @@ func (c *Client) PostHandlePublishResponse(tbl *table.LSTable) {
 		c.Logger.Debug().
 			Any("LSExecuteFirstBlockForSyncTransaction", tbl.GetLSExecuteFirstBlockForSyncTransactionV4()).
 			Any("LSUpsertSyncGroupThreadsRange", tbl.LSUpsertSyncGroupThreadsRange).
+			Any("LSExecuteFinallyBlockForSyncTransaction", tbl.LSExecuteFinallyBlockForSyncTransaction).
 			Msg("Updating sync groups")
 		err := c.syncManager.updateSyncGroupCursors(tbl)
 		if err != nil {
