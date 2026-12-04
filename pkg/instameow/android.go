@@ -122,6 +122,8 @@ func (c *Client) buildAndroidHeaders() http.Header {
 	return h
 }
 
+const pandoAnalyticsTags = `{"network_tags":{"product":"` + useragent.IGAndroidAppID + `","request_category":"graphql","purpose":"none","retry_attempt":"0"}}`
+
 func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName string, variables interface{}) ([]byte, error) {
 	graphQLDoc, ok := graphql.GraphQLDocs[docName]
 	if !ok {
@@ -131,6 +133,7 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	h.Del("x-ig-www-claim")
 	h.Del("x-ig-connection-type")
 	h.Del("x-bloks-is-layout-rtl")
+	h.Del("x-fb-connection-type")
 	h.Set("x-fb-friendly-name", graphQLDoc.FriendlyName)
 	if rootFieldName != "" {
 		h.Set("x-root-field-name", rootFieldName)
@@ -141,6 +144,8 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	h.Set("x-fb-http-engine", "Tigon/MNS/TCP")
 	h.Set("priority", "u=3, i")
 	h.Set("x-tigon-is-retry", "False")
+	h.Set("x-fb-request-analytics-tags", pandoAnalyticsTags)
+	h.Set("x-ig-validate-null-in-legacy-dict", "true")
 
 	graphQLUrl := c.GetEndpoint("i_graphql")
 
