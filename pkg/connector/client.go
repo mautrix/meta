@@ -90,7 +90,6 @@ type MetaClient struct {
 
 	requestedThreads    *exsync.Set[int64]
 	requestedHybridKeys *exsync.Set[int64]
-	typingThreads       *exsync.Set[int64]
 
 	historyUploads historyUploadQueue
 }
@@ -120,7 +119,6 @@ func (m *MetaConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserL
 		historyReadStates:   exsync.NewMap[int64, historyReadState](),
 		requestedThreads:    exsync.NewSet[int64](),
 		requestedHybridKeys: exsync.NewSet[int64](),
-		typingThreads:       exsync.NewSet[int64](),
 
 		connectBackgroundWAOfflineSync: exsync.NewEvent(),
 
