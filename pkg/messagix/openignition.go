@@ -33,10 +33,6 @@ func (c *Client) IsOpenIgnitionEnabled() bool {
 		c.configs.BrowserConfigTable.ServerAppID.AppID != ""
 }
 
-func (c *Client) IsOpenIgnitionSubscribed() bool {
-	return c != nil && c.openIgnitionSubscribed.Load()
-}
-
 func (c *Client) runOpenIgnition(ctx context.Context) {
 	log := c.Logger.With().Str("socket", "open_ignition").Logger()
 	ctx = log.WithContext(ctx)
@@ -50,7 +46,6 @@ func (c *Client) runOpenIgnition(ctx context.Context) {
 	for {
 		connectStart := time.Now()
 		err := s.Connect(ctx)
-		c.openIgnitionSubscribed.Store(false)
 		if ctx.Err() != nil {
 			return
 		} else if dgw.IsUnauthorized(err) {
@@ -192,7 +187,6 @@ func (c *Client) handleOpenIgnitionOperation(ctx context.Context, rawOp *mdCoreS
 			Int64("latest_seq_id", op.Subscribe.GetLatestSeqID()).
 			Msg("Subscribed to open ignition")
 		c.openIgnitionFailures.Store(0)
-		c.openIgnitionSubscribed.Store(true)
 	case *mdCoreSync.Operation_Delta:
 		seqID, tbl, err := parseOpenIgnitionDelta(ctx, []byte(op.Delta.GetDelta()))
 		if err != nil {

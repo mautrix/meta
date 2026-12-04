@@ -268,33 +268,8 @@ func (m *MetaClient) handleParsedTable(ctx context.Context, isInitial bool, tbl 
 			m.initialTableHandled.Store(true)
 		} else {
 			m.Client.PostHandlePublishResponse(tbl)
-			m.fetchTypingThreadsAfterEmptySync(ctx, tbl, innerQueue)
 		}
 		m.unhandledTables.Add(-1)
-	}
-}
-
-func (m *MetaClient) fetchTypingThreadsAfterEmptySync(ctx context.Context, tbl *table.LSTable, evts []bridgev2.RemoteEvent) {
-	for _, typing := range tbl.LSUpdateTypingIndicator {
-		if typing.IsTyping {
-			m.typingThreads.Add(typing.ThreadKey)
-		}
-	}
-	for _, msg := range tbl.LSInsertMessage {
-		m.typingThreads.Remove(msg.ThreadKey)
-	}
-	if len(tbl.LSUpsertSequenceId) == 0 || len(evts) > 0 {
-		return
-	}
-	typingThreads := m.typingThreads.ReplaceAll(nil)
-	if m.Client.IsOpenIgnitionSubscribed() {
-		return
-	}
-	for threadKey := range typingThreads {
-		zerolog.Ctx(ctx).Warn().
-			Int64("thread_id", threadKey).
-			Msg("Sync transaction after typing had no events, fetching thread")
-		go m.requestMoreHistory(ctx, threadKey, 0, "")
 	}
 }
 

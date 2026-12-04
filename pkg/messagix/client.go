@@ -65,10 +65,9 @@ type Client struct {
 
 	receiverFetch receiverFetchState
 
-	openIgnitionSocket     atomic.Pointer[dgw.Socket]
-	openIgnitionSubscribed atomic.Bool
-	openIgnitionSeqID      atomic.Int64
-	openIgnitionFailures   atomic.Int64
+	openIgnitionSocket   atomic.Pointer[dgw.Socket]
+	openIgnitionSeqID    atomic.Int64
+	openIgnitionFailures atomic.Int64
 
 	stopCurrentConnections atomic.Pointer[context.CancelFunc]
 	connectionLoopStopped  *exsync.Event

@@ -117,6 +117,7 @@ type PortalMetadata struct {
 	IGThreadID string `json:"ig_thread_id,omitempty"`
 
 	EphemeralSettingTimestamp int64 `json:"ephemeral_setting_timestamp,omitempty"`
+	CheckedActivityTS         int64 `json:"checked_activity_ts,omitempty"`
 }
 
 func (meta *PortalMetadata) JID(id networkid.PortalID) waTypes.JID {
