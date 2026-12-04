@@ -25,7 +25,6 @@ import (
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
-	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
@@ -161,7 +160,7 @@ func (m *MetaClient) pushMessageChat(parsed *methods.MetaMessageID) (int64, tabl
 	return parsed.ChatID, table.ONE_TO_ONE
 }
 
-func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcrypto.DecryptedPushData, parsed *methods.MetaMessageID) error {
+func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcrypto.DecryptedPushData, parsed *methods.MetaMessageID, evtChan <-chan connectBackgroundEvent) error {
 	if pd == nil || parsed == nil {
 		return nil
 	}
@@ -185,9 +184,7 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 	if err != nil {
 		return fmt.Errorf("failed to get portal for push message %s: %w", msgID, err)
 	}
-	if portal == nil || !portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() {
-		// Forward backfill of non-encrypted threads only works with bundled data (see fetchFacebookHistory),
-		// so a chat resync can't fetch the message. Ask Meta to send the thread instead.
+	if portal != nil && !portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() {
 		log.Warn().
 			Str("message_id", msgID).
 			Int64("chat_id", chatID).
@@ -203,7 +200,16 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 		if err != nil {
 			return fmt.Errorf("failed to request thread for push message %s: %w", msgID, err)
 		}
-		part, err = m.waitForPushMessage(ctx, msgID, 20*time.Second)
+		for part == nil && err == nil {
+			select {
+			case evt := <-evtChan:
+				if !evt.isProcessing {
+					part, err = m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID))
+				}
+			case <-ctx.Done():
+				return fmt.Errorf("push message %s wasn't bridged after requesting thread: %w", msgID, ctx.Err())
+			}
+		}
 	} else {
 		log.Warn().
 			Str("message_id", msgID).
@@ -239,26 +245,6 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 			Msg("Push message still wasn't bridged after backfill")
 	}
 	return nil
-}
-
-func (m *MetaClient) waitForPushMessage(ctx context.Context, msgID string, timeout time.Duration) (*database.Message, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, nil
-		case <-ticker.C:
-			part, err := m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID))
-			if err != nil && ctx.Err() != nil {
-				return nil, nil
-			} else if err != nil || part != nil {
-				return part, err
-			}
-		}
-	}
 }
 
 func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.ConnectBackgroundParams) error {
@@ -330,7 +316,7 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 			if parsedMsgID == nil && m.LoginMeta.Platform.IsMessenger() && !m.connectBackgroundWAOfflineSync.IsSet() {
 				return errors.New("encrypted offline sync did not complete")
 			}
-			return m.ensurePushMessageReceived(ctx, data, parsedMsgID)
+			return m.ensurePushMessageReceived(ctx, data, parsedMsgID, evtChan)
 		case <-ctx.Done():
 			log.Debug().
 				Bool("fb_tables_received", anythingReceived).
