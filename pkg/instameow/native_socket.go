@@ -11,6 +11,7 @@ import (
 	"time"
 
 	flatbuffers "github.com/google/flatbuffers/go"
+	"github.com/google/uuid"
 
 	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
@@ -48,6 +49,8 @@ func nativeStreamHeaders(session *types.InstagramNativeSession, authorization, u
 		"X-Fb-Friendly-Name":          {"StreamGroup:establishStream"},
 		"X-Fb-Http-Engine":            {"Tigon/MNS/TCP"},
 		"X-Fb-Request-Analytics-Tags": {nativeStreamAnalyticsTags},
+		"X-Fb-Client-Ip":              {"True"},
+		"X-Fb-Server-Cluster":         {"True"},
 	}
 	if regionHint != "" {
 		headers.Set("X-Dgw-Regionhint", regionHint)
@@ -57,6 +60,22 @@ func nativeStreamHeaders(session *types.InstagramNativeSession, authorization, u
 
 func newStreamGroupTraceID() string {
 	return fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32())
+}
+
+type mqttBypassStreamParameters struct {
+	LoggingID           string `json:"x-dgw-loggingid"`
+	StreamTraceID       string `json:"x-dgw-streamtraceid"`
+	IsSampledForTracing string `json:"x-dgw-issampledfortracing"`
+	MetadataTags        string `json:"x-dgw-app-x-dgw-metadatatags"`
+}
+
+func newMQTTBypassStreamParameters() (json.RawMessage, error) {
+	return json.Marshal(&mqttBypassStreamParameters{
+		LoggingID:           uuid.NewString(),
+		StreamTraceID:       newStreamGroupTraceID(),
+		IsSampledForTracing: "0",
+		MetadataTags:        "MqttBypass,No-RSClient",
+	})
 }
 
 func (c *Client) makeNativeStreamInitPayload(retryCount int, syncParameters, cursor []byte) ([]byte, json.RawMessage, error) {
