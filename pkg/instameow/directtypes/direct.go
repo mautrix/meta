@@ -87,5 +87,150 @@ type Item struct {
 	ItemType       string             `json:"item_type"`
 	ClientContext  string             `json:"client_context"`
 	IsSentByViewer bool               `json:"is_sent_by_viewer"`
-	Text           string             `json:"text"`
+
+	Text              string             `json:"text"`
+	MentionedEntities []*MentionedEntity `json:"mentioned_entities"`
+	AuxiliaryText     string             `json:"auxiliary_text"`
+	OriginalMediaIGID int64              `json:"original_media_igid"`
+	RepliedToMessage  *Item              `json:"replied_to_message"`
+	Like              string             `json:"like"`
+	Link              *Link              `json:"link"`
+	Media             *Media             `json:"media"`
+	VoiceMedia        *VoiceMedia        `json:"voice_media"`
+	AnimatedMedia     *AnimatedMedia     `json:"animated_media"`
+	VisualMedia       *VisualMedia       `json:"visual_media"`
+	ActionLog         *ActionLog         `json:"action_log"`
+	VideoCallEvent    *ActionLog         `json:"video_call_event"`
+	Placeholder       *Placeholder       `json:"placeholder"`
+	DirectGroupPoll   []*Poll            `json:"direct_group_poll_v1"`
+	AvatarSticker     []*XMA             `json:"avatar_sticker"`
+	XMAMediaShare     []*XMA             `json:"xma_media_share"`
+	XMAClip           []*XMA             `json:"xma_clip"`
+	XMAStoryShare     []*XMA             `json:"xma_story_share"`
+	XMAReelShare      []*XMA             `json:"xma_reel_share"`
+	XMAProfile        []*XMA             `json:"xma_profile"`
+	XMALink           []*XMA             `json:"xma_link"`
+	GenericXMA        []*XMA             `json:"generic_xma"`
+}
+
+type MentionedEntity struct {
+	FBID   string `json:"fbid"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+}
+
+type Poll struct {
+	ActionLog *ActionLog `json:"action_log"`
+}
+
+type Link struct {
+	Text        string       `json:"text"`
+	LinkContext *LinkContext `json:"link_context"`
+}
+
+type LinkContext struct {
+	LinkURL      string `json:"link_url"`
+	LinkTitle    string `json:"link_title"`
+	LinkSummary  string `json:"link_summary"`
+	LinkImageURL string `json:"link_image_url"`
+}
+
+type Media struct {
+	MediaType      int            `json:"media_type"`
+	VideoDuration  float64        `json:"video_duration"`
+	ImageVersions2 *ImageVersions `json:"image_versions2"`
+	VideoVersions  []*Version     `json:"video_versions"`
+	Audio          *Audio         `json:"audio"`
+}
+
+type ImageVersions struct {
+	Candidates []*Version `json:"candidates"`
+}
+
+type Version struct {
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+type Audio struct {
+	AudioSrc   string `json:"audio_src"`
+	DurationMS int    `json:"duration"`
+}
+
+type VoiceMedia struct {
+	Media *Media `json:"media"`
+}
+
+type AnimatedMedia struct {
+	Images    map[string]*AnimatedImage `json:"images"`
+	IsSticker bool                      `json:"is_sticker"`
+	AltText   string                    `json:"alt_text"`
+}
+
+type AnimatedImage struct {
+	URL    string `json:"url"`
+	MP4    string `json:"mp4"`
+	WebP   string `json:"webp"`
+	Width  string `json:"width"`
+	Height string `json:"height"`
+}
+
+type VisualMedia struct {
+	Media    *Media `json:"media"`
+	ViewMode string `json:"view_mode"`
+}
+
+type ActionLog struct {
+	Description string `json:"description"`
+}
+
+type Placeholder struct {
+	Title   string `json:"title"`
+	Message string `json:"message"`
+}
+
+type XMA struct {
+	XMALayoutType      int            `json:"xma_layout_type"`
+	TargetURL          string         `json:"target_url"`
+	TitleText          string         `json:"title_text"`
+	SubtitleText       string         `json:"subtitle_text"`
+	HeaderTitleText    string         `json:"header_title_text"`
+	HeaderSubtitleText string         `json:"header_subtitle_text"`
+	CaptionBodyText    string         `json:"caption_body_text"`
+	PreviewURL         string         `json:"preview_url"`
+	PreviewWidth       int            `json:"preview_width"`
+	PreviewHeight      int            `json:"preview_height"`
+	PreviewURLInfo     *XMAURLInfo    `json:"preview_url_info"`
+	PlayableURLInfo    *XMAURLInfo    `json:"playable_url_info"`
+	ImageVersions2     *ImageVersions `json:"image_versions2"`
+}
+
+type XMAURLInfo struct {
+	URL      string `json:"url"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+	Fallback *struct {
+		URL string `json:"url"`
+	} `json:"fallback"`
+}
+
+func (item *Item) XMAList() []*XMA {
+	switch {
+	case len(item.XMAMediaShare) > 0:
+		return item.XMAMediaShare
+	case len(item.XMAClip) > 0:
+		return item.XMAClip
+	case len(item.XMAStoryShare) > 0:
+		return item.XMAStoryShare
+	case len(item.XMAReelShare) > 0:
+		return item.XMAReelShare
+	case len(item.XMAProfile) > 0:
+		return item.XMAProfile
+	case len(item.XMALink) > 0:
+		return item.XMALink
+	case len(item.GenericXMA) > 0:
+		return item.GenericXMA
+	}
+	return nil
 }
