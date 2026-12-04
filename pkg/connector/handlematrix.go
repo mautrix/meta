@@ -802,12 +802,6 @@ func (m *MetaClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *
 	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
 	platform := m.LoginMeta.Platform
 
-	zerolog.Ctx(ctx).Info().
-		Int64("thread_id", threadID).
-		Any("platform", platform).
-		Bool("implicit", msg.Content != nil && msg.Content.IsImplicit).
-		Msg("Accepting message request")
-
 	// Hybrid (E2EE) threads must be accepted in sync group 95 using their original Facebook thread
 	// key rather than the WhatsApp thread JID the portal is keyed by.
 	portalMeta := msg.Portal.Metadata.(*metaid.PortalMetadata)
@@ -817,6 +811,14 @@ func (m *MetaClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *
 		threadKey = portalMeta.FBThreadKey
 		syncGroup = 95
 	}
+
+	zerolog.Ctx(ctx).Info().
+		Int64("thread_id", threadID).
+		Int64("thread_key", threadKey).
+		Int64("sync_group", syncGroup).
+		Any("platform", platform).
+		Bool("implicit", msg.Content != nil && msg.Content.IsImplicit).
+		Msg("Accepting message request")
 	_, err := m.Client.ExecuteTasks(ctx, &socket.AcceptMessageRequestTask{
 		ThreadKey: threadKey,
 		SyncGroup: syncGroup,

@@ -286,6 +286,10 @@ func (m *MetaClient) syncGhost(ctx context.Context, info types.UserInfo) {
 
 func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQueue []bridgev2.RemoteEvent) {
 	for _, cutover := range tbl.LSCreateOpenToE2EEThreadLink {
+		zerolog.Ctx(ctx).Debug().
+			Int64("open_thread_id", cutover.OpenThreadID).
+			Int64("armadillo_thread_id", cutover.ArmadilloThreadID).
+			Msg("Got open to E2EE thread link")
 		if err := m.storeThreadCutover(ctx, cutover); err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to persist thread cutover mapping")
 		}
@@ -638,6 +642,14 @@ func (m *MetaClient) handleDeleteThenInsertMessage(tk handlerParams, msg *table.
 func (m *MetaClient) handleDeleteThenInsertMessageRequest(tk handlerParams, msg *table.LSDeleteThenInsertMessageRequest) bridgev2.RemoteEvent {
 	// Status 1 means the thread is in the pending/message request folder.
 	isMessageRequest := msg.MessageRequestStatus == 1
+	zerolog.Ctx(tk.ctx).Debug().
+		Int64("thread_key", msg.ThreadKey).
+		Int64("portal_thread_id", tk.ID).
+		Int64("thread_type", int64(tk.Type)).
+		Bool("has_sync", tk.Sync != nil).
+		Int64("message_request_status", msg.MessageRequestStatus).
+		Int64("unknown", msg.Unknown).
+		Msg("Got message request status")
 	if err := m.Main.DB.SetHybridThreadMessageRequest(tk.ctx, m.UserLogin.ID, msg.ThreadKey, isMessageRequest); err != nil {
 		zerolog.Ctx(tk.ctx).Warn().Err(err).Msg("Failed to persist hybrid message request status")
 	}
