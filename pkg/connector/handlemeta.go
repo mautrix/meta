@@ -287,7 +287,7 @@ func (m *MetaClient) fetchTypingThreadsAfterEmptySync(ctx context.Context, tbl *
 		return
 	}
 	for threadKey := range m.typingThreads.ReplaceAll(nil) {
-		zerolog.Ctx(ctx).Debug().
+		zerolog.Ctx(ctx).Warn().
 			Int64("thread_id", threadKey).
 			Msg("Sync transaction after typing had no events, fetching thread")
 		go m.requestMoreHistory(ctx, threadKey, 0, "")
