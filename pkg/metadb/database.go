@@ -514,12 +514,12 @@ func (db *MetaDB) GetIGReactionTarget(ctx context.Context, portalKey networkid.P
 	return
 }
 
-func (db *MetaDB) PutIGItem(ctx context.Context, login networkid.UserLoginID, threadID, messageID, itemID string) error {
+func (db *MetaDB) PutIGItem(ctx context.Context, login networkid.UserLoginID, igThreadID, messageID, itemID string) error {
 	_, err := db.Exec(ctx, `
-		INSERT INTO meta_instagram_item (bridge_id, login_id, thread_id, message_id, item_id)
+		INSERT INTO meta_instagram_item (bridge_id, login_id, ig_thread_id, message_id, item_id)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT DO NOTHING
-	`, db.BridgeID, login, threadID, messageID, itemID)
+	`, db.BridgeID, login, igThreadID, messageID, itemID)
 	return err
 }
 
@@ -531,8 +531,8 @@ func (db *MetaDB) GetIGItemID(ctx context.Context, login networkid.UserLoginID, 
 	return
 }
 
-func (db *MetaDB) GetIGMessageIDForItem(ctx context.Context, login networkid.UserLoginID, threadID, itemID string) (messageID string, err error) {
-	err = db.QueryRow(ctx, "SELECT message_id FROM meta_instagram_item WHERE bridge_id = $1 AND login_id = $2 AND thread_id = $3 AND item_id = $4", db.BridgeID, login, threadID, itemID).Scan(&messageID)
+func (db *MetaDB) GetIGMessageIDForItem(ctx context.Context, login networkid.UserLoginID, igThreadID, itemID string) (messageID string, err error) {
+	err = db.QueryRow(ctx, "SELECT message_id FROM meta_instagram_item WHERE bridge_id = $1 AND login_id = $2 AND ig_thread_id = $3 AND item_id = $4", db.BridgeID, login, igThreadID, itemID).Scan(&messageID)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}

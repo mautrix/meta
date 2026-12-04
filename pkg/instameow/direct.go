@@ -34,13 +34,15 @@ var ErrNoNativeSession = errors.New("no native Instagram session")
 
 type directErrorResponse struct {
 	Message string `json:"message"`
-	Status  string `json:"status"`
 }
 
 func (c *Client) FetchInbox(ctx context.Context, cursor string, limit, messageLimit int) (*directtypes.InboxResponse, error) {
-	query := url.Values{
-		"limit":                {strconv.Itoa(limit)},
-		"thread_message_limit": {strconv.Itoa(messageLimit)},
+	query := url.Values{}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	if messageLimit > 0 {
+		query.Set("thread_message_limit", strconv.Itoa(messageLimit))
 	}
 	if cursor != "" {
 		query.Set("cursor", cursor)
@@ -55,9 +57,12 @@ func (c *Client) FetchInbox(ctx context.Context, cursor string, limit, messageLi
 }
 
 func (c *Client) FetchThread(ctx context.Context, threadID, cursor string, limit int) (*directtypes.Thread, error) {
-	query := url.Values{
-		"limit":                      {strconv.Itoa(limit)},
-		"visual_message_return_type": {"unseen"},
+	if threadID == "" {
+		return nil, errors.New("thread ID is empty")
+	}
+	query := url.Values{"visual_message_return_type": {"unseen"}}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
 	}
 	if cursor != "" {
 		query.Set("cursor", cursor)
@@ -66,8 +71,10 @@ func (c *Client) FetchThread(ctx context.Context, threadID, cursor string, limit
 	var resp directtypes.ThreadResponse
 	if err := c.makeDirectRequest(ctx, "direct_v2/threads/"+url.PathEscape(threadID)+"/", query, &resp); err != nil {
 		return nil, err
-	} else if resp.Status != "ok" || resp.Thread == nil {
+	} else if resp.Status != "ok" {
 		return nil, fmt.Errorf("unexpected thread response status %q", resp.Status)
+	} else if resp.Thread == nil {
+		return nil, errors.New("thread missing from response")
 	}
 	return resp.Thread, nil
 }
@@ -75,14 +82,23 @@ func (c *Client) FetchThread(ctx context.Context, threadID, cursor string, limit
 func (c *Client) makeDirectRequest(ctx context.Context, path string, query url.Values, into any) error {
 	if c == nil {
 		return ErrClientIsNil
-	} else if c.mobileSession.Load() == nil {
+	} else if session := c.GetInstagramNativeSession(); session == nil || session.Authorization == "" {
 		return ErrNoNativeSession
 	}
 	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query.Encode(), http.MethodGet, c.instagramAccountManagerHeaders(), nil, types.NONE)
 	if err != nil {
 		var errResp directErrorResponse
-		if json.Unmarshal(body, &errResp) == nil && errResp.Message == "login_required" {
-			err = fmt.Errorf("%w: %w", httpclient.ErrTokenInvalidated, err)
+		if json.Unmarshal(body, &errResp) == nil && errResp.Message != "" {
+			switch errResp.Message {
+			case "login_required":
+				err = fmt.Errorf("%w: %w", httpclient.ErrTokenInvalidated, err)
+			case "challenge_required":
+				err = fmt.Errorf("%w: %w", httpclient.ErrChallengeRequired, err)
+			case "checkpoint_required":
+				err = fmt.Errorf("%w: %w", httpclient.ErrCheckpointRequired, err)
+			default:
+				err = fmt.Errorf("%w: %s", err, errResp.Message)
+			}
 		}
 		c.checkResponseError(err)
 		return err

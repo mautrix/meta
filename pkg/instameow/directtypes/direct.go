@@ -87,5 +87,5 @@ type Item struct {
 	ItemType       string             `json:"item_type"`
 	ClientContext  string             `json:"client_context"`
 	IsSentByViewer bool               `json:"is_sent_by_viewer"`
-	Text           string             `json:"text,omitempty"`
+	Text           string             `json:"text"`
 }
