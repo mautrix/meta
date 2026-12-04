@@ -39,6 +39,8 @@ func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context) error {
 	if err := m.Client.WaitForInitialThreadRange(ctx, syncGroup); err != nil {
 		return err
 	}
+	m.threadBackfillPaging.Add(1)
+	defer m.threadBackfillPaging.Add(-1)
 	batchCount := 0
 	for {
 		keyStore := m.Client.GetSyncGroupKeyStore(syncGroup)
@@ -85,6 +87,8 @@ func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context) error {
 }
 
 func (m *MetaClient) runThreadBackfill(ctx context.Context) error {
+	m.threadBackfillPaging.Add(1)
+	defer m.threadBackfillPaging.Add(-1)
 	log := zerolog.Ctx(ctx)
 	delay := m.Main.Config.ThreadBackfill.BatchDelay
 	batchLimit := m.Main.Config.ThreadBackfill.BatchCount
@@ -159,8 +163,4 @@ func (m *MetaClient) markBackfillComplete(ctx context.Context, meta *metaid.User
 	if err := m.UserLogin.Save(ctx); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to save backfill completion state")
 	}
-}
-
-func (m *MetaClient) threadBackfillDone() bool {
-	return m.Main.Config.ThreadBackfill.BatchCount == 0 || (m.LoginMeta.BackfillCompleted && m.LoginMeta.E2EEBackfillCompleted)
 }

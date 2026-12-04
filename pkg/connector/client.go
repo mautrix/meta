@@ -93,10 +93,11 @@ type MetaClient struct {
 	typingThreads       *exsync.Set[int64]
 	typingFetches       *exsync.Set[int64]
 
-	liveMessagesMissing atomic.Bool
-	inboxFetchLock      sync.Mutex
-	inboxFetchRunning   bool
-	inboxFetchQueued    bool
+	liveMessagesMissing  atomic.Bool
+	threadBackfillPaging atomic.Int32
+	inboxFetchLock       sync.Mutex
+	inboxFetchRunning    bool
+	inboxFetchQueued     bool
 }
 
 func (m *MetaConnector) getMessagixConfig() *messagix.Config {
