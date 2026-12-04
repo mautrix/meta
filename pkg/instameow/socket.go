@@ -80,6 +80,7 @@ func (c *Client) Connect(ctx context.Context) {
 		c.log.Error().Msg("Connect() called without initializing socket")
 		return
 	}
+	c.ensureRegionHint(ctx)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c.connectionCtx.Store(&ctx)
@@ -98,7 +99,6 @@ func (c *Client) Connect(ctx context.Context) {
 		}
 	}
 
-	c.ensureRegionHint(ctx)
 	c.connected.Clear()
 	c.socketStopped.Clear()
 	defer c.socketStopped.Set()

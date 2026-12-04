@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 	"github.com/google/uuid"
@@ -21,7 +22,9 @@ func (c *Client) ensureRegionHint(ctx context.Context) {
 	if session == nil || session.Authorization == "" || session.DirectRegionHint != "" {
 		return
 	}
-	body, err := c.makeIGraphQLRequest(ctx, "IGRealtimeRegionHintQuery", "xdt_igd_msg_region", struct{}{})
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	body, err := c.makeIGraphQLRequest(reqCtx, "IGRealtimeRegionHintQuery", "xdt_igd_msg_region", struct{}{})
 	if err != nil {
 		c.log.Warn().Err(err).Msg("Failed to fetch region hint")
 		return
@@ -32,9 +35,15 @@ func (c *Client) ensureRegionHint(ctx context.Context) {
 				Region string `json:"region"`
 			} `json:"xdt_igd_msg_region"`
 		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
 	}
 	if err = json.Unmarshal(body, &resp); err != nil {
 		c.log.Warn().Err(err).Msg("Failed to parse region hint response")
+		return
+	} else if len(resp.Errors) > 0 {
+		c.log.Warn().Str("error", resp.Errors[0].Message).Msg("Region hint query returned an error")
 		return
 	} else if resp.Data.Region.Region == "" {
 		c.log.Debug().Msg("Region hint response didn't include a region")
@@ -46,12 +55,12 @@ func (c *Client) ensureRegionHint(ctx context.Context) {
 	}
 	session.DirectRegionHint = resp.Data.Region.Region
 	c.SetInstagramNativeSession(session)
+	c.log.Debug().Str("region_hint", session.DirectRegionHint).Msg("Fetched region hint")
 	if c.saveNativeSession != nil {
 		if err = c.saveNativeSession(ctx, session); err != nil {
 			c.log.Err(err).Msg("Failed to save region hint")
 		}
 	}
-	c.log.Debug().Str("region_hint", session.DirectRegionHint).Msg("Fetched region hint")
 }
 
 func (c *Client) nativeSocketHeaders() http.Header {
