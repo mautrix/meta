@@ -55,7 +55,6 @@ func (c *Client) EditGroupAvatar(ctx context.Context, threadID string, avatar []
 	reqUrl := c.GetEndpoint("rupload_ig") + entityID
 
 	h := c.buildAndroidHeaders()
-	h.Set("x-pigeon-session-id", c.pigeonSessionID)
 	h.Set("content-type", "application/octet-stream")
 	h.Set("image_type", "FILE_ATTACHMENT")
 	h.Set("x-entity-name", entityID)
@@ -110,7 +109,9 @@ func (c *Client) RemoveGroupAvatar(ctx context.Context, threadID string) error {
 
 func (c *Client) buildAndroidHeaders() http.Header {
 	if c.mobileSession.Load() != nil {
-		return c.instagramAccountManagerHeaders()
+		h := c.instagramAccountManagerHeaders()
+		h.Set("x-pigeon-session-id", c.pigeonSessionID)
+		return h
 	}
 	h := http.Header{}
 	h.Set("authorization", c.http.GetRUploadToken())
@@ -134,7 +135,6 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	}
 	h.Set("x-graphql-client-library", "pando")
 	h.Set("x-client-doc-id", graphQLDoc.ClientDocID)
-	h.Set("x-pigeon-session-id", c.pigeonSessionID)
 	h.Set("x-fb-http-engine", "Tigon/MNS/TCP")
 	h.Set("priority", "u=3, i")
 	h.Set("x-tigon-is-retry", "False")
