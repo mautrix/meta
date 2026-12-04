@@ -135,6 +135,7 @@ func (c *Client) GetSecureHistoryClient() *securehistory.Client {
 }
 
 type dumpedState struct {
+	Version     int
 	Configs     *httpclient.Configs
 	SyncStore   map[int64]*socket.QueryMetadata
 	PacketsSent uint16
@@ -147,6 +148,7 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 		return nil, nil
 	}
 	return json.Marshal(&dumpedState{
+		Version:     dumpedStateVersion,
 		Configs:     c.configs,
 		SyncStore:   c.syncManager.store,
 		PacketsSent: uint16(c.packetsSent.Load()),
@@ -156,7 +158,10 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 
 const MaxCachedStateAge = 24 * time.Hour
 
+const dumpedStateVersion = 1
+
 var ErrCachedStateTooOld = errors.New("cached state is too old")
+var ErrCachedStateOutdated = errors.New("cached state is from an older version")
 
 func (c *Client) LoadState(state json.RawMessage) error {
 	if c == nil {
@@ -167,6 +172,8 @@ func (c *Client) LoadState(state json.RawMessage) error {
 		return err
 	} else if !dumped.Timestamp.IsZero() && time.Since(dumped.Timestamp) > MaxCachedStateAge {
 		return fmt.Errorf("%w (created at %s)", ErrCachedStateTooOld, dumped.Timestamp)
+	} else if dumped.Version != dumpedStateVersion {
+		return fmt.Errorf("%w (version %d)", ErrCachedStateOutdated, dumped.Version)
 	}
 
 	c.configs = dumped.Configs
