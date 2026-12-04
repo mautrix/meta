@@ -96,7 +96,7 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 		AppID:      c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		UserID:     c.configs.BrowserConfigTable.PolarisViewer.ID,
 		DeviceID:   c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
-		OnConnect: func(ctx context.Context, fatalError func(error)) error {
+		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
 			connect := &mqttbypass.ConnectRequest{
 				DeviceId:     c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
 				Subscription: &mqttbypass.SubscribeRequest{Topics: []string{}},
@@ -128,7 +128,10 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 			if err != nil {
 				return err
 			}
-			stream, err := c.mqttBypassSocket.EstablishStream(ctx, dgw.StreamInit{
+			if expectedSocket := c.mqttBypassSocket.Load(); s != expectedSocket {
+				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
+			}
+			stream, err := s.EstablishStream(ctx, dgw.StreamInit{
 				InitPayload:  payload,
 				FrameHandler: c.handleMQTTBypassFrame,
 				OnClose: func() {
@@ -161,10 +164,10 @@ func (c *Client) mqttBypassNativeHeaders() http.Header {
 
 func (c *Client) connectMQTTBypassSocket(ctx context.Context) {
 	c.mqttBypassConnectLock.Lock()
-	sock := c.mqttBypassSocket
+	sock := c.mqttBypassSocket.Load()
 	if sock == nil {
 		sock = dgw.NewSocket(c.getMQTTBypassSocketOptions())
-		c.mqttBypassSocket = sock
+		c.mqttBypassSocket.Store(sock)
 		c.mqttBypassConnected.Clear()
 	}
 	c.mqttBypassConnectLock.Unlock()
@@ -178,8 +181,7 @@ func (c *Client) connectMQTTBypassSocket(ctx context.Context) {
 	}
 
 	c.mqttBypassConnectLock.Lock()
-	if c.mqttBypassSocket == nil || c.mqttBypassSocket == sock {
-		c.mqttBypassStream.Store(nil)
+	if c.mqttBypassSocket.Load() == nil || c.mqttBypassSocket.CompareAndSwap(sock, nil) {
 		// Let anything waiting for the connection fail immediately when unauthorized
 		if dgw.IsUnauthorized(err) {
 			c.mqttBypassConnected.Set()
@@ -193,9 +195,8 @@ func (c *Client) connectMQTTBypassSocket(ctx context.Context) {
 func (c *Client) disconnectMQTTBypass() {
 	c.mqttBypassConnectLock.Lock()
 	defer c.mqttBypassConnectLock.Unlock()
-	if c.mqttBypassSocket != nil {
-		c.mqttBypassSocket.Disconnect()
-		c.mqttBypassSocket = nil
+	if s := c.mqttBypassSocket.Swap(nil); s != nil {
+		s.Disconnect()
 	}
 }
 

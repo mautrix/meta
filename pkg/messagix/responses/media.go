@@ -250,7 +250,7 @@ type AchievementsInfo struct {
 	NumEarnedAchievements any  `json:"num_earned_achievements,omitempty"`
 }
 type ClipsMetadata struct {
-	MusicInfo                    any                     `json:"music_info,omitempty"`
+	MusicInfo                    json.RawMessage         `json:"music_info,omitempty"`
 	OriginalSoundInfo            OriginalSoundInfo       `json:"original_sound_info,omitempty"`
 	AudioType                    string                  `json:"audio_type,omitempty"`
 	MusicCanonicalID             string                  `json:"music_canonical_id,omitempty"`

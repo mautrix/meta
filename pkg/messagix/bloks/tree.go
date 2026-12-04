@@ -83,6 +83,9 @@ func (bb *BloksBundle) Unminify(m *Unminifier) {
 	for _, s := range p.Scripts {
 		s.Unminify(m, nil)
 	}
+	for _, v := range p.Values {
+		v.Expression.Unminify(m, nil)
+	}
 	for _, e := range p.Embedded {
 		pp := &e.Contents.Layout.Payload
 		pp.Variables = append(pp.Variables, p.Variables...)
@@ -123,6 +126,11 @@ func (bb *BloksBundle) Print(w io.Writer, indent string) error {
 		fmt.Fprintf(w, "%s  <Script id=%q>\n", indent, id)
 		script.Print(w, indent+"    ")
 		fmt.Fprintf(w, "\n%s  </Script id=%q>\n", indent, id)
+	}
+	for _, val := range p.Values {
+		fmt.Fprintf(w, "%s  <Value id=%q>\n", indent, val.ID)
+		val.Expression.Print(w, indent+"    ")
+		fmt.Fprintf(w, "\n%s  </Value id=%q>\n", indent, val.ID)
 	}
 	for _, emb := range p.Embedded {
 		fmt.Fprintf(w, "%s  <EmbeddedPayload id=%q>\n", indent, emb.ID)
@@ -189,6 +197,7 @@ type BloksPayload struct {
 	Variables           []*BloksVariable                  `json:"data"`
 	VariablesOwner      *BloksPayload                     `json:"-"`
 	Embedded            []*BloksEmbeddedPayload           `json:"embedded_payloads"`
+	Values              []*BloksValue                     `json:"values"`
 	Props               []BloksProp                       `json:"props"`
 	Templates           map[BloksTemplateID]BloksTreeNode `json:"templates"`
 	Attribution         BloksErrorAttribution             `json:"error_attribution"`
@@ -210,6 +219,11 @@ type BloksDatumInfo struct {
 }
 
 type BloksJavaScriptValue any
+
+type BloksValue struct {
+	ID         BloksValueID    `json:"id"`
+	Expression BloksTreeScript `json:"expression"`
+}
 
 type BloksEmbeddedPayload struct {
 	ID       BloksPayloadID `json:"id"`

@@ -616,7 +616,7 @@ func (c *Client) makeInstagramBloksRequest(
 		}
 		return nil, fmt.Errorf("failed to parse Instagram Bloks response: %w", err)
 	}
-	if appID == instagramCAALegacyHomepage && state != nil && instagramCAAValue(&bundle, state.AAC) == "" {
+	if requestErr == nil && appID == instagramCAALegacyHomepage && state != nil && instagramCAAValue(&bundle, state.AAC) == "" {
 		return nil, errors.New("instagram login page did not expose its CAA account access context")
 	}
 	if c.logRedactedLoginResponses {

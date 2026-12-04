@@ -39,7 +39,7 @@ import (
 
 type SocketOptions struct {
 	GetCookies     func() string
-	OnConnect      func(context.Context, func(error)) error
+	OnConnect      func(context.Context, *Socket, func(error)) error
 	Origin         string
 	WSURL          string
 	DialOpts       websocket.DialOptions
@@ -480,7 +480,7 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 		}
 	}()
 
-	err := s.OnConnect(ctx, fatalError)
+	err := s.OnConnect(ctx, s, fatalError)
 	if err != nil {
 		fatalError(fmt.Errorf("dgw: OnConnect error: %w", err))
 	} else {

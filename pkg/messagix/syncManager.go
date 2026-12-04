@@ -76,18 +76,18 @@ func (c *Client) newSyncManager() *SyncManager {
 	}
 }
 
-func (sm *SyncManager) ensureSyncedSocket(ctx context.Context, databases []int64) (err error) {
+func (sm *SyncManager) ensureSyncedSocket(ctx context.Context, databases []int64, s *dgw.Socket) (err error) {
 	var wg sync.WaitGroup
 	wg.Add(len(databases))
 	for _, db := range databases {
-		go sm.syncSocketData(ctx, db, wg.Done, &err)
+		go sm.syncSocketData(ctx, db, wg.Done, &err, s)
 	}
 	wg.Wait()
 
 	return
 }
 
-func (sm *SyncManager) syncSocketData(ctx context.Context, db int64, cb func(), outErr *error) {
+func (sm *SyncManager) syncSocketData(ctx context.Context, db int64, cb func(), outErr *error, s *dgw.Socket) {
 	defer cb()
 	database, ok := sm.store[db]
 	if !ok {
@@ -95,7 +95,7 @@ func (sm *SyncManager) syncSocketData(ctx context.Context, db int64, cb func(), 
 		return
 	}
 
-	err := sm.recursivelySyncSocketData(ctx, db, database, nil)
+	err := sm.recursivelySyncSocketData(ctx, db, database, nil, s)
 	if err != nil {
 		sm.client.Logger.Err(err).
 			Int64("database_id", db).
@@ -119,7 +119,7 @@ func (c *Client) clearSocketSyncWaiters() {
 }
 
 func (sm *SyncManager) recursivelySyncSocketData(
-	ctx context.Context, databaseID int64, db *socket.QueryMetadata, stream *dgw.PersistentStream,
+	ctx context.Context, databaseID int64, db *socket.QueryMetadata, stream *dgw.PersistentStream, s *dgw.Socket,
 ) error {
 	var t int
 	payload := &socket.DatabaseQuery{
@@ -158,7 +158,10 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		Int64("database_id", databaseID).
 		Msg("Syncing database via socket")
 	if stream == nil {
-		stream, err = sm.client.socket.EstablishStream(ctx, dgw.StreamInit{
+		if s != sm.client.socket {
+			return fmt.Errorf("socket changed during sync, expected %p, got %p", sm.client.socket, s)
+		}
+		stream, err = s.EstablishStream(ctx, dgw.StreamInit{
 			InitPayload:  req,
 			LogName:      fmt.Sprintf("db %d", databaseID),
 			FrameHandler: sm.client.handleFrame,
@@ -231,7 +234,7 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		return err
 	}
 
-	return sm.recursivelySyncSocketData(ctx, databaseID, db, stream)
+	return sm.recursivelySyncSocketData(ctx, databaseID, db, stream, s)
 }
 
 func (sm *SyncManager) handleLiveSyncResets(ctx context.Context, tbl *table.LSTable) {
@@ -249,7 +252,7 @@ func (sm *SyncManager) handleLiveSyncResets(ctx context.Context, tbl *table.LSTa
 			SyncChannel:       socket.SyncChannel(block.SyncChannel),
 		}
 		go func() {
-			err := sm.recursivelySyncSocketData(ctx, block.DatabaseID, db, stream)
+			err := sm.recursivelySyncSocketData(ctx, block.DatabaseID, db, stream, sm.client.socket)
 			if err != nil {
 				sm.client.Logger.Err(err).
 					Int64("database_id", block.DatabaseID).
@@ -307,17 +310,21 @@ func (sm *SyncManager) SyncTransactions(transactions []*table.LSExecuteFirstBloc
 			return fmt.Errorf("failed to update database %d by block transaction", transaction.DatabaseID)
 		}
 
+		prevCursor := database.LastAppliedCursor
 		database.LastAppliedCursor = &transaction.NextCursor
 		database.SendSyncParams = transaction.SendSyncParams
 		database.SyncChannel = socket.SyncChannel(transaction.SyncChannel)
 		database.CurrentSeqID = transaction.CurrentSeqID
 		sm.client.Logger.Debug().
+			Any("prev_cursor", prevCursor).
 			Any("new_cursor", database.LastAppliedCursor).
+			Str("txn_prev_cursor", transaction.CurrentCursor).
+			Str("txn_next_cursor", transaction.NextCursor).
 			Any("sync_channel", database.SyncChannel).
 			Any("send_sync_params", database.SendSyncParams).
 			Int64("current_seq_id", database.CurrentSeqID).
 			Any("database_id", transaction.DatabaseID).
-			Msg("Updated database by transaction...")
+			Msg("Updated database by transaction")
 	}
 
 	return nil
