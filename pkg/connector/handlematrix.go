@@ -63,6 +63,8 @@ var ErrMessageNotConfirmed = bridgev2.WrapErrorInStatus(errors.New("server didn'
 
 var ErrBroadcastReadOnly = bridgev2.WrapErrorInStatus(errors.New("only admins can send messages in this channel")).
 	WithErrorAsMessage().
+	WithErrorReason(event.MessageStatusNoPermission).
+	WithStatus(event.MessageStatusFail).
 	WithIsCertain(true).
 	WithSendNotice(true)
 
