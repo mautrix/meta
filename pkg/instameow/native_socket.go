@@ -3,13 +3,14 @@ package instameow
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
-	"strings"
+	"time"
 
 	flatbuffers "github.com/google/flatbuffers/go"
-	"github.com/google/uuid"
 
 	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
@@ -17,19 +18,20 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
-func (c *Client) nativeSocketHeaders() http.Header {
+var ErrNativeStreamSessionMissing = errors.New("native Instagram session missing for DGW stream")
+
+func (c *Client) nativeSocketHeaders() (http.Header, error) {
 	session := c.mobileSession.Load()
 	if session == nil {
-		return nil
+		return nil, ErrNativeStreamSessionMissing
 	}
 	authorization, _ := json.Marshal(map[string]string{"authorization": session.Authorization})
-	return nativeStreamHeaders(session, base64.RawURLEncoding.EncodeToString(authorization), strconv.FormatInt(c.GetOwnFBID(), 10), "lightspeed")
+	return nativeStreamHeaders(session, base64.RawURLEncoding.EncodeToString(authorization), strconv.FormatInt(c.GetOwnFBID(), 10), "lightspeed", newStreamGroupTraceID(), session.DirectRegionHint), nil
 }
 
 const nativeStreamAnalyticsTags = `{"network_tags":{"product":"` + useragent.IGAndroidAppID + `","purpose":"none","retry_attempt":"0"},"application_tags":"distribgw"}`
 
-func nativeStreamHeaders(session *types.InstagramNativeSession, authorization, userID, group string) http.Header {
-	traceID := newStreamGroupTraceID(group)
+func nativeStreamHeaders(session *types.InstagramNativeSession, authorization, userID, group, traceID, regionHint string) http.Header {
 	headers := http.Header{
 		"Authorization":               {authorization},
 		"User-Agent":                  {useragent.IGAndroidUserAgent},
@@ -47,45 +49,36 @@ func nativeStreamHeaders(session *types.InstagramNativeSession, authorization, u
 		"X-Fb-Http-Engine":            {"Tigon/MNS/TCP"},
 		"X-Fb-Request-Analytics-Tags": {nativeStreamAnalyticsTags},
 	}
-	if session.DirectRegionHint != "" && (group == "lightspeed" || group == "MqttBypass") {
-		headers.Set("X-Dgw-Regionhint", session.DirectRegionHint)
+	if regionHint != "" {
+		headers.Set("X-Dgw-Regionhint", regionHint)
 	}
 	return headers
 }
 
-func newStreamGroupTraceID(group string) string {
-	if group == "MqttBypass" {
-		return uuid.NewString()
-	}
-	return randomTraceID(3)
+func newStreamGroupTraceID() string {
+	return fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32())
 }
 
-func randomTraceID(parts int) string {
-	var buf strings.Builder
-	for range parts {
-		buf.WriteString(strconv.FormatUint(uint64(rand.Uint32()), 10))
-	}
-	return buf.String()
-}
-
-func nativeStreamParameters(traceID string) json.RawMessage {
-	params, _ := json.Marshal(map[string]string{"x-dgw-streamtraceid": traceID})
-	return params
-}
-
-func (c *Client) makeNativeStreamInitPayload(retryCount int, dataTraceID string, syncParameters, cursor []byte) ([]byte, error) {
+func (c *Client) makeNativeStreamInitPayload(retryCount int, syncParameters, cursor []byte) ([]byte, json.RawMessage, error) {
 	payload, err := json.Marshal(map[string]any{
 		"database": "223", "epoch_id": methods.GenerateEpochID(), "format": "flatbuffer",
 		"last_applied_cursor": string(cursor), "sync_params": string(syncParameters), "version": "-2",
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	userID := c.GetOwnFBID()
 	if userID == 0 {
-		return nil, ErrUserIDMissing
+		return nil, nil, ErrUserIDMissing
 	}
-	return marshalNativeStreamRequest(uint16(retryCount%65535+1), userID, dataTraceID, payload), nil
+	dataTraceID := strconv.FormatUint(uint64(rand.Uint32()), 10)
+	params, err := json.Marshal(map[string]string{
+		"x-dgw-streamtraceid": dataTraceID + "_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return marshalNativeStreamRequest(uint16(retryCount%65535+1), userID, dataTraceID, payload), params, nil
 }
 
 func marshalNativeStreamRequest(requestID uint16, userID int64, dataTraceID string, payload []byte) []byte {

@@ -164,12 +164,12 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 	return options
 }
 
-func (c *Client) streamControllerNativeHeaders() http.Header {
+func (c *Client) streamControllerNativeHeaders() (http.Header, error) {
 	session := c.mobileSession.Load()
 	if session == nil {
-		return nil
+		return nil, ErrNativeStreamSessionMissing
 	}
-	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc")
+	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", newStreamGroupTraceID(), ""), nil
 }
 
 var typingPathRegex = regexp.MustCompile(`^/direct_v2/threads/(\d+)/activity_indicator_id/.+$`)

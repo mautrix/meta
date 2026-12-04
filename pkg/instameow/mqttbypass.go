@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/thrift"
@@ -131,12 +132,7 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 			if expectedSocket := c.mqttBypassSocket.Load(); s != expectedSocket {
 				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
 			}
-			var params json.RawMessage
-			if c.mobileSession.Load() != nil {
-				params = nativeStreamParameters(randomTraceID(3))
-			}
 			stream, err := s.EstablishStream(ctx, dgw.StreamInit{
-				Parameters:   params,
 				InitPayload:  payload,
 				FrameHandler: c.handleMQTTBypassFrame,
 				OnClose: func() {
@@ -162,12 +158,12 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 	return options
 }
 
-func (c *Client) mqttBypassNativeHeaders() http.Header {
+func (c *Client) mqttBypassNativeHeaders() (http.Header, error) {
 	session := c.mobileSession.Load()
 	if session == nil {
-		return nil
+		return nil, ErrNativeStreamSessionMissing
 	}
-	return nativeStreamHeaders(session, "authorization="+session.Authorization, session.UserID, "MqttBypass")
+	return nativeStreamHeaders(session, "authorization="+session.Authorization, session.UserID, "MqttBypass", uuid.NewString(), session.DirectRegionHint), nil
 }
 
 func (c *Client) connectMQTTBypassSocket(ctx context.Context) {
