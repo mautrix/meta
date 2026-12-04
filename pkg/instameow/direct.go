@@ -22,7 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -46,13 +46,13 @@ type directErrorResponse struct {
 }
 
 func (c *Client) FetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
-	query := url.Values{
-		"include_old_mrs":             {"false"},
-		"igd_request_log_tracking_id": {uuid.NewString()},
-		"thread_message_limit":        {strconv.Itoa(directInboxMessageLimit)},
-		"limit":                       {strconv.Itoa(directInboxThreadLimit)},
-		"fetch_reason":                {"initial_snapshot"},
-	}
+	query := orderedQuery(
+		"include_old_mrs", "false",
+		"igd_request_log_tracking_id", uuid.NewString(),
+		"thread_message_limit", strconv.Itoa(directInboxMessageLimit),
+		"limit", strconv.Itoa(directInboxThreadLimit),
+		"fetch_reason", "initial_snapshot",
+	)
 	var resp directtypes.InboxResponse
 	if err := c.makeDirectRequest(ctx, "direct_v2/inbox/", query, &resp); err != nil {
 		return nil, err
@@ -63,44 +63,43 @@ func (c *Client) FetchInbox(ctx context.Context) (*directtypes.InboxResponse, er
 }
 
 type inboxPageVariables struct {
-	Folder               string                 `json:"folder"`
-	ClientInputParams    inboxClientInputParams `json:"client_input_params"`
-	FieldsToSkip         []string               `json:"fields_to_skip"`
 	UseSchematizedQuery  bool                   `json:"use_schematized_query"`
-	DeferInboxUserFields bool                   `json:"defer_inbox_user_fields"`
-	SkipInboxUserFields  bool                   `json:"skip_inbox_user_fields"`
 	IncludeOldMRsExist   bool                   `json:"include_old_mrs_exist"`
+	Folder               string                 `json:"folder"`
+	SkipInboxUserFields  bool                   `json:"skip_inbox_user_fields"`
+	DeferInboxUserFields bool                   `json:"defer_inbox_user_fields"`
+	ClientInputParams    inboxClientInputParams `json:"client_input_params"`
 }
 
 type inboxClientInputParams struct {
-	CursorThreadV2ID              *string `json:"cursor_thread_v2_id_str"`
-	CursorTimestampSeconds        *string `json:"cursor_timestamp_seconds_str"`
-	CursorRelevancyScore          *int64  `json:"cursor_relevancy_score"`
-	PrevCursorV2                  any     `json:"prev_cursor_v2"`
-	ThreadLimit                   int     `json:"thread_limit"`
-	ThreadMessageLimit            int     `json:"thread_message_limit"`
-	FetchReason                   string  `json:"fetch_reason"`
-	Folder                        string  `json:"folder"`
-	IGInboxFolder                 any     `json:"ig_inbox_folder"`
-	InboxMode                     any     `json:"inbox_mode"`
-	SortOrder                     any     `json:"sort_order"`
-	SelectedFilter                any     `json:"selected_filter"`
-	SelectedFilterJSON            any     `json:"selected_filter_json"`
-	MessageRequestSelectedFilters any     `json:"message_request_selected_filters"`
-	CustomFolderID                any     `json:"custom_folder_id_str"`
-	ThreadAgeLimitDays            any     `json:"thread_age_limit_days"`
-	IncludeOldMRs                 bool    `json:"include_old_mrs"`
-	IsInboxIAEnabled              bool    `json:"is_inbox_ia_enabled"`
-	IGDRequestLogTrackingID       string  `json:"igd_request_log_tracking_id"`
+	CursorThreadV2ID              *string  `json:"cursor_thread_v2_id_str"`
+	CursorTimestampSeconds        *string  `json:"cursor_timestamp_seconds_str"`
+	CursorRelevancyScore          *int64   `json:"cursor_relevancy_score"`
+	ThreadLimit                   int      `json:"thread_limit"`
+	ThreadMessageLimit            int      `json:"thread_message_limit"`
+	FetchReason                   string   `json:"fetch_reason"`
+	IGInboxFolder                 any      `json:"ig_inbox_folder"`
+	InboxMode                     any      `json:"inbox_mode"`
+	SortOrder                     any      `json:"sort_order"`
+	SelectedFilter                any      `json:"selected_filter"`
+	SelectedFilterJSON            any      `json:"selected_filter_json"`
+	MessageRequestSelectedFilters []string `json:"message_request_selected_filters"`
+	CustomFolderID                any      `json:"custom_folder_id_str"`
+	ThreadAgeLimitDays            any      `json:"thread_age_limit_days"`
+	IncludeOldMRs                 bool     `json:"include_old_mrs"`
+	IsInboxIAEnabled              *bool    `json:"is_inbox_ia_enabled"`
+	IGDRequestLogTrackingID       string   `json:"igd_request_log_tracking_id"`
+	EBDeviceID                    any      `json:"eb_device_id"`
+	UnseenVisualMessageLimit      any      `json:"unseen_visual_message_limit"`
 }
 
 func (c *Client) FetchInboxPage(ctx context.Context, cursor *directtypes.InboxCursor) (*directtypes.InboxPage, error) {
 	params := inboxClientInputParams{
-		ThreadLimit:             directInboxThreadLimit,
-		ThreadMessageLimit:      directInboxMessageLimit,
-		FetchReason:             "manual_refresh",
-		Folder:                  "INBOX",
-		IGDRequestLogTrackingID: uuid.NewString(),
+		ThreadLimit:                   directInboxThreadLimit,
+		ThreadMessageLimit:            directInboxMessageLimit,
+		FetchReason:                   "manual_refresh",
+		MessageRequestSelectedFilters: []string{},
+		IGDRequestLogTrackingID:       uuid.NewString(),
 	}
 	if cursor != nil {
 		params.FetchReason = "page_scroll"
@@ -151,7 +150,14 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID string, minSeqI
 	} else if resp.Thread == nil {
 		return nil, errors.New("thread missing from response")
 	}
-	return resp.Thread.Parse()
+	page, err := resp.Thread.Parse()
+	if err != nil {
+		return nil, err
+	}
+	page.Items = slices.DeleteFunc(page.Items, func(item *directtypes.Item) bool {
+		return item.ItemID == beforeItemID
+	})
+	return page, nil
 }
 
 func (c *Client) makeDirectPandoRequest(ctx context.Context, docName, rootField string, variables, into any) error {
@@ -180,13 +186,13 @@ func (c *Client) makeDirectPandoRequest(ctx context.Context, docName, rootField 
 	return nil
 }
 
-func (c *Client) makeDirectRequest(ctx context.Context, path string, query url.Values, into any) error {
+func (c *Client) makeDirectRequest(ctx context.Context, path, query string, into any) error {
 	if c == nil {
 		return ErrClientIsNil
 	} else if session := c.GetInstagramNativeSession(); session == nil || session.Authorization == "" {
 		return ErrNoNativeSession
 	}
-	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query.Encode(), http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
 	if err != nil {
 		var errResp directErrorResponse
 		if json.Unmarshal(body, &errResp) == nil && errResp.Message != "" {

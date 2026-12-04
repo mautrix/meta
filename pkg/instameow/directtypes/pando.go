@@ -97,8 +97,8 @@ func (pt *PandoThread) Parse() (*ThreadPage, error) {
 	}
 	page := &ThreadPage{Items: items, OldestItemID: pt.PrevCursor}
 	if pt.PaginatedMessageList != nil {
-		page.HasOlder = pt.PaginatedMessageList.PageInfo.HasNextPage
-		page.OldestItemID = cmp.Or(pt.PaginatedMessageList.PageInfo.EndCursor, page.OldestItemID)
+		page.HasOlder = pt.PaginatedMessageList.PageInfo.HasPreviousPage
+		page.OldestItemID = cmp.Or(pt.PaginatedMessageList.PageInfo.StartCursor, page.OldestItemID)
 	}
 	return page, nil
 }
@@ -135,11 +135,13 @@ func (pi *PandoInbox) Parse() (*InboxPage, error) {
 		}
 		page.Threads = append(page.Threads, &thread)
 	}
-	if cur := pi.Threads.PrevCursorV2; cur != nil && pi.Threads.PageInfo.HasNextPage {
+	if cur := pi.Threads.PrevCursorV2; cur != nil && pi.Threads.PageInfo.HasPreviousPage {
 		threadID, _ := strconv.ParseInt(cur.ThreadFBID, 10, 64)
 		timestampMS, _ := strconv.ParseInt(cur.TimestampMS, 10, 64)
 		relevancy, _ := strconv.ParseInt(cur.RelevancyScore, 10, 64)
-		page.Next = &InboxCursor{ThreadV2ID: threadID, TimestampSeconds: timestampMS / 1000, RelevancyScore: relevancy}
+		if threadID != 0 && timestampMS != 0 {
+			page.Next = &InboxCursor{ThreadV2ID: threadID, TimestampSeconds: timestampMS / 1000, RelevancyScore: relevancy}
+		}
 	}
 	return page, nil
 }
