@@ -13,6 +13,7 @@ func (c *Client) updateSocketIDs() {
 	c.socket.AppID = c.configs.BrowserConfigTable.DGWWebConfig.AppID
 	c.socket.UserID = cmp.Or(c.configs.BrowserConfigTable.PolarisViewer.ID, c.configs.BrowserConfigTable.CurrentUserInitialData.UserID)
 	c.socket.DeviceID = cmp.Or(c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID, c.configs.BrowserConfigTable.MqttWebDeviceID.ClientID)
+	c.socket.RegionHint = c.configs.BrowserConfigTable.MessengerWebRegion.Region
 }
 
 func (c *Client) setupConfigs(ctx context.Context, ls *table.LSTable) (*table.LSTable, error) {
