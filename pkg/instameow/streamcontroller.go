@@ -129,7 +129,7 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 			stream, err := s.EstablishStream(ctx, dgw.StreamInit{
 				Parameters:   params,
 				FrameHandler: c.handleStreamControllerFrame,
-				OnClose: func() {
+				OnClose: func(dgw.EndOfDataReason) {
 					fatalError(errors.New("typing stream closed"))
 				},
 			})

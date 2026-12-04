@@ -37,11 +37,11 @@ type PersistentStream struct {
 	closed       *exsync.Event
 	nextAckID    uint16
 	pendingAcks  map[uint16]chan bool
-	onClose      func()
+	onClose      func(EndOfDataReason)
 	frameHandler FrameHandler
 }
 
-func newStream(conn *connection, id StreamID, frameHandler FrameHandler, onClose func(), log zerolog.Logger) *PersistentStream {
+func newStream(conn *connection, id StreamID, frameHandler FrameHandler, onClose func(EndOfDataReason), log zerolog.Logger) *PersistentStream {
 	return &PersistentStream{
 		baseStream:   newBaseStream(conn, id, &log),
 		pendingAcks:  make(map[uint16]chan bool),
@@ -209,7 +209,7 @@ func (s *PersistentStream) cancelAck(id uint16, expectedCh <-chan bool) {
 	close(ch)
 }
 
-func (s *PersistentStream) close(endOfData bool) {
+func (s *PersistentStream) close(endOfData AnyEndOfDataFrame) {
 	s.log.Debug().Msg("Close called for persistent stream")
 	if !s.closed.Set() {
 		return
@@ -224,7 +224,7 @@ func (s *PersistentStream) close(endOfData bool) {
 	if !s.established.IsSet() {
 		s.establishErr.Store(ptr.Ptr(ErrClosedBeforeTimeout))
 		s.established.Set()
-	} else if endOfData && s.onClose != nil {
-		s.onClose()
+	} else if endOfData != nil && s.onClose != nil {
+		s.onClose(endOfData.GetReason())
 	}
 }
