@@ -55,6 +55,7 @@ func (c *Client) EditGroupAvatar(ctx context.Context, threadID string, avatar []
 	reqUrl := c.GetEndpoint("rupload_ig") + entityID
 
 	h := c.buildAndroidHeaders()
+	h.Set("x-pigeon-session-id", c.pigeonSessionID)
 	h.Set("content-type", "application/octet-stream")
 	h.Set("image_type", "FILE_ATTACHMENT")
 	h.Set("x-entity-name", entityID)

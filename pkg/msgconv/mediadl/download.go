@@ -18,7 +18,6 @@ package mediadl
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -48,17 +47,15 @@ func SetProxy(proxy string) {
 
 func SetHTTP(settings exhttp.ClientSettings) {
 	oldClient := mediaHTTPClient
+	if httpclient.DisableTLSVerification {
+		settings.InsecureTLS = true
+	}
 	mediaHTTPClient = settings.WithGlobalTimeout(5 * time.Minute).Compile()
 	mediaHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if req.URL.Hostname() == "video.xx.fbcdn.net" {
 			return http.ErrUseLastResponse
 		}
 		return nil
-	}
-	if httpclient.DisableTLSVerification {
-		mediaHTTPClient.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
-			InsecureSkipVerify: true,
-		}
 	}
 	if oldClient != nil {
 		oldClient.CloseIdleConnections()
