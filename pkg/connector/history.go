@@ -45,27 +45,18 @@ func (m *MetaClient) saveHistoryEpochs(ctx context.Context, fetchedDevice *secur
 	if epochs == nil || len(epochs.Edges) == 0 {
 		return fetchedDevice, nil
 	}
-	m.historyEpochsLock.Lock()
-	defer m.historyEpochsLock.Unlock()
 	m.backfillLock.Lock()
+	defer m.backfillLock.Unlock()
 	previous := m.LoginMeta.HistoryDevice
 	if previous == nil || previous.ID != fetchedDevice.ID {
-		m.backfillLock.Unlock()
 		return nil, fmt.Errorf("history enrollment changed while fetching messages")
 	}
 	device, err := previous.WithEpochs(epochs)
 	if err != nil {
-		m.backfillLock.Unlock()
 		return nil, err
 	}
 	m.LoginMeta.HistoryDevice = device
-	m.backfillLock.Unlock()
 	if err = m.UserLogin.Save(ctx); err != nil {
-		m.backfillLock.Lock()
-		if m.LoginMeta.HistoryDevice == device {
-			m.LoginMeta.HistoryDevice = previous
-		}
-		m.backfillLock.Unlock()
 		return nil, fmt.Errorf("failed to save Messenger history epochs: %w", err)
 	}
 	return device, nil
@@ -316,15 +307,12 @@ func (m *MetaClient) fetchEncryptedCatchup(ctx context.Context, params bridgev2.
 }
 
 func (m *MetaClient) clearHistoryDevice(ctx context.Context, device *securehistory.Device, reason error) {
-	m.historyEpochsLock.Lock()
-	defer m.historyEpochsLock.Unlock()
 	m.backfillLock.Lock()
+	defer m.backfillLock.Unlock()
 	if m.LoginMeta.HistoryDevice == nil || m.LoginMeta.HistoryDevice.ID != device.ID {
-		m.backfillLock.Unlock()
 		return
 	}
 	m.LoginMeta.HistoryDevice = nil
-	m.backfillLock.Unlock()
 	zerolog.Ctx(ctx).Warn().Err(reason).
 		Str("history_device_id", device.ID).
 		Msg("Messenger encrypted history backup is no longer available, removing history device")
