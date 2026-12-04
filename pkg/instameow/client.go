@@ -53,7 +53,6 @@ type Client struct {
 	webCookieConsent      *instagramWebCookieConsentState
 	mobileLoginDevice     *types.InstagramLoginDevice
 	mobileSession         atomic.Pointer[instagramMobileSession]
-	lastRURSave           atomic.Int64
 	saveMobileLoginDevice func(context.Context, types.InstagramLoginDevice) error
 	saveNativeSession     func(context.Context, *types.InstagramNativeSession) error
 	pigeonSessionID       string

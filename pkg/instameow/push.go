@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -73,36 +72,44 @@ func (c *Client) RegisterNativePushNotifications(ctx context.Context, token stri
 }
 
 func (c *Client) updateNativeSession(ctx context.Context, response *http.Response) {
-	session := c.GetInstagramNativeSession()
-	if session == nil || response == nil {
+	if response == nil {
 		return
 	}
-	previous := *session
-	if authorization := response.Header.Get("ig-set-authorization"); authorization != "" {
-		session.Authorization = authorization
+	authorization := response.Header.Get("ig-set-authorization")
+	mid := response.Header.Get("ig-set-x-mid")
+	var updated instagramMobileSession
+	for {
+		current := c.mobileSession.Load()
+		if current == nil {
+			return
+		}
+		session := *current
+		if authorization != "" {
+			session.Authorization = authorization
+		}
+		if mid != "" {
+			session.Device.MachineID = mid
+		}
+		if session == *current {
+			return
+		}
+		if c.mobileSession.CompareAndSwap(current, &session) {
+			updated = session
+			break
+		}
 	}
-	if mid := response.Header.Get("ig-set-x-mid"); mid != "" {
-		session.Device.MachineID = mid
-	}
-	if *session == previous {
-		return
-	}
-	c.SetInstagramNativeSession(session)
 	if c.saveNativeSession != nil {
-		if err := c.saveNativeSession(ctx, session); err != nil {
+		if err := c.saveNativeSession(ctx, &updated); err != nil {
 			c.log.Err(err).Msg("Failed to save updated native Instagram session")
 		}
 	}
 }
-
-const rurSaveInterval = 5 * time.Minute
 
 func (c *Client) HandleResponse(response *http.Response) {
 	rur := response.Header.Get("ig-set-ig-u-rur")
 	if rur == "" {
 		return
 	}
-	var updated *instagramMobileSession
 	for {
 		current := c.mobileSession.Load()
 		if current == nil || current.RUR == rur {
@@ -111,24 +118,7 @@ func (c *Client) HandleResponse(response *http.Response) {
 		session := *current
 		session.RUR = rur
 		if c.mobileSession.CompareAndSwap(current, &session) {
-			updated = &session
-			break
+			return
 		}
 	}
-	if c.saveNativeSession == nil {
-		return
-	}
-	now := time.Now().UnixMilli()
-	last := c.lastRURSave.Load()
-	if now-last < rurSaveInterval.Milliseconds() || !c.lastRURSave.CompareAndSwap(last, now) {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(c.log.WithContext(context.Background()), 10*time.Second)
-		defer cancel()
-		if err := c.saveNativeSession(ctx, updated); err != nil {
-			c.log.Err(err).Msg("Failed to save updated rur")
-			c.lastRURSave.CompareAndSwap(now, last)
-		}
-	}()
 }
