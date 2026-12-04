@@ -65,6 +65,11 @@ type Client struct {
 
 	receiverFetch receiverFetchState
 
+	openIgnitionSocket     atomic.Pointer[dgw.Socket]
+	openIgnitionSubscribed atomic.Bool
+	openIgnitionSeqID      atomic.Int64
+	openIgnitionFailures   atomic.Int64
+
 	stopCurrentConnections atomic.Pointer[context.CancelFunc]
 	connectionLoopStopped  *exsync.Event
 	canSendMessages        *exsync.Event
@@ -257,6 +262,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		(*oldCancel)()
 	}
 	c.connectionLoopStopped.Clear()
+	if c.IsOpenIgnitionEnabled() {
+		go c.runOpenIgnition(ctx)
+	}
 	go func() {
 		defer func() {
 			if c.stopCurrentConnections.Load() == &cancel {
@@ -329,6 +337,9 @@ func (c *Client) Disconnect() {
 		(*fn)()
 	}
 	c.socket.Disconnect()
+	if openSocket := c.openIgnitionSocket.Load(); openSocket != nil {
+		openSocket.Disconnect()
+	}
 	if !c.connectionLoopStopped.WaitTimeout(5 * time.Second) {
 		c.Logger.Warn().Msg("Connection loop didn't stop in time")
 	}

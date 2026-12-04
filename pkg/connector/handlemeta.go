@@ -286,7 +286,11 @@ func (m *MetaClient) fetchTypingThreadsAfterEmptySync(ctx context.Context, tbl *
 	if len(tbl.LSUpsertSequenceId) == 0 || len(evts) > 0 {
 		return
 	}
-	for threadKey := range m.typingThreads.ReplaceAll(nil) {
+	typingThreads := m.typingThreads.ReplaceAll(nil)
+	if m.Client.IsOpenIgnitionSubscribed() {
+		return
+	}
+	for threadKey := range typingThreads {
 		zerolog.Ctx(ctx).Warn().
 			Int64("thread_id", threadKey).
 			Msg("Sync transaction after typing had no events, fetching thread")

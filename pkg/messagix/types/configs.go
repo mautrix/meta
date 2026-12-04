@@ -278,6 +278,16 @@ type SchedulerJSDefineConfig struct {
 	RelayAPIConfigDefaults        RelayAPIConfigDefaults
 	PolarisViewer                 PolarisViewer
 	DGWWebConfig                  DGWWebConfig
+	WmiIgnitionDeviceID           WmiIgnitionDeviceID
+	ServerAppID                   ServerAppID
+}
+
+type WmiIgnitionDeviceID struct {
+	OpenDeviceID string `json:"openDeviceID,omitempty"`
+}
+
+type ServerAppID struct {
+	AppID string `json:"app_id,omitempty"`
 }
 
 type MqttWebConfig struct {
