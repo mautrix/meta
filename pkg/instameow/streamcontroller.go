@@ -166,6 +166,9 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 
 func (c *Client) streamControllerNativeHeaders() http.Header {
 	session := c.mobileSession.Load()
+	if session == nil {
+		return nil
+	}
 	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc")
 }
 

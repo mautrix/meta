@@ -164,6 +164,9 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 
 func (c *Client) mqttBypassNativeHeaders() http.Header {
 	session := c.mobileSession.Load()
+	if session == nil {
+		return nil
+	}
 	return nativeStreamHeaders(session, "authorization="+session.Authorization, session.UserID, "MqttBypass")
 }
 

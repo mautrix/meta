@@ -19,11 +19,14 @@ import (
 
 func (c *Client) nativeSocketHeaders() http.Header {
 	session := c.mobileSession.Load()
+	if session == nil {
+		return nil
+	}
 	authorization, _ := json.Marshal(map[string]string{"authorization": session.Authorization})
 	return nativeStreamHeaders(session, base64.RawURLEncoding.EncodeToString(authorization), strconv.FormatInt(c.GetOwnFBID(), 10), "lightspeed")
 }
 
-const nativeStreamAnalyticsTags = `{"network_tags":{"product":"567067343352427","purpose":"none","retry_attempt":"0"},"application_tags":"distribgw"}`
+const nativeStreamAnalyticsTags = `{"network_tags":{"product":"` + useragent.IGAndroidAppID + `","purpose":"none","retry_attempt":"0"},"application_tags":"distribgw"}`
 
 func nativeStreamHeaders(session *types.InstagramNativeSession, authorization, userID, group string) http.Header {
 	traceID := newStreamGroupTraceID(group)
