@@ -53,6 +53,10 @@ const (
 	folderMessengerMarketingMessage = "messenger_marketing_message"
 )
 
+func isMessageRequestFolder(folder string) bool {
+	return folder == folderPending || folder == folderOther
+}
+
 const marketplaceFolderThreadKey = -12
 
 type VerifyThreadExistsEvent struct {
@@ -130,7 +134,7 @@ func (evt *VerifyThreadExistsEvent) GetChatInfo(ctx context.Context, portal *bri
 		threadType = table.MARKETPLACE
 	}
 	chatInfo := evt.m.makeMinimalChatInfo(evt.ThreadKey, threadType, evt.ParentThreadKey)
-	chatInfo.MessageRequest = ptr.Ptr(evt.FolderName == folderPending)
+	chatInfo.MessageRequest = ptr.Ptr(isMessageRequestFolder(evt.FolderName))
 	return chatInfo, nil
 }
 

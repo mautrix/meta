@@ -250,7 +250,7 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 	if chatInfo.UserLocal == nil {
 		chatInfo.UserLocal = &bridgev2.UserLocalPortalInfo{}
 	}
-	chatInfo.MessageRequest = ptr.Ptr(tbl.GetFolderName() == folderPending)
+	chatInfo.MessageRequest = ptr.Ptr(isMessageRequestFolder(tbl.GetFolderName()))
 	if *chatInfo.Type == database.RoomTypeDM && tbl.GetFolderName() == folderBlocked {
 		chatInfo.UserBlocked = ptr.Ptr(true)
 	}
