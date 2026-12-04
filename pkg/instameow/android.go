@@ -24,9 +24,9 @@ import (
 	"image"
 	imgjpeg "image/jpeg"
 	"net/http"
+	"net/url"
 	"strconv"
-
-	"github.com/google/go-querystring/query"
+	"strings"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
@@ -127,6 +127,9 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 		return nil, fmt.Errorf("graphql doc %s not found", docName)
 	}
 	h := c.buildAndroidHeaders()
+	h.Del("x-ig-www-claim")
+	h.Del("x-ig-connection-type")
+	h.Del("x-bloks-is-layout-rtl")
 	h.Set("x-fb-friendly-name", graphQLDoc.FriendlyName)
 	if rootFieldName != "" {
 		h.Set("x-root-field-name", rootFieldName)
@@ -142,26 +145,15 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	if err != nil {
 		return nil, err
 	}
-
-	payload := &httpclient.HTTPQuery{
-		Method:                           "post",
-		Pretty:                           "false",
-		Format:                           "json",
-		ServerTimestamps:                 "true",
-		Locale:                           "user",
-		FbAPIReqFriendlyName:             graphQLDoc.FriendlyName,
-		ClientDocID:                      graphQLDoc.ClientDocID,
-		EnableCanonicalNaming:            "true",
-		EnableCanonicalVariableOverrides: "true",
-		EnableCanonicalNamingAmbiguousTypePrefixing: "true",
-		Variables: string(vBytes),
-	}
-
-	form, err := query.Values(payload)
-	if err != nil {
-		return nil, err
-	}
-	payloadBytes := []byte(form.Encode())
+	payloadBytes := []byte(orderedQuery(
+		"method", "post",
+		"format", "json",
+		"server_timestamps", "true",
+		"locale", "user",
+		"fb_api_req_friendly_name", graphQLDoc.FriendlyName,
+		"client_doc_id", graphQLDoc.ClientDocID,
+		"variables", string(vBytes),
+	))
 
 	resp, respBody, err := c.http.MakeRequest(ctx, graphQLUrl, http.MethodPost, h, payloadBytes, types.FORM)
 	if err != nil {
@@ -171,4 +163,17 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	c.updateNativeSession(ctx, resp)
 
 	return respBody, nil
+}
+
+func orderedQuery(pairs ...string) string {
+	var buf strings.Builder
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if i > 0 {
+			buf.WriteByte('&')
+		}
+		buf.WriteString(url.QueryEscape(pairs[i]))
+		buf.WriteByte('=')
+		buf.WriteString(url.QueryEscape(pairs[i+1]))
+	}
+	return buf.String()
 }
