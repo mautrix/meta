@@ -61,6 +61,7 @@ type IGClient struct {
 	resetReconnecting     atomic.Bool
 	waitMailboxProcessed  chan struct{}
 	permanentErrored      atomic.Bool
+	rejectedResnapshot    atomic.Bool
 	webPushStaleReported  atomic.Bool
 	webPushChecking       atomic.Bool
 	webPushCandidates     *exsync.Set[networkid.PortalID]
