@@ -61,6 +61,11 @@ var ErrMessageNotConfirmed = bridgev2.WrapErrorInStatus(errors.New("server didn'
 	WithMessage("Facebook didn't confirm that the message was sent").
 	WithSendNotice(true)
 
+var ErrBroadcastReadOnly = bridgev2.WrapErrorInStatus(errors.New("only admins can send messages in this channel")).
+	WithErrorAsMessage().
+	WithIsCertain(true).
+	WithSendNotice(true)
+
 var ErrNotConnected = bridgev2.WrapErrorInStatus(errors.New("not connected")).WithErrorAsMessage().WithSendNotice(true)
 
 const ConnectWaitTimeout = 1 * time.Minute
@@ -88,6 +93,9 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	log := zerolog.Ctx(ctx)
 
 	portalMeta := msg.Portal.Metadata.(*metaid.PortalMetadata)
+	if portalMeta.BroadcastReadOnly {
+		return nil, ErrBroadcastReadOnly
+	}
 	otid := getOTID(msg.InputTransactionID)
 
 	switch portalMeta.ThreadType {

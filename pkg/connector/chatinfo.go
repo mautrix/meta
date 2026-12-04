@@ -257,6 +257,7 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 	if tbl.GetFolderName() == folderE2EECutover {
 		chatInfo.ExtraUpdates = bridgev2.MergeExtraUpdaters(chatInfo.ExtraUpdates, markPortalAsEncrypted)
 	}
+	chatInfo.ExtraUpdates = bridgev2.MergeExtraUpdaters(chatInfo.ExtraUpdates, setBroadcastReadOnly(tbl.GetCannotReplyReason() == "broadcast_chat_read_only"))
 	if tbl.GetCannotReplyReason() == "broadcast_chat_read_only" {
 		chatInfo.Members.PowerLevels = &bridgev2.PowerLevelOverrides{
 			EventsDefault: ptr.Ptr(powerAdmin),
@@ -322,4 +323,15 @@ func (m *MetaClient) wrapChatInfoChange(
 		evt.Sender = m.makeEventSender(senderID)
 	}
 	return evt
+}
+
+func setBroadcastReadOnly(readOnly bool) func(context.Context, *bridgev2.Portal) bool {
+	return func(_ context.Context, portal *bridgev2.Portal) bool {
+		meta := portal.Metadata.(*metaid.PortalMetadata)
+		if meta.BroadcastReadOnly == readOnly {
+			return false
+		}
+		meta.BroadcastReadOnly = readOnly
+		return true
+	}
 }

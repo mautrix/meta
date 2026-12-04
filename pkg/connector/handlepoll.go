@@ -130,6 +130,9 @@ func pollMessageResponse(msg *table.WrappedMessage, metadata *metaid.MessageMeta
 }
 
 func (m *MetaClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.MatrixPollStart) (*bridgev2.MatrixMessageResponse, error) {
+	if msg.Portal.Metadata.(*metaid.PortalMetadata).BroadcastReadOnly {
+		return nil, ErrBroadcastReadOnly
+	}
 	if err := m.checkPollConnection(); err != nil {
 		return nil, err
 	}
