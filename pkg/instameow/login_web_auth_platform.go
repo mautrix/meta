@@ -427,8 +427,12 @@ func (s *instagramAuthPlatformState) stepWithInstructions(instructions, withRese
 	}
 	channelParams := l10n.Params{"channel": s.channel}
 	if s.approving {
-		if s.approvalDevice != "" {
+		if s.approvalDevice != "" && s.approvalCode != "" {
+			instructions = orMessage(instructions, msgStepAPApproveDeviceCodeInstructions.Render(l10n.Params{"device": s.approvalDevice, "code": s.approvalCode}))
+		} else if s.approvalDevice != "" {
 			instructions = orMessage(instructions, msgStepAPApproveDeviceInstructions.Render(l10n.Params{"device": s.approvalDevice}))
+		} else if s.approvalCode != "" {
+			instructions = orMessage(instructions, msgStepAPApproveCodeInstructions.Render(l10n.Params{"code": s.approvalCode}))
 		}
 		params := &bridgev2.LoginDisplayAndWaitParams{Type: bridgev2.LoginDisplayTypeNothing, CanCancel: s.tryAnotherWay}
 		if s.approvalCode != "" {
