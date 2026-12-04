@@ -72,25 +72,25 @@ type inboxPageVariables struct {
 }
 
 type inboxClientInputParams struct {
-	CursorThreadV2ID              *string  `json:"cursor_thread_v2_id_str"`
-	CursorTimestampSeconds        *string  `json:"cursor_timestamp_seconds_str"`
-	CursorRelevancyScore          *int64   `json:"cursor_relevancy_score"`
-	ThreadLimit                   int      `json:"thread_limit"`
-	ThreadMessageLimit            int      `json:"thread_message_limit"`
-	FetchReason                   string   `json:"fetch_reason"`
-	IGInboxFolder                 any      `json:"ig_inbox_folder"`
-	InboxMode                     any      `json:"inbox_mode"`
 	SortOrder                     any      `json:"sort_order"`
-	SelectedFilter                any      `json:"selected_filter"`
-	SelectedFilterJSON            any      `json:"selected_filter_json"`
-	MessageRequestSelectedFilters []string `json:"message_request_selected_filters"`
-	CustomFolderID                any      `json:"custom_folder_id_str"`
-	ThreadAgeLimitDays            any      `json:"thread_age_limit_days"`
-	IncludeOldMRs                 bool     `json:"include_old_mrs"`
-	IsInboxIAEnabled              *bool    `json:"is_inbox_ia_enabled"`
+	InboxMode                     any      `json:"inbox_mode"`
 	IGDRequestLogTrackingID       string   `json:"igd_request_log_tracking_id"`
+	ThreadMessageLimit            int      `json:"thread_message_limit"`
+	ThreadAgeLimitDays            any      `json:"thread_age_limit_days"`
+	FetchReason                   string   `json:"fetch_reason"`
+	IsInboxIAEnabled              *bool    `json:"is_inbox_ia_enabled"`
+	ThreadLimit                   int      `json:"thread_limit"`
+	CustomFolderID                any      `json:"custom_folder_id_str"`
 	EBDeviceID                    any      `json:"eb_device_id"`
+	CursorTimestampSeconds        *string  `json:"cursor_timestamp_seconds_str"`
+	IncludeOldMRs                 bool     `json:"include_old_mrs"`
+	MessageRequestSelectedFilters []string `json:"message_request_selected_filters"`
+	CursorThreadV2ID              *string  `json:"cursor_thread_v2_id_str"`
+	SelectedFilterJSON            any      `json:"selected_filter_json"`
+	IGInboxFolder                 any      `json:"ig_inbox_folder"`
 	UnseenVisualMessageLimit      any      `json:"unseen_visual_message_limit"`
+	SelectedFilter                any      `json:"selected_filter"`
+	CursorRelevancyScore          *int64   `json:"cursor_relevancy_score"`
 }
 
 func (c *Client) FetchInboxPage(ctx context.Context, cursor *directtypes.InboxCursor) (*directtypes.InboxPage, error) {
