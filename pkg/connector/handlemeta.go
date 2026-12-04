@@ -373,7 +373,19 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 		blocks[contact.GetFBID()] = new(contact.IsBlocked || contact.BlockedByViewerStatus != 0)
 	}
 	leftThreads := make(exmaps.Set[int64])
+	if len(tbl.LSDeleteThenInsertThread) > 0 || len(tbl.LSUpdateOrInsertThread) > 0 {
+		zerolog.Ctx(ctx).Debug().
+			Any("verify_hybrid", tbl.LSVerifyHybridThreadExists).
+			Any("move_to_cutover", tbl.LSMoveThreadToE2EECutoverFolder).
+			Any("open_to_e2ee_link", tbl.LSCreateOpenToE2EEThreadLink).
+			Any("authority_mapping", tbl.LSUpdateThreadAuthorityAndMappingWithOTIDFromJID).
+			Any("hybrid_delete", tbl.LSHybridThreadDelete).
+			Any("delete_thread", tbl.LSDeleteThread).
+			Any("capabilities", tbl.LSWriteThreadCapabilities).
+			Msg("Capture: thread side tables")
+	}
 	for _, thread := range tbl.LSDeleteThenInsertThread {
+		zerolog.Ctx(ctx).Debug().Any("thread_row", thread).Msg("Capture: LSDeleteThenInsertThread row")
 		fbKey := thread.ThreadKey
 		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
 		if thread.ThreadType == table.GROUP_THREAD && thread.CannotReplyReason == "viewer_not_subscribed" {
@@ -404,6 +416,7 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 		}
 	}
 	for _, thread := range tbl.LSUpdateOrInsertThread {
+		zerolog.Ctx(ctx).Debug().Any("thread_row", thread).Msg("Capture: LSUpdateOrInsertThread row")
 		fbKey := thread.ThreadKey
 		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
 		if leftThreads.Has(thread.ThreadKey) {
