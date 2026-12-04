@@ -48,7 +48,6 @@ type MetaClient struct {
 	backfillCollectors   map[int64]*BackfillCollector
 	historyReadStates    *exsync.Map[int64, historyReadState]
 	backfillLock         sync.Mutex
-	historyEpochsLock    sync.Mutex
 	mediaRefreshLock     exsync.KeyedMutex[int64]
 	connectLock          sync.Mutex
 	pushRegistrationLock sync.Mutex
