@@ -221,28 +221,9 @@ func (c *Client) getSocketOptions() dgw.SocketOptions {
 	return options
 }
 
-type connectPayload struct {
-	AppID     string `json:"app_id"`
-	DeviceID  string `json:"device_id"`
-	Payload   string `json:"payload"`
-	RequestID int    `json:"request_id"`
-	Type      int    `json:"type"`
-}
-
-type syncParams struct {
-	UserAgent                string             `json:"user_agent"`
-	SnapshotAtMS             jsontime.UnixMilli `json:"snapshot_at_ms"`
-	SnapshotAppVersion       string             `json:"snapshot_app_version,omitempty"`
-	PrevalidatedGraphQLDocID string             `json:"prevalidated_graphql_doc_id"`
-}
-
-type seqIDCursor struct {
-	SeqID int64 `json:"seq_id"`
-}
-
 func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) {
 	native := c.mobileSession.Load() != nil
-	params := syncParams{
+	params := socket.IrisSyncParams{
 		UserAgent:                useragent.IGDUserAgent,
 		SnapshotAtMS:             jsontime.UM(c.seqIDTS),
 		PrevalidatedGraphQLDocID: graphql.IGDSlideDeltaProcessorQuery,
@@ -255,7 +236,7 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) 
 	if err != nil {
 		return nil, err
 	}
-	marshaledCursor, err := json.Marshal(seqIDCursor{
+	marshaledCursor, err := json.Marshal(socket.IrisCursor{
 		SeqID: c.seqID,
 	})
 	if err != nil {
@@ -275,7 +256,7 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) 
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(&connectPayload{
+	return json.Marshal(&socket.IrisConnectPayload{
 		AppID:     c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		DeviceID:  c.socket.Load().DeviceID,
 		Payload:   string(marshaledDatabaseQuery),

@@ -96,20 +96,24 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 	cli.connectionLoopStopped.Set()
 
 	cli.configurePlatformClient()
-	cli.socket = dgw.NewSocket(dgw.SocketOptions{
+	cli.socket = cli.newDGWSocket("main", cli.onSocketConnect)
+
+	return cli
+}
+
+func (c *Client) newDGWSocket(name string, onConnect func(context.Context, *dgw.Socket, func(error)) error) *dgw.Socket {
+	return dgw.NewSocket(dgw.SocketOptions{
 		GetCookies: func() string {
-			return cli.GetCookies().String()
+			return c.GetCookies().String()
 		},
-		OnConnect: cli.onSocketConnect,
-		Origin:    cli.GetEndpoint("base_url"),
-		WSURL:     cli.GetEndpoint("dgw_lightspeed"),
-		DialOpts:  *cli.http.GetWebsocketDialer(),
-		Log:       logger.With().Str("socket", "main").Logger(),
+		OnConnect: onConnect,
+		Origin:    c.GetEndpoint("base_url"),
+		WSURL:     c.GetEndpoint("dgw_lightspeed"),
+		DialOpts:  *c.http.GetWebsocketDialer(),
+		Log:       c.Logger.With().Str("socket", name).Logger(),
 		Facebook:  true,
 		LoggingID: true,
 	})
-
-	return cli
 }
 
 func (c *Client) GetCookies() *cookies.Cookies {

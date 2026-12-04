@@ -13,6 +13,7 @@ type GraphQLDoc struct {
 }
 
 const IGDSlideDeltaProcessorQuery = "27931342966497053"
+const FBMessengerOpenUQPPDeltasQuery = "29442516652055950"
 const IGDTypingIndicatorClientSubscription = "27563068933278040"
 
 var GraphQLDocs = map[string]GraphQLDoc{

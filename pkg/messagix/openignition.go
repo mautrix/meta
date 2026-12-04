@@ -2,22 +2,23 @@ package messagix
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/rs/zerolog"
-	"google.golang.org/protobuf/encoding/protowire"
+	"go.mau.fi/util/jsontime"
+	"go.mau.fi/util/ptr"
+	"google.golang.org/protobuf/proto"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/mdCoreSync"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
+	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 )
 
-const (
-	openIgnitionDatabaseID = 237
-	openUQPPDeltasDocID    = "29442516652055950"
-)
+const openIgnitionDatabaseID = 237
 
 var (
 	errOpenIgnitionStreamClosed = errors.New("open ignition stream closed")
@@ -39,21 +40,10 @@ func (c *Client) IsOpenIgnitionSubscribed() bool {
 func (c *Client) runOpenIgnition(ctx context.Context) {
 	log := c.Logger.With().Str("socket", "open_ignition").Logger()
 	ctx = log.WithContext(ctx)
-	s := dgw.NewSocket(dgw.SocketOptions{
-		GetCookies: func() string {
-			return c.GetCookies().String()
-		},
-		OnConnect: c.onOpenIgnitionConnect,
-		Origin:    c.GetEndpoint("base_url"),
-		WSURL:     c.GetEndpoint("dgw_lightspeed"),
-		DialOpts:  *c.http.GetWebsocketDialer(),
-		Log:       log,
-		Facebook:  true,
-		LoggingID: true,
-		AppID:     c.socket.AppID,
-		UserID:    c.socket.UserID,
-		DeviceID:  c.configs.BrowserConfigTable.WmiIgnitionDeviceID.OpenDeviceID,
-	})
+	s := c.newDGWSocket("open_ignition", c.onOpenIgnitionConnect)
+	s.AppID = c.socket.AppID
+	s.UserID = c.socket.UserID
+	s.DeviceID = c.configs.BrowserConfigTable.WmiIgnitionDeviceID.OpenDeviceID
 	c.openIgnitionSocket.Store(s)
 	log.Info().Str("device_id", s.DeviceID).Msg("Starting open ignition subscription")
 	var reconnectIn time.Duration
@@ -138,209 +128,99 @@ func (c *Client) fetchOpenMailboxSeqID(ctx context.Context) (int64, error) {
 }
 
 func (c *Client) buildOpenIgnitionRequest(seqID int64) ([]byte, error) {
-	cursor, err := json.Marshal(map[string]any{"seq_id": seqID})
+	cursor, err := json.Marshal(socket.IrisCursor{SeqID: seqID})
 	if err != nil {
 		return nil, err
 	}
-	syncParams, err := json.Marshal(map[string]any{
-		"user_agent":                  "WMI Web",
-		"snapshot_at_ms":              time.Now().UnixMilli(),
-		"prevalidated_graphql_doc_id": openUQPPDeltasDocID,
+	syncParams, err := json.Marshal(&socket.IrisSyncParams{
+		UserAgent:                "WMI Web",
+		SnapshotAtMS:             jsontime.UnixMilliNow(),
+		PrevalidatedGraphQLDocID: graphql.FBMessengerOpenUQPPDeltasQuery,
 	})
 	if err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(map[string]any{
-		"database":            openIgnitionDatabaseID,
-		"epoch_id":            0,
-		"failure_count":       c.openIgnitionFailures.Load(),
-		"last_applied_cursor": string(cursor),
-		"sync_params":         string(syncParams),
-		"version":             -3,
+	payload, err := json.Marshal(&socket.DatabaseQuery{
+		Database:          openIgnitionDatabaseID,
+		LastAppliedCursor: ptr.Ptr(string(cursor)),
+		SyncParams:        ptr.Ptr(string(syncParams)),
+		EpochID:           0,
+		Version:           "-3",
+		FailureCount:      c.openIgnitionFailures.Load(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{
-		"app_id":     c.configs.BrowserConfigTable.ServerAppID.AppID,
-		"device_id":  c.configs.BrowserConfigTable.WmiIgnitionDeviceID.OpenDeviceID,
-		"payload":    string(payload),
-		"request_id": time.Now().UnixMilli(),
-		"type":       2,
+	return json.Marshal(&socket.IrisConnectPayload{
+		AppID:     c.configs.BrowserConfigTable.ServerAppID.AppID,
+		DeviceID:  c.configs.BrowserConfigTable.WmiIgnitionDeviceID.OpenDeviceID,
+		Payload:   string(payload),
+		RequestID: int(time.Now().UnixMilli()),
+		Type:      2,
 	})
 }
-
-type openIgnitionOperation struct {
-	Type          protowire.Number
-	SubscribedSeq int64
-	LatestSeq     int64
-	DeltaSeq      int64
-	Delta         []byte
-	Message       string
-}
-
-const (
-	openOpSubscribe  protowire.Number = 1
-	openOpResnapshot protowire.Number = 2
-	openOpDelta      protowire.Number = 3
-	openOpNoop       protowire.Number = 4
-	openOpFailure    protowire.Number = 5
-)
 
 func (c *Client) handleOpenIgnitionFrame(ctx context.Context, frame []byte) error {
-	log := zerolog.Ctx(ctx)
 	var resp struct {
 		ErrorCode    int    `json:"error_code"`
 		ErrorMessage string `json:"error_message"`
-		Payload      string `json:"payload"`
+		Payload      []byte `json:"payload"`
 	}
 	if err := json.Unmarshal(frame, &resp); err != nil {
 		return fmt.Errorf("failed to parse open ignition frame: %w", err)
 	} else if resp.ErrorCode != 0 {
 		return fmt.Errorf("open ignition error %d: %s", resp.ErrorCode, resp.ErrorMessage)
-	} else if resp.Payload == "" {
-		return nil
 	}
-	raw, err := base64.StdEncoding.DecodeString(resp.Payload)
-	if err != nil {
-		return fmt.Errorf("failed to decode open ignition payload: %w", err)
+	var lsResponse mdCoreSync.LSResponse
+	if err := proto.Unmarshal(resp.Payload, &lsResponse); err != nil {
+		return fmt.Errorf("failed to unmarshal open ignition protobuf layer: %w", err)
 	}
-	ops, err := parseOpenIgnitionResponse(raw)
-	if err != nil {
-		return err
-	}
-	for _, op := range ops {
-		switch op.Type {
-		case openOpSubscribe:
-			log.Info().
-				Int64("subscribed_seq_id", op.SubscribedSeq).
-				Int64("latest_seq_id", op.LatestSeq).
-				Msg("Subscribed to open ignition")
-			c.openIgnitionFailures.Store(0)
-			c.openIgnitionSubscribed.Store(true)
-		case openOpDelta:
-			seqID, tbl, err := parseOpenIgnitionDelta(ctx, op.Delta)
-			if err != nil {
-				log.Warn().Err(err).Int64("seq_id", op.DeltaSeq).Msg("Failed to parse open ignition delta")
-			} else {
-				log.Debug().
-					Int64("seq_id", max(seqID, op.DeltaSeq)).
-					Strs("table_fields", tbl.NonNilFields()).
-					Msg("Received open ignition delta")
-				if len(tbl.NonNilFields()) > 0 {
-					c.HandleEvent(ctx, tbl)
-				}
-			}
-			if seqID = max(seqID, op.DeltaSeq); seqID > c.openIgnitionSeqID.Load() {
-				c.openIgnitionSeqID.Store(seqID)
-			}
-		case openOpResnapshot:
-			log.Warn().Str("message", op.Message).Msg("Open ignition requested resnapshot")
-			c.openIgnitionSeqID.Store(0)
-			return errOpenIgnitionResnapshot
-		case openOpFailure:
-			return fmt.Errorf("open ignition subscription failed: %s", op.Message)
-		case openOpNoop:
-		default:
-			log.Debug().Int("op_type", int(op.Type)).Msg("Unknown open ignition operation")
+	for _, op := range lsResponse.Operations {
+		if err := c.handleOpenIgnitionOperation(ctx, op); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func parseOpenIgnitionResponse(b []byte) ([]openIgnitionOperation, error) {
-	var ops []openIgnitionOperation
-	for len(b) > 0 {
-		num, typ, n := protowire.ConsumeTag(b)
-		if n < 0 {
-			return nil, fmt.Errorf("invalid open ignition response: %w", protowire.ParseError(n))
-		}
-		b = b[n:]
-		if num == 2 && typ == protowire.BytesType {
-			v, n := protowire.ConsumeBytes(b)
-			if n < 0 {
-				return nil, fmt.Errorf("invalid open ignition operation: %w", protowire.ParseError(n))
-			}
-			op, err := parseOpenIgnitionOperation(v)
-			if err != nil {
-				return nil, err
-			}
-			ops = append(ops, op)
-			b = b[n:]
-			continue
-		}
-		n = protowire.ConsumeFieldValue(num, typ, b)
-		if n < 0 {
-			return nil, fmt.Errorf("invalid open ignition response field: %w", protowire.ParseError(n))
-		}
-		b = b[n:]
-	}
-	return ops, nil
-}
-
-func parseOpenIgnitionOperation(b []byte) (op openIgnitionOperation, err error) {
-	for len(b) > 0 {
-		num, typ, n := protowire.ConsumeTag(b)
-		if n < 0 || typ != protowire.BytesType {
-			return op, fmt.Errorf("invalid open ignition operation field %d", num)
-		}
-		b = b[n:]
-		v, n := protowire.ConsumeBytes(b)
-		if n < 0 {
-			return op, fmt.Errorf("invalid open ignition operation body: %w", protowire.ParseError(n))
-		}
-		b = b[n:]
-		op.Type = num
-		err = forEachProtoField(v, func(field protowire.Number, varint uint64, bytes []byte) {
-			switch {
-			case num == openOpSubscribe && field == 2:
-				op.SubscribedSeq = int64(varint)
-			case num == openOpSubscribe && field == 3:
-				op.LatestSeq = int64(varint)
-			case num == openOpDelta && field == 2:
-				op.Delta = bytes
-			case num == openOpDelta && field == 3:
-				op.DeltaSeq = int64(varint)
-			case (num == openOpResnapshot || num == openOpFailure) && field == 2:
-				op.Message = string(bytes)
-			}
-		})
+func (c *Client) handleOpenIgnitionOperation(ctx context.Context, rawOp *mdCoreSync.Operation) error {
+	log := zerolog.Ctx(ctx)
+	switch op := rawOp.Operation.(type) {
+	case *mdCoreSync.Operation_Subscribe:
+		log.Info().
+			Int64("subscribed_seq_id", op.Subscribe.GetSubscribedSeqID()).
+			Int64("latest_seq_id", op.Subscribe.GetLatestSeqID()).
+			Msg("Subscribed to open ignition")
+		c.openIgnitionFailures.Store(0)
+		c.openIgnitionSubscribed.Store(true)
+	case *mdCoreSync.Operation_Delta:
+		seqID, tbl, err := parseOpenIgnitionDelta(ctx, []byte(op.Delta.GetDelta()))
 		if err != nil {
-			return op, err
+			log.Warn().Err(err).Msg("Failed to parse open ignition delta")
+			return nil
 		}
-	}
-	return op, nil
-}
-
-func forEachProtoField(b []byte, fn func(field protowire.Number, varint uint64, bytes []byte)) error {
-	for len(b) > 0 {
-		num, typ, n := protowire.ConsumeTag(b)
-		if n < 0 {
-			return protowire.ParseError(n)
+		log.Debug().
+			Int64("seq_id", seqID).
+			Strs("table_fields", tbl.NonNilFields()).
+			Msg("Received open ignition delta")
+		if len(tbl.NonNilFields()) > 0 {
+			c.HandleEvent(ctx, tbl)
 		}
-		b = b[n:]
-		switch typ {
-		case protowire.VarintType:
-			v, n := protowire.ConsumeVarint(b)
-			if n < 0 {
-				return protowire.ParseError(n)
-			}
-			fn(num, v, nil)
-			b = b[n:]
-		case protowire.BytesType:
-			v, n := protowire.ConsumeBytes(b)
-			if n < 0 {
-				return protowire.ParseError(n)
-			}
-			fn(num, 0, v)
-			b = b[n:]
-		default:
-			n = protowire.ConsumeFieldValue(num, typ, b)
-			if n < 0 {
-				return protowire.ParseError(n)
-			}
-			b = b[n:]
+		if seqID > c.openIgnitionSeqID.Load() {
+			c.openIgnitionSeqID.Store(seqID)
 		}
+	case *mdCoreSync.Operation_Resnapshot:
+		log.Warn().
+			Int32("error_type", op.Resnapshot.GetErrorType()).
+			Str("error_message", op.Resnapshot.GetErrorMessage()).
+			Msg("Open ignition requested resnapshot")
+		c.openIgnitionSeqID.Store(0)
+		return errOpenIgnitionResnapshot
+	case *mdCoreSync.Operation_Failure:
+		return fmt.Errorf("open ignition subscription failed: %s", op.Failure.GetErrorMessage())
+	case *mdCoreSync.Operation_Noop:
+	default:
+		log.Debug().Type("op_type", op).Msg("Unknown open ignition operation")
 	}
 	return nil
 }
