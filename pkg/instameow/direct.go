@@ -186,7 +186,7 @@ func (c *Client) makeDirectRequest(ctx context.Context, path string, query url.V
 	} else if session := c.GetInstagramNativeSession(); session == nil || session.Authorization == "" {
 		return ErrNoNativeSession
 	}
-	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query.Encode(), http.MethodGet, c.instagramAccountManagerHeaders(), nil, types.NONE)
+	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query.Encode(), http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
 	if err != nil {
 		var errResp directErrorResponse
 		if json.Unmarshal(body, &errResp) == nil && errResp.Message != "" {
