@@ -87,7 +87,7 @@ func (c *Client) Logout(ctx context.Context) error {
 	var form url.Values
 	if session := c.GetInstagramNativeSession(); session != nil && session.Authorization != "" {
 		endpoint = instagramMobileAPIBase + "accounts/logout/"
-		headers = c.instagramAccountManagerHeaders()
+		headers = c.nativeAPIHeaders("accounts/logout/")
 		form = url.Values{
 			"device_id":                     {session.Device.AndroidDeviceID},
 			"guid":                          {session.Device.DeviceID},

@@ -128,6 +128,15 @@ func (c *Client) instagramAccountManagerHeaders() http.Header {
 	return headers
 }
 
+const nativeAPIAnalyticsTags = `{"network_tags":{"product":"567067343352427","surface":"undefined","request_category":"api","purpose":"fetch","retry_attempt":"0"}}`
+
+func (c *Client) nativeAPIHeaders(path string) http.Header {
+	headers := c.instagramAccountManagerHeaders()
+	headers.Set("x-fb-friendly-name", "IgApi: "+path)
+	headers.Set("x-fb-request-analytics-tags", nativeAPIAnalyticsTags)
+	return headers
+}
+
 func parseInstagramAccountManagerAccounts(
 	body []byte,
 	currentUserID string,
@@ -248,7 +257,7 @@ func (c *Client) getInstagramAccountManagerAccounts(
 		ctx,
 		instagramMobileAPIBase+"fxcal/get_sso_accounts/",
 		http.MethodPost,
-		c.instagramAccountManagerHeaders(),
+		c.nativeAPIHeaders("fxcal/get_sso_accounts/"),
 		[]byte(form.Encode()),
 		types.FORM,
 	)
@@ -348,7 +357,7 @@ func (c *Client) switchInstagramAccountManagerMobileAccount(
 		ctx,
 		instagramMobileAPIBase+"fxcal/sso_login/",
 		http.MethodPost,
-		c.instagramAccountManagerHeaders(),
+		c.nativeAPIHeaders("fxcal/sso_login/"),
 		[]byte(form.Encode()),
 		types.FORM,
 	)

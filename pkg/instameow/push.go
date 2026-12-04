@@ -50,7 +50,7 @@ func (c *Client) RegisterNativePushNotifications(ctx context.Context, token stri
 		"hpke_keystore_id":     {keys.HPKEKeyID},
 		"hpke_pubkey":          {base64.StdEncoding.EncodeToString(private.PublicKey().Bytes())},
 	}
-	headers := c.instagramAccountManagerHeaders()
+	headers := c.nativeAPIHeaders("push/register/")
 	response, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+"push/register/", http.MethodPost, headers, []byte(form.Encode()), types.FORM)
 	if err != nil {
 		c.checkResponseError(err)
