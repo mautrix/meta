@@ -49,6 +49,10 @@ type HTTPClient struct {
 	USDID                     string
 }
 
+type responseObserver interface {
+	HandleResponse(*http.Response)
+}
+
 type Client interface {
 	GetPlatform() types.Platform
 	GetLogger() *zerolog.Logger
@@ -644,6 +648,9 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		}
 		c.UpdateProxy(ctx, fmt.Sprintf("http request error: %v", err.Error()))
 		return nil, nil, fmt.Errorf("%w: %w", ErrRequestFailed, err)
+	}
+	if observer, ok := c.parent.(responseObserver); ok {
+		observer.HandleResponse(response)
 	}
 	responseBody, readErr := io.ReadAll(response.Body)
 	if response.StatusCode == http.StatusTooManyRequests {

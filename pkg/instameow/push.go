@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -80,9 +81,6 @@ func (c *Client) updateNativeSession(ctx context.Context, response *http.Respons
 	if authorization := response.Header.Get("ig-set-authorization"); authorization != "" {
 		session.Authorization = authorization
 	}
-	if rur := response.Header.Get("ig-set-ig-u-rur"); rur != "" {
-		session.RUR = rur
-	}
 	if mid := response.Header.Get("ig-set-x-mid"); mid != "" {
 		session.Device.MachineID = mid
 	}
@@ -94,5 +92,41 @@ func (c *Client) updateNativeSession(ctx context.Context, response *http.Respons
 		if err := c.saveNativeSession(ctx, session); err != nil {
 			c.log.Err(err).Msg("Failed to save updated native Instagram session")
 		}
+	}
+}
+
+const rurSaveInterval = 5 * time.Minute
+
+func (c *Client) HandleResponse(response *http.Response) {
+	rur := response.Header.Get("ig-set-ig-u-rur")
+	if rur == "" {
+		return
+	}
+	var updated *instagramMobileSession
+	for {
+		current := c.mobileSession.Load()
+		if current == nil || current.RUR == rur {
+			return
+		}
+		session := *current
+		session.RUR = rur
+		if c.mobileSession.CompareAndSwap(current, &session) {
+			updated = &session
+			break
+		}
+	}
+	if c.saveNativeSession == nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	last := c.lastRURSave.Load()
+	if now-last < rurSaveInterval.Milliseconds() || !c.lastRURSave.CompareAndSwap(last, now) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.log.WithContext(context.Background()), 10*time.Second)
+	defer cancel()
+	saved := *updated
+	if err := c.saveNativeSession(ctx, &saved); err != nil {
+		c.log.Err(err).Msg("Failed to save updated rur")
 	}
 }
