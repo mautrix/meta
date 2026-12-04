@@ -25,6 +25,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
@@ -160,36 +161,6 @@ func (m *MetaClient) pushMessageChat(parsed *methods.MetaMessageID) (int64, tabl
 	return parsed.ChatID, table.ONE_TO_ONE
 }
 
-func (m *MetaClient) requestPushMessageThread(ctx context.Context, parsed *methods.MetaMessageID) bool {
-	client := m.Client
-	if parsed == nil || client == nil {
-		return false
-	}
-	log := zerolog.Ctx(ctx)
-	msgID := parsed.String()
-	if part, err := m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID)); err != nil || part != nil {
-		return false
-	}
-	chatID, threadType := m.pushMessageChat(parsed)
-	portal, err := m.Main.Bridge.GetExistingPortalByKey(ctx, m.makeFBPortalKey(chatID, threadType))
-	if err != nil || (portal != nil && portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp()) {
-		return false
-	}
-	log.Debug().
-		Str("message_id", msgID).
-		Int64("chat_id", chatID).
-		Msg("Push message wasn't bridged, requesting thread")
-	_, err = client.ExecuteTasks(ctx, &socket.CreateThreadTask{
-		ThreadFBID: chatID,
-		SyncGroup:  1,
-	})
-	if err != nil {
-		log.Err(err).Int64("chat_id", chatID).Msg("Failed to request thread for push message")
-		return false
-	}
-	return true
-}
-
 func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcrypto.DecryptedPushData, parsed *methods.MetaMessageID) error {
 	if pd == nil || parsed == nil {
 		return nil
@@ -209,25 +180,51 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 		return nil
 	}
 	chatID, threadType := m.pushMessageChat(parsed)
-	log.Warn().
-		Str("message_id", msgID).
-		Int64("chat_id", chatID).
-		Str("f_param", pd.Params["f"]).
-		Msg("Push message wasn't bridged, trying to backfill")
-	res := m.UserLogin.QueueRemoteEvent(&simplevent.ChatResync{
-		EventMeta: simplevent.EventMeta{
-			Type:         bridgev2.RemoteEventChatResync,
-			LogContext:   nil,
-			PortalKey:    m.makeFBPortalKey(chatID, threadType),
-			CreatePortal: true,
-		},
-		LatestMessageTS: parsed.Time,
-	})
-	log.Debug().Any("result", res).Msg("Event handling result for push backfill")
-	if !res.Success {
-		return fmt.Errorf("failed to queue push backfill: %w", res.Error)
+	portalKey := m.makeFBPortalKey(chatID, threadType)
+	portal, err := m.Main.Bridge.GetExistingPortalByKey(ctx, portalKey)
+	if err != nil {
+		return fmt.Errorf("failed to get portal for push message %s: %w", msgID, err)
 	}
-	part, err = m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID))
+	if portal == nil || !portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() {
+		// Forward backfill of non-encrypted threads only works with bundled data (see fetchFacebookHistory),
+		// so a chat resync can't fetch the message. Ask Meta to send the thread instead.
+		log.Warn().
+			Str("message_id", msgID).
+			Int64("chat_id", chatID).
+			Str("f_param", pd.Params["f"]).
+			Msg("Push message wasn't bridged, requesting thread")
+		if m.Client == nil {
+			return fmt.Errorf("failed to request thread for push message %s: %w", msgID, bridgev2.ErrNotLoggedIn)
+		}
+		_, err = m.Client.ExecuteTasks(ctx, &socket.CreateThreadTask{
+			ThreadFBID: chatID,
+			SyncGroup:  1,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to request thread for push message %s: %w", msgID, err)
+		}
+		part, err = m.waitForPushMessage(ctx, msgID, 20*time.Second)
+	} else {
+		log.Warn().
+			Str("message_id", msgID).
+			Int64("chat_id", chatID).
+			Str("f_param", pd.Params["f"]).
+			Msg("Push message wasn't bridged, trying to backfill")
+		res := m.UserLogin.QueueRemoteEvent(&simplevent.ChatResync{
+			EventMeta: simplevent.EventMeta{
+				Type:         bridgev2.RemoteEventChatResync,
+				LogContext:   nil,
+				PortalKey:    portalKey,
+				CreatePortal: true,
+			},
+			LatestMessageTS: parsed.Time,
+		})
+		log.Debug().Any("result", res).Msg("Event handling result for push backfill")
+		if !res.Success {
+			return fmt.Errorf("failed to queue push backfill: %w", res.Error)
+		}
+		part, err = m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID))
+	}
 	if err != nil {
 		return fmt.Errorf("failed to look up push message %s after backfill: %w", msgID, err)
 	} else if part != nil {
@@ -242,6 +239,26 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 			Msg("Push message still wasn't bridged after backfill")
 	}
 	return nil
+}
+
+func (m *MetaClient) waitForPushMessage(ctx context.Context, msgID string, timeout time.Duration) (*database.Message, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, nil
+		case <-ticker.C:
+			part, err := m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID))
+			if err != nil && ctx.Err() != nil {
+				return nil, nil
+			} else if err != nil || part != nil {
+				return part, err
+			}
+		}
+	}
 }
 
 func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.ConnectBackgroundParams) error {
@@ -301,7 +318,6 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 	isProcessing := false
 	waCount := 0
 	waDone := false
-	var threadRequestedAt time.Time
 	for {
 		select {
 		case <-timer.C:
@@ -313,14 +329,6 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 				Msg("Closing background connection due to timeout")
 			if parsedMsgID == nil && m.LoginMeta.Platform.IsMessenger() && !m.connectBackgroundWAOfflineSync.IsSet() {
 				return errors.New("encrypted offline sync did not complete")
-			}
-			if threadRequestedAt.IsZero() && m.requestPushMessageThread(ctx, parsedMsgID) || (!threadRequestedAt.IsZero() && isProcessing && time.Since(threadRequestedAt) < 20*time.Second) {
-				if threadRequestedAt.IsZero() {
-					threadRequestedAt = time.Now()
-				}
-				log.Debug().Msg("Extending background connection timeout by 10 seconds to wait for the requested thread")
-				timer.Reset(10 * time.Second)
-				continue
 			}
 			return m.ensurePushMessageReceived(ctx, data, parsedMsgID)
 		case <-ctx.Done():
