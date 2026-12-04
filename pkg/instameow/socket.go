@@ -175,7 +175,7 @@ func (c *Client) ForceReconnect() {
 }
 
 var ErrMainStreamClosed = errors.New("main stream closed")
-var ErrMainStreamRejected = errors.New("main stream closed with parsing error")
+var ErrMainStreamRejected = fmt.Errorf("%w with parsing error", ErrMainStreamClosed)
 var ErrUserIDMissing = errors.New("native messaging user ID is missing")
 
 func (c *Client) getSocketOptions() dgw.SocketOptions {
