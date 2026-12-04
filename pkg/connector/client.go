@@ -91,6 +91,8 @@ type MetaClient struct {
 	requestedThreads    *exsync.Set[int64]
 	requestedHybridKeys *exsync.Set[int64]
 	typingThreads       *exsync.Set[int64]
+
+	historyUploads historyUploadQueue
 }
 
 func (m *MetaConnector) getMessagixConfig() *messagix.Config {
@@ -675,6 +677,7 @@ func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
 	if stopE2EEReconnect := m.stopE2EEReconnect.Swap(nil); stopE2EEReconnect != nil {
 		(*stopE2EEReconnect)()
 	}
+	m.historyUploads.Stop()
 	m.e2eeReconnectAttempts.Store(0)
 	m.e2eeLogoutRetried.Store(false)
 	return
