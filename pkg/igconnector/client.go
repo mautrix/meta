@@ -60,6 +60,7 @@ type IGClient struct {
 	mailboxProcessed      atomic.Bool
 	resetReconnecting     atomic.Bool
 	waitMailboxProcessed  chan struct{}
+	mailboxLock           sync.Mutex
 	permanentErrored      atomic.Bool
 	webPushStaleReported  atomic.Bool
 	webPushChecking       atomic.Bool

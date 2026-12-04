@@ -84,16 +84,25 @@ func init() {
 }
 
 func (ic *IGClient) doWaitMailboxProcessed(ctx context.Context) error {
-	if !ic.mailboxProcessed.Load() {
-		zerolog.Ctx(ctx).Warn().Msg("Blocking new event handling until mailbox is processed")
+	for blocked := false; ; blocked = true {
+		ic.mailboxLock.Lock()
+		processed, waitCh := ic.mailboxProcessed.Load(), ic.waitMailboxProcessed
+		ic.mailboxLock.Unlock()
+		if processed {
+			if blocked {
+				zerolog.Ctx(ctx).Warn().Msg("Mailbox processed, unblocking new event handling")
+			}
+			return ctx.Err()
+		}
+		if !blocked {
+			zerolog.Ctx(ctx).Warn().Msg("Blocking new event handling until mailbox is processed")
+		}
 		select {
-		case <-ic.waitMailboxProcessed:
-			zerolog.Ctx(ctx).Warn().Msg("Mailbox processed, unblocking new event handling")
+		case <-waitCh:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return ctx.Err()
 }
 
 func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientEvent) error {

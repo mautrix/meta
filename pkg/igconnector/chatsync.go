@@ -38,10 +38,16 @@ var (
 
 func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slidetypes.Mailbox) {
 	waitCh := make(chan struct{})
+	ic.mailboxLock.Lock()
 	ic.waitMailboxProcessed = waitCh
 	ic.mailboxProcessed.Store(false)
+	ic.mailboxLock.Unlock()
 	done := func() {
-		ic.mailboxProcessed.Store(true)
+		ic.mailboxLock.Lock()
+		if ic.waitMailboxProcessed == waitCh {
+			ic.mailboxProcessed.Store(true)
+		}
+		ic.mailboxLock.Unlock()
 		close(waitCh)
 	}
 	startTS := time.Now()
