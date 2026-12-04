@@ -151,15 +151,6 @@ type connectBackgroundEvent struct {
 	isProcessing bool
 }
 
-func (m *MetaClient) pushMessageChat(parsed *methods.MetaMessageID) (int64, table.ThreadType) {
-	if parsed.ChatType == 'g' {
-		return parsed.ChatID, table.GROUP_THREAD
-	} else if parsed.ChatType == 'c' {
-		return parsed.ChatID ^ metaid.ParseUserLoginID(m.UserLogin.ID), table.ONE_TO_ONE
-	}
-	return parsed.ChatID, table.ONE_TO_ONE
-}
-
 func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcrypto.DecryptedPushData, parsed *methods.MetaMessageID, evtChan <-chan connectBackgroundEvent) error {
 	if pd == nil || parsed == nil {
 		return nil
@@ -178,7 +169,13 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 			Msg("Confirmed push message was bridged")
 		return nil
 	}
-	chatID, threadType := m.pushMessageChat(parsed)
+	threadType := table.ONE_TO_ONE
+	chatID := parsed.ChatID
+	if parsed.ChatType == 'g' {
+		threadType = table.GROUP_THREAD
+	} else if parsed.ChatType == 'c' {
+		chatID ^= metaid.ParseUserLoginID(m.UserLogin.ID)
+	}
 	portalKey := m.makeFBPortalKey(chatID, threadType)
 	portal, err := m.Main.Bridge.GetExistingPortalByKey(ctx, portalKey)
 	if err != nil {
@@ -200,7 +197,7 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 		if err != nil {
 			return fmt.Errorf("failed to request thread for push message %s: %w", msgID, err)
 		}
-		timeout := time.After(20 * time.Second)
+		timeout := time.After(BackfillBackgroundTimeout)
 	Loop:
 		for part == nil && err == nil {
 			select {
