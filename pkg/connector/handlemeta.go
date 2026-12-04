@@ -737,7 +737,7 @@ func (m *MetaClient) handleMoveThreadToE2EE(tk handlerParams, msg *table.LSMoveT
 	}, "LSMoveThreadToE2EECutoverFolder")
 }
 
-func (m *MetaClient) wrapReaction(portalKey networkid.PortalKey, uncertainReceiver bool, sender int64, messageID, emoji string) *simplevent.Reaction {
+func (m *MetaClient) wrapReaction(portalKey networkid.PortalKey, uncertainReceiver bool, sender int64, messageID, emoji string, timestampMS int64) *simplevent.Reaction {
 	evt := &simplevent.Reaction{
 		EventMeta: simplevent.EventMeta{
 			Type: bridgev2.RemoteEventReaction,
@@ -754,15 +754,19 @@ func (m *MetaClient) wrapReaction(portalKey networkid.PortalKey, uncertainReceiv
 	if emoji == "" {
 		evt.Type = bridgev2.RemoteEventReactionRemove
 	}
+	if timestampMS > 0 {
+		evt.Timestamp = time.UnixMilli(timestampMS)
+		evt.StreamOrder = timestampMS
+	}
 	return evt
 }
 
 func (m *MetaClient) handleUpsertReaction(tk handlerParams, evt *table.LSUpsertReaction) bridgev2.RemoteEvent {
-	return m.wrapReaction(tk.Portal, tk.IsUncertainReceiver(), evt.ActorId, evt.MessageId, evt.Reaction)
+	return m.wrapReaction(tk.Portal, tk.IsUncertainReceiver(), evt.ActorId, evt.MessageId, evt.Reaction, evt.TimestampMs)
 }
 
 func (m *MetaClient) handleDeleteReaction(tk handlerParams, evt *table.LSDeleteReaction) bridgev2.RemoteEvent {
-	return m.wrapReaction(tk.Portal, tk.IsUncertainReceiver(), evt.ActorId, evt.MessageId, "")
+	return m.wrapReaction(tk.Portal, tk.IsUncertainReceiver(), evt.ActorId, evt.MessageId, "", 0)
 }
 
 func (m *MetaClient) handleUpdateThreadName(tk handlerParams, evt *table.LSSyncUpdateThreadName) bridgev2.RemoteEvent {
