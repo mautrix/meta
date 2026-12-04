@@ -131,7 +131,12 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 			if expectedSocket := c.mqttBypassSocket.Load(); s != expectedSocket {
 				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
 			}
+			var params json.RawMessage
+			if c.mobileSession.Load() != nil {
+				params = nativeStreamParameters(randomTraceID(3))
+			}
 			stream, err := s.EstablishStream(ctx, dgw.StreamInit{
+				Parameters:   params,
 				InitPayload:  payload,
 				FrameHandler: c.handleMQTTBypassFrame,
 				OnClose: func() {

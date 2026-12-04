@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"go.mau.fi/util/exstrings"
@@ -189,7 +190,13 @@ func (c *Client) getSocketOptions() dgw.SocketOptions {
 		UserID:     c.configs.BrowserConfigTable.PolarisViewer.Data.Fbid,
 		DeviceID:   c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
 		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
-			payload, err := c.makeStreamInitPayload(c.socketRetries)
+			var params json.RawMessage
+			var dataTraceID string
+			if c.mobileSession.Load() != nil {
+				dataTraceID = randomTraceID(1)
+				params = nativeStreamParameters(dataTraceID + "_" + strconv.FormatInt(time.Now().UnixMilli(), 10))
+			}
+			payload, err := c.makeStreamInitPayload(c.socketRetries, dataTraceID)
 			if err != nil {
 				return err
 			}
@@ -197,6 +204,7 @@ func (c *Client) getSocketOptions() dgw.SocketOptions {
 				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
 			}
 			_, err = s.EstablishStream(ctx, dgw.StreamInit{
+				Parameters:   params,
 				InitPayload:  payload,
 				FrameHandler: c.handleDataFrame,
 				OnClose: func() {
@@ -240,7 +248,7 @@ type seqIDCursor struct {
 	SeqID int64 `json:"seq_id"`
 }
 
-func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) {
+func (c *Client) makeStreamInitPayload(retryCount int, dataTraceID string) (json.RawMessage, error) {
 	native := c.mobileSession.Load() != nil
 	params := syncParams{
 		UserAgent:                useragent.IGDUserAgent,
@@ -262,7 +270,7 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) 
 		return nil, err
 	}
 	if native {
-		return c.makeNativeStreamInitPayload(retryCount, marshaledSyncParams, marshaledCursor)
+		return c.makeNativeStreamInitPayload(retryCount, dataTraceID, marshaledSyncParams, marshaledCursor)
 	}
 	marshaledDatabaseQuery, err := json.Marshal(&socket.DatabaseQuery{
 		Database:          223,
