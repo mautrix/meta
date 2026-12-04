@@ -62,6 +62,9 @@ func (c *Client) newSyncManager() *SyncManager {
 			197: {SendSyncParams: true}, // FB/IG sync params: {"locale": "en_US"}
 			198: {SendSyncParams: true}, // FB/IG sync params: {"locale": "en_US"}
 			202: {SendSyncParams: true}, // FB sync params: {"locale": "en_US"}
+			12:  {SendSyncParams: true},
+			15:  {SendSyncParams: true},
+			118: {SendSyncParams: true},
 		},
 		keyStore: map[int64]*socket.KeyStoreData{
 			1:  {MinThreadKey: 0, ParentThreadKey: -1, MinLastActivityTimestampMs: 9999999999999, HasMoreBefore: false},

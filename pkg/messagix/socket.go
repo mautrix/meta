@@ -29,7 +29,7 @@ type ReconnectedEvent struct{}
 type ConnectedEvent struct{}
 
 var (
-	minimalFBSync = []int64{1, 2, 95, 104}
+	minimalFBSync = []int64{1, 2, 95, 104, 6, 12, 15, 16, 26, 118, 140, 141, 142, 143, 145, 196, 198, 202}
 
 	shouldRecurseDatabase = map[int64]bool{
 		1:   true,
@@ -157,6 +157,11 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 	} else if tbl, err := prd.Parse(ctx); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to parse table")
 	} else {
+		dbs := make([]int64, 0, 1)
+		for _, fb := range tbl.GetLSExecuteFirstBlockForSyncTransactionV4() {
+			dbs = append(dbs, fb.DatabaseID)
+		}
+		zerolog.Ctx(ctx).Debug().Ints64("database_ids", dbs).Strs("sp", prd.Sp).Strs("table_fields", tbl.NonNilFields()).Msg("Capture: live frame")
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
 	}
