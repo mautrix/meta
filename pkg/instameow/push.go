@@ -52,7 +52,6 @@ func (c *Client) RegisterNativePushNotifications(ctx context.Context, token stri
 	headers := c.nativeAPIHeaders("push/register/")
 	headers.Set("content-type", "application/x-www-form-urlencoded; charset=UTF-8")
 	headers.Set("priority", "u=3")
-	headers.Set("x-tigon-is-retry", "False")
 	response, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+"push/register/", http.MethodPost, headers, []byte(form), types.NONE)
 	if err != nil {
 		c.checkResponseError(err)

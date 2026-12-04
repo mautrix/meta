@@ -33,7 +33,6 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 
-	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
@@ -47,9 +46,6 @@ func SetProxy(proxy string) {
 
 func SetHTTP(settings exhttp.ClientSettings) {
 	oldClient := mediaHTTPClient
-	if httpclient.DisableTLSVerification {
-		settings.InsecureTLS = true
-	}
 	mediaHTTPClient = settings.WithGlobalTimeout(5 * time.Minute).Compile()
 	mediaHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if req.URL.Hostname() == "video.xx.fbcdn.net" {

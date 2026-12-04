@@ -128,9 +128,6 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 		return nil, fmt.Errorf("graphql doc %s not found", docName)
 	}
 	h := c.buildAndroidHeaders()
-	h.Del("x-ig-www-claim")
-	h.Del("x-ig-connection-type")
-	h.Del("x-bloks-is-layout-rtl")
 	h.Set("x-fb-friendly-name", graphQLDoc.FriendlyName)
 	if rootFieldName != "" {
 		h.Set("x-root-field-name", rootFieldName)

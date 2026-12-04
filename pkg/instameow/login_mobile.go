@@ -311,7 +311,6 @@ func (c *Client) nativeHeaders(device types.InstagramLoginDevice) http.Header {
 	headers.Set("x-ig-app-locale", "en_US")
 	headers.Set("x-ig-device-locale", "en_US")
 	headers.Set("x-ig-mapped-locale", "en_US")
-	headers.Set("x-pigeon-session-id", c.pigeonSessionID)
 	headers.Set(
 		"x-pigeon-rawclienttime",
 		strconv.FormatFloat(float64(time.Now().UnixMilli())/1000, 'f', 3, 64),
@@ -332,6 +331,7 @@ func (c *Client) nativeHeaders(device types.InstagramLoginDevice) http.Header {
 
 func (c *Client) mobileLoginHeaders(state *mobileLoginState) http.Header {
 	headers := c.nativeHeaders(state.device())
+	headers.Set("x-pigeon-session-id", c.pigeonSessionID)
 	headers.Set("accept", "*/*")
 	headers.Set("x-ig-www-claim", "0")
 	headers.Set("x-tigon-is-retry", "False")

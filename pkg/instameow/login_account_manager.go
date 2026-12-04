@@ -109,7 +109,6 @@ func newInstagramAccountManagerToken(session *instagramMobileSession) instagramA
 func (c *Client) instagramAccountManagerHeaders() http.Header {
 	session := c.mobileSession.Load()
 	headers := c.nativeHeaders(session.Device)
-	headers.Del("x-pigeon-session-id")
 	headers.Set("authorization", session.Authorization)
 	headers.Set("ig-u-ds-user-id", session.UserID)
 	headers.Set("ig-intended-user-id", session.UserID)
@@ -119,9 +118,6 @@ func (c *Client) instagramAccountManagerHeaders() http.Header {
 	}
 	if session.SHBTS != "" {
 		headers.Set("ig-u-shbts", session.SHBTS)
-	}
-	if session.DirectRegionHint != "" {
-		headers.Set("ig-u-ig-direct-region-hint", session.DirectRegionHint)
 	}
 	headers.Set("x-ig-www-claim", session.WWWClaim)
 	headers.Set("x-mid", cmp.Or(session.Device.MachineID, c.cookies.Get(cookies.IGCookieMachineID)))
@@ -257,7 +253,7 @@ func (c *Client) getInstagramAccountManagerAccounts(
 		ctx,
 		instagramMobileAPIBase+"fxcal/get_sso_accounts/",
 		http.MethodPost,
-		c.nativeAPIHeaders("fxcal/get_sso_accounts/"),
+		c.instagramAccountManagerHeaders(),
 		[]byte(form.Encode()),
 		types.FORM,
 	)
@@ -357,7 +353,7 @@ func (c *Client) switchInstagramAccountManagerMobileAccount(
 		ctx,
 		instagramMobileAPIBase+"fxcal/sso_login/",
 		http.MethodPost,
-		c.nativeAPIHeaders("fxcal/sso_login/"),
+		c.instagramAccountManagerHeaders(),
 		[]byte(form.Encode()),
 		types.FORM,
 	)
