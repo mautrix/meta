@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/lightspeed"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -47,7 +48,7 @@ type SocketLSRequestPayload struct {
 
 var ErrFatalSocketSyncError = errors.New("failed to ensure db 1 is synced")
 
-func (c *Client) onSocketConnect(ctx context.Context, _ func(error)) error {
+func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(error)) error {
 	c.canSendMessages.Set()
 
 	reconnect := c.socketWasSynced.Load()
@@ -58,7 +59,7 @@ func (c *Client) onSocketConnect(ctx context.Context, _ func(error)) error {
 		}
 	}
 
-	err := c.syncManager.ensureSyncedSocket(ctx, minimalFBSync)
+	err := c.syncManager.ensureSyncedSocket(ctx, minimalFBSync, s)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrFatalSocketSyncError, err)
 	}
