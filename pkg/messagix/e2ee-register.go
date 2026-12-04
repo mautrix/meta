@@ -17,9 +17,7 @@
 package messagix
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -28,46 +26,20 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"go.mau.fi/libsignal/ecc"
 	"go.mau.fi/whatsmeow/proto/waAdv"
-	"go.mau.fi/whatsmeow/proto/waArmadilloICDC"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
-	"google.golang.org/protobuf/proto"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
 var ErrICDCUnauthorized = errors.New("unexpected status code 401")
-
-type ICDCFetchResponse struct {
-	DeviceIdentities []string `json:"device_identities"`
-	ICDCSeq          int      `json:"icdc_seq"`
-	Status           int      `json:"status"`
-}
-
-func (ifr *ICDCFetchResponse) DeviceIdentityBytes() (deviceIdentityBytes [][32]byte, err error) {
-	deviceIdentityBytes = make([][32]byte, len(ifr.DeviceIdentities))
-	for i, deviceIdentity := range ifr.DeviceIdentities {
-		var ident []byte
-		ident, err = base64.RawURLEncoding.DecodeString(deviceIdentity)
-		if err != nil {
-			break
-		} else if len(ident) != 32 {
-			err = fmt.Errorf("device identity is not 32 bytes long")
-			break
-		}
-		deviceIdentityBytes[i] = [32]byte(ident)
-	}
-	return
-}
 
 type ICDCRegisterResponse struct {
 	ICDCSuccess bool   `json:"icdc_success"` // not always present?
@@ -122,33 +94,6 @@ func (c *Client) doE2EERequest(ctx context.Context, endpoint string, body url.Va
 	return nil
 }
 
-func (c *Client) fetchICDC(ctx context.Context, fbid int64, deviceUUID uuid.UUID) (*ICDCFetchResponse, error) {
-	formBody := url.Values{
-		"fbid":      {strconv.FormatInt(fbid, 10)},
-		"fb_cat":    {c.configs.BrowserConfigTable.MessengerWebInitData.CryptoAuthToken.EncryptedSerializedCat},
-		"app_id":    {strconv.FormatInt(c.configs.BrowserConfigTable.MessengerWebInitData.AppID, 10)},
-		"device_id": {deviceUUID.String()},
-	}
-	var icdcResp ICDCFetchResponse
-	err := c.doE2EERequest(ctx, "icdc_fetch", formBody, &icdcResp)
-	return &icdcResp, err
-}
-
-func calculateIdentitiesHash(identities [][32]byte) []byte {
-	identitiesSlice := sliceifyIdentities(identities)
-	slices.SortFunc(identitiesSlice, bytes.Compare)
-	ihash := sha256.Sum256(bytes.Join(identitiesSlice, nil))
-	return ihash[:10]
-}
-
-func sliceifyIdentities(identities [][32]byte) [][]byte {
-	sliceIdentities := make([][]byte, len(identities))
-	for i, identity := range identities {
-		sliceIdentities[i] = identity[:]
-	}
-	return sliceIdentities
-}
-
 func (c *Client) SetDevice(dev *store.Device) {
 	if c != nil {
 		c.device = dev
@@ -164,39 +109,6 @@ func (c *Client) RegisterE2EE(ctx context.Context, fbid int64) error {
 	if c.device.FacebookUUID == uuid.Nil {
 		c.device.FacebookUUID = uuid.New()
 	}
-	icdcMeta, err := c.fetchICDC(ctx, fbid, c.device.FacebookUUID)
-	if err != nil {
-		return fmt.Errorf("failed to fetch ICDC metadata: %w", err)
-	}
-	deviceIdentities, err := icdcMeta.DeviceIdentityBytes()
-	if err != nil {
-		return fmt.Errorf("failed to decode device identities: %w", err)
-	}
-	ownIdentityIndex := slices.Index(deviceIdentities, *c.device.IdentityKey.Pub)
-	if ownIdentityIndex == -1 {
-		ownIdentityIndex = len(deviceIdentities)
-		deviceIdentities = append(deviceIdentities, *c.device.IdentityKey.Pub)
-		// TODO does this need to be incremented when reregistering?
-		icdcMeta.ICDCSeq++
-	}
-	icdcTS := time.Now().Unix()
-	unsignedList, err := proto.Marshal(&waArmadilloICDC.ICDCIdentityList{
-		Seq:                proto.Int32(int32(icdcMeta.ICDCSeq)),
-		Timestamp:          proto.Int64(icdcTS),
-		Devices:            sliceifyIdentities(deviceIdentities),
-		SigningDeviceIndex: proto.Int32(int32(ownIdentityIndex)),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to marshal ICDC identity list: %w", err)
-	}
-	signature := ecc.CalculateSignature(ecc.NewDjbECPrivateKey(*c.device.IdentityKey.Priv), unsignedList)
-	signedList, err := proto.Marshal(&waArmadilloICDC.SignedICDCIdentityList{
-		Details:   unsignedList,
-		Signature: signature[:],
-	})
-	if err != nil {
-		return fmt.Errorf("failed to marshal signed ICDC identity list: %w", err)
-	}
 	formBody := url.Values{
 		"fbid":       {strconv.FormatInt(fbid, 10)},
 		"fb_cat":     {c.configs.BrowserConfigTable.MessengerWebInitData.CryptoAuthToken.EncryptedSerializedCat},
@@ -208,13 +120,9 @@ func (c *Client) RegisterE2EE(ctx context.Context, fbid int64) error {
 		"e_skey_id":  {base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, c.device.SignedPreKey.KeyID)[1:])},
 		"e_skey_val": {base64.StdEncoding.EncodeToString(c.device.SignedPreKey.Pub[:])},
 		"e_skey_sig": {base64.StdEncoding.EncodeToString(c.device.SignedPreKey.Signature[:])},
-		"icdc_list":  {base64.StdEncoding.EncodeToString(signedList)},
-		"icdc_ts":    {strconv.FormatInt(icdcTS, 10)},
-		"icdc_seq":   {strconv.Itoa(icdcMeta.ICDCSeq)},
-		"ihash":      {base64.StdEncoding.EncodeToString(calculateIdentitiesHash(deviceIdentities))},
 	}
 	var icdcResp ICDCRegisterResponse
-	err = c.doE2EERequest(ctx, "icdc_register", formBody, &icdcResp)
+	err := c.doE2EERequest(ctx, "icdc_register", formBody, &icdcResp)
 	if err != nil {
 		return err
 	} else if icdcResp.Status != 200 {

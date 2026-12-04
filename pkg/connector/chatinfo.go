@@ -257,6 +257,18 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 	if tbl.GetFolderName() == folderE2EECutover {
 		chatInfo.ExtraUpdates = bridgev2.MergeExtraUpdaters(chatInfo.ExtraUpdates, markPortalAsEncrypted)
 	}
+	if tbl.GetCannotReplyReason() == "broadcast_chat_read_only" {
+		chatInfo.Members.PowerLevels = &bridgev2.PowerLevelOverrides{
+			EventsDefault: ptr.Ptr(powerAdmin),
+			Events: map[event.Type]int{
+				event.EventEncrypted:            powerDefault,
+				event.EventReaction:             powerDefault,
+				event.EventRedaction:            powerDefault,
+				event.EventUnstablePollResponse: powerDefault,
+				event.BeeperDeleteChat:          powerDefault,
+			},
+		}
+	}
 	dtit, ok := tbl.(*table.LSDeleteThenInsertThread)
 	if ok {
 		chatInfo.Members.TotalMemberCount = int(dtit.MemberCount)

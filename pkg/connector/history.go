@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
+
+var errEncryptedHistoryUnavailable = bridgev2.RespError{Err: "Encrypted history backfill not set up", ErrCode: "FI.MAU.META.ENCRYPTED_HISTORY_UNAVAILABLE", StatusCode: http.StatusNotFound}
 
 type historyReadState struct {
 	readWatermark int64
@@ -65,23 +68,25 @@ func (m *MetaClient) queueEncryptedBackfill(ctx context.Context) error {
 	}
 	portals, err := m.Main.Bridge.DB.UserPortal.GetAllForLogin(ctx, m.UserLogin.UserLogin)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to get user portals to queue backfill: %w", err)
 	}
+	tasks := make([]*bridgev2.ManualBackfill, 0, len(portals))
 	for _, userPortal := range portals {
 		portal, err := m.Main.Bridge.GetExistingPortalByKey(ctx, userPortal.Portal)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to get existing portal by key: %w", err)
 		} else if portal == nil || portal.MXID == "" || !portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() {
 			continue
 		}
 		reopened, err := m.resetMessengerBackfill(ctx, portal.PortalKey)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to reset Messenger backfill state for portal: %w", err)
 		} else if !reopened {
 			continue
 		}
-		m.Main.Bridge.WakeupBackfillQueue(&bridgev2.ManualBackfill{Source: m.UserLogin, Portal: portal})
+		tasks = append(tasks, &bridgev2.ManualBackfill{Source: m.UserLogin, Portal: portal})
 	}
+	go m.Main.Bridge.WakeupBackfillQueue(tasks...)
 	return nil
 }
 
@@ -92,8 +97,15 @@ type messengerHistoryCursor struct {
 }
 
 func (m *MetaClient) fetchMixedHistory(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
-	if !m.canBackfillEncrypted() || params.ThreadRoot != "" {
+	if params.ThreadRoot != "" {
 		return nil, nil
+	} else if !m.canBackfillEncrypted() {
+		if params.Forward {
+			return nil, nil
+		} else if params.Task != nil && params.Task.FromQueue {
+			return &bridgev2.FetchMessagesResponse{Pending: true}, nil
+		}
+		return nil, errEncryptedHistoryUnavailable
 	} else if params.Forward {
 		return m.fetchEncryptedHistory(ctx, params)
 	}
@@ -169,14 +181,18 @@ func (m *MetaClient) fetchEncryptedHistory(ctx context.Context, params bridgev2.
 		return nil, err
 	}
 	response := &bridgev2.FetchMessagesResponse{
-		Messages: make([]*bridgev2.BackfillMessage, 0, len(page.Messages)),
-		Cursor:   networkid.PaginationCursor(strconv.FormatInt(next, 10)),
-		HasMore:  *page.Range.HasMoreBefore,
-		Forward:  params.Forward,
+		Messages:                make([]*bridgev2.BackfillMessage, 0, len(page.Messages)),
+		Cursor:                  networkid.PaginationCursor(strconv.FormatInt(next, 10)),
+		HasMore:                 *page.Range.HasMoreBefore,
+		Forward:                 params.Forward,
+		AggressiveDeduplication: true,
 	}
 	messages := page.Decrypt(ctx, device, chat.User, metaid.ParseUserLoginID(m.UserLogin.ID), chat.Server == types.GroupServer)
 	var newestTimestamp int64
 	for _, message := range messages {
+		if params.Forward && params.AnchorMessage != nil && message != nil && message.Message != nil && message.Message.TimestampMS < params.AnchorMessage.Timestamp.UnixMilli() {
+			continue
+		}
 		converted, err := m.convertArchiveMessage(ctx, params.Portal, message)
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Str("message_id", message.ID).Msg("Failed to convert Messenger archive message")

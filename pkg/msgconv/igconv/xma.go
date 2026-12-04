@@ -19,6 +19,7 @@ package igconv
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -424,7 +425,9 @@ func (mc *MessageConverter) wrapXMAItem(
 			height = video.Height
 		}
 	}
-	if bestURL == "" {
+	if bestURL != "" {
+		LogVideoAudioInfo(ctx, targetItem, bestURL)
+	} else {
 		attachmentType = table.AttachmentTypeImage
 		for _, image := range targetItem.ImageVersions2.Candidates {
 			if image.Width*image.Height > width*height {
@@ -463,4 +466,33 @@ func (mc *MessageConverter) wrapXMAItem(
 	}
 	part.DBMetadata.(*metaid.MessageMetadata).XMAFetched = true
 	return part, "", nil
+}
+
+func LogVideoAudioInfo(ctx context.Context, item *responses.Items, videoURL string) {
+	var efg struct {
+		VencodeTag string `json:"vencode_tag"`
+	}
+	if parsedURL, err := url.Parse(videoURL); err == nil {
+		efgB64 := strings.TrimRight(parsedURL.Query().Get("efg"), "=")
+		if efgJSON, err := base64.RawStdEncoding.DecodeString(efgB64); err == nil {
+			_ = json.Unmarshal(efgJSON, &efg)
+		}
+	}
+	var musicInfo struct {
+		MusicConsumptionInfo struct {
+			ShouldMuteAudio           any `json:"should_mute_audio"`
+			ShouldMuteAudioReasonType any `json:"should_mute_audio_reason_type"`
+		} `json:"music_consumption_info"`
+	}
+	_ = json.Unmarshal(item.ClipsMetadata.MusicInfo, &musicInfo)
+	zerolog.Ctx(ctx).Debug().
+		Str("media_id", item.Pk.String()).
+		Bool("has_audio", item.HasAudio).
+		Str("vencode_tag", efg.VencodeTag).
+		Bool("dash_has_audio", strings.Contains(item.VideoDashManifest, `mimeType="audio/`)).
+		Str("audio_type", item.ClipsMetadata.AudioType).
+		Any("music_should_mute_audio", musicInfo.MusicConsumptionInfo.ShouldMuteAudio).
+		Any("music_should_mute_audio_reason_type", musicInfo.MusicConsumptionInfo.ShouldMuteAudioReasonType).
+		Bool("original_sound_should_mute_audio", item.ClipsMetadata.OriginalSoundInfo.ShouldMuteAudio).
+		Msg("Picked XMA video version")
 }

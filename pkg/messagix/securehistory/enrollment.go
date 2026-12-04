@@ -141,14 +141,14 @@ func (c *Client) AddDevice(ctx context.Context, enrollment *Enrollment) (*Device
 	if enrollment == nil || enrollment.Device == nil || enrollment.Info == nil || enrollment.Device.ID != "" {
 		return nil, errors.New("invalid Messenger backup enrollment")
 	}
-	response, err := request[addDeviceResponse](ctx, c.HTTP, "EBAddDeviceMutation", "xfb_eb_add_device", map[string]any{
+	response, err := requestPartial[addDeviceResponse](ctx, c.HTTP, "EBAddDeviceMutation", "xfb_eb_add_device", map[string]any{
 		"input": map[string]any{
 			"device_info":      enrollment.Info,
 			"family_device_id": "",
 			"ls_device_id":     "",
 			"request_uuid":     enrollment.Info.TraceID,
 		},
-	})
+	}, true)
 	if err != nil {
 		return nil, err
 	} else if response == nil {
@@ -160,5 +160,6 @@ func (c *Client) AddDevice(ctx context.Context, enrollment *Enrollment) (*Device
 	}
 	device := *enrollment.Device
 	device.ID = response.DeviceID
+	device.Enrollment = nil
 	return &device, nil
 }

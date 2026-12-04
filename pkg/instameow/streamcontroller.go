@@ -109,7 +109,7 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 		AppID:          c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		UserID:         c.configs.BrowserConfigTable.PolarisViewer.ID,
 		DeviceID:       c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
-		OnConnect: func(ctx context.Context, fatalError func(error)) error {
+		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
 			// Note: the official web app subscribes to multiple streams like presence and other realtime events,
 			// but we only support typing for now
 			params, err := json.Marshal(&typingSubscribeParameters{
@@ -123,7 +123,10 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 			if err != nil {
 				return fmt.Errorf("failed to marshal typing subscribe parameters: %w", err)
 			}
-			stream, err := c.streamControllerSocket.Load().EstablishStream(ctx, dgw.StreamInit{
+			if expectedSocket := c.streamControllerSocket.Load(); s != expectedSocket {
+				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
+			}
+			stream, err := s.EstablishStream(ctx, dgw.StreamInit{
 				Parameters:   params,
 				FrameHandler: c.handleStreamControllerFrame,
 				OnClose: func() {
