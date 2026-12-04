@@ -123,10 +123,12 @@ func (c *Client) HandleResponse(response *http.Response) {
 	if now-last < rurSaveInterval.Milliseconds() || !c.lastRURSave.CompareAndSwap(last, now) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.log.WithContext(context.Background()), 10*time.Second)
-	defer cancel()
-	saved := *updated
-	if err := c.saveNativeSession(ctx, &saved); err != nil {
-		c.log.Err(err).Msg("Failed to save updated rur")
-	}
+	go func() {
+		ctx, cancel := context.WithTimeout(c.log.WithContext(context.Background()), 10*time.Second)
+		defer cancel()
+		if err := c.saveNativeSession(ctx, updated); err != nil {
+			c.log.Err(err).Msg("Failed to save updated rur")
+			c.lastRURSave.CompareAndSwap(now, last)
+		}
+	}()
 }

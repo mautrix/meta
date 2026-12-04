@@ -636,6 +636,9 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 			_ = response.Body.Close()
 		}
 	}()
+	if observer, ok := c.parent.(responseObserver); ok && response != nil {
+		observer.HandleResponse(response)
+	}
 	if err != nil {
 		if response != nil && (errors.Is(err, ErrChallengeRequired) || errors.Is(err, ErrCheckpointRequired)) {
 			// Keep checkpoint cookies without rotating the proxy. http.Client.Do
@@ -648,9 +651,6 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		}
 		c.UpdateProxy(ctx, fmt.Sprintf("http request error: %v", err.Error()))
 		return nil, nil, fmt.Errorf("%w: %w", ErrRequestFailed, err)
-	}
-	if observer, ok := c.parent.(responseObserver); ok {
-		observer.HandleResponse(response)
 	}
 	responseBody, readErr := io.ReadAll(response.Body)
 	if response.StatusCode == http.StatusTooManyRequests {

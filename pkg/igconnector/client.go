@@ -99,20 +99,22 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 
 var _ bridgev2.NetworkAPI = (*IGClient)(nil)
 
+func (ic *IGClient) saveNativeSession(ctx context.Context, session *types.InstagramNativeSession) error {
+	ic.LoginMeta.InstagramNativeSession = session
+	return ic.UserLogin.Save(ctx)
+}
+
 func (ic *IGClient) ensureIGClient() {
 	if ic.LoginMeta.Cookies != nil && ic.Client == nil && ic.LoginMeta.Platform == types.Instagram {
 		ic.LoginMeta.Cookies.Platform = ic.LoginMeta.Platform
 		ic.Client = instameow.NewClient(instameow.ClientParams{
-			Cookies:       ic.LoginMeta.Cookies,
-			Log:           ic.UserLogin.Log.With().Str("component", "instameow").Logger(),
-			Settings:      ic.Main.Bridge.GetHTTPClientSettings(),
-			EventHandler:  ic.handleIGEvent,
-			DisableTyping: ic.Main.Config.DisableTyping,
-			NativeSession: ic.LoginMeta.InstagramNativeSession,
-			SaveNativeSession: func(ctx context.Context, session *types.InstagramNativeSession) error {
-				ic.LoginMeta.InstagramNativeSession = session
-				return ic.UserLogin.Save(ctx)
-			},
+			Cookies:           ic.LoginMeta.Cookies,
+			Log:               ic.UserLogin.Log.With().Str("component", "instameow").Logger(),
+			Settings:          ic.Main.Bridge.GetHTTPClientSettings(),
+			EventHandler:      ic.handleIGEvent,
+			DisableTyping:     ic.Main.Config.DisableTyping,
+			NativeSession:     ic.LoginMeta.InstagramNativeSession,
+			SaveNativeSession: ic.saveNativeSession,
 
 			LogRedactedLoginResponses: ic.Main.Config.LogRedactedLoginResponses,
 		})
