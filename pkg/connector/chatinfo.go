@@ -261,6 +261,7 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 		chatInfo.Members.PowerLevels = &bridgev2.PowerLevelOverrides{
 			EventsDefault: ptr.Ptr(powerAdmin),
 			Events: map[event.Type]int{
+				event.EventEncrypted:            powerDefault,
 				event.EventReaction:             powerDefault,
 				event.EventRedaction:            powerDefault,
 				event.EventUnstablePollResponse: powerDefault,
