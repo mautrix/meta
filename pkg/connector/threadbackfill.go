@@ -39,8 +39,6 @@ func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context) error {
 	if err := m.Client.WaitForInitialThreadRange(ctx, syncGroup); err != nil {
 		return err
 	}
-	m.threadBackfillPaging.Add(1)
-	defer m.threadBackfillPaging.Add(-1)
 	batchCount := 0
 	for {
 		keyStore := m.Client.GetSyncGroupKeyStore(syncGroup)
@@ -87,8 +85,6 @@ func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context) error {
 }
 
 func (m *MetaClient) runThreadBackfill(ctx context.Context) error {
-	m.threadBackfillPaging.Add(1)
-	defer m.threadBackfillPaging.Add(-1)
 	log := zerolog.Ctx(ctx)
 	delay := m.Main.Config.ThreadBackfill.BatchDelay
 	batchLimit := m.Main.Config.ThreadBackfill.BatchCount
