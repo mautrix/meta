@@ -35,13 +35,13 @@ func (m *MetaClient) resetMessengerBackfill(ctx context.Context, portalKey netwo
 func (m *MetaClient) storeThreadCutover(ctx context.Context, cutover *table.LSCreateOpenToE2EEThreadLink) error {
 	var reopened bool
 	err := m.Main.DB.DoTxn(ctx, nil, func(ctx context.Context) error {
-		previous, err := m.Main.DB.GetOpenThreadKey(ctx, m.UserLogin.ID, cutover.ArmadilloThreadID)
+		previous, previousShowHistory, err := m.Main.DB.GetOpenThreadKey(ctx, m.UserLogin.ID, cutover.ArmadilloThreadID)
 		if err != nil {
 			return err
 		}
 		if err = m.Main.DB.PutThreadCutover(ctx, m.UserLogin.ID, cutover.ArmadilloThreadID, cutover.OpenThreadID, cutover.ShowOpenMessageHistory); err != nil {
 			return err
-		} else if previous == cutover.OpenThreadID {
+		} else if previous == cutover.OpenThreadID && (previousShowHistory || !cutover.ShowOpenMessageHistory) {
 			return nil
 		}
 		portal, err := m.Main.Bridge.DB.Portal.GetByIDWithUncertainReceiver(ctx, m.makeFBPortalKey(cutover.ArmadilloThreadID, table.UNKNOWN_THREAD_TYPE))
