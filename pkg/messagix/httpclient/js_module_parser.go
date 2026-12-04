@@ -117,6 +117,8 @@ func (m *ModuleParser) Load(ctx context.Context, page string) error {
 		return ErrUserIDIsZero
 	}
 
+	captureOffMsysFlags(*m.log, page, htmlData)
+
 	doc, err := html.Parse(bytes.NewReader(htmlData))
 	if err != nil {
 		return fmt.Errorf("messagix-moduleparser: failed to parse doc string: %w", err)
@@ -404,4 +406,25 @@ func (m *ModuleParser) findLinkTags(n *html.Node) []LinkTag {
 		linkTags[i] = t.(LinkTag)
 	}
 	return linkTags
+}
+
+var captureQexRegex = regexp.MustCompile(`"(3926|2933|2960|848|3934|3985|5448)":\{"r":([^,}]*)`)
+var captureGkxRegex = regexp.MustCompile(`"(9575|9584|26386|22843)":\{"result":([a-z]+)`)
+
+func captureOffMsysFlags(log zerolog.Logger, page string, htmlData []byte) {
+	flags := map[string]string{}
+	for _, match := range captureQexRegex.FindAllSubmatch(htmlData, -1) {
+		flags["qex_"+string(match[1])] = string(match[2])
+	}
+	for _, match := range captureGkxRegex.FindAllSubmatch(htmlData, -1) {
+		flags["gkx_"+string(match[1])] = string(match[2])
+	}
+	log.Debug().
+		Str("page", page).
+		Any("flags", flags).
+		Bool("has_open_uqpp_query", bytes.Contains(htmlData, []byte("FBMessengerOpenUQPPDeltasQuery"))).
+		Bool("has_open_mailbox_query", bytes.Contains(htmlData, []byte("FBMessengerOpenMailboxQuery"))).
+		Bool("has_wmi_ignition", bytes.Contains(htmlData, []byte("WmiMessengerOpenIgnition"))).
+		Int("page_len", len(htmlData)).
+		Msg("Capture: Messenger off-MSYS flags")
 }
