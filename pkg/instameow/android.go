@@ -109,9 +109,7 @@ func (c *Client) RemoveGroupAvatar(ctx context.Context, threadID string) error {
 
 func (c *Client) buildAndroidHeaders() http.Header {
 	if c.mobileSession.Load() != nil {
-		h := c.instagramAccountManagerHeaders()
-		h.Set("x-pigeon-session-id", c.pigeonSessionID)
-		return h
+		return c.instagramAccountManagerHeaders()
 	}
 	h := http.Header{}
 	h.Set("authorization", c.http.GetRUploadToken())
