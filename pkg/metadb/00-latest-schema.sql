@@ -1,4 +1,4 @@
--- v0 -> v19 (compatible with v11+): Latest schema
+-- v0 -> v20 (compatible with v11+): Latest schema
 CREATE TABLE meta_thread (
     parent_key BIGINT NOT NULL,
     thread_key BIGINT NOT NULL,
@@ -160,3 +160,16 @@ CREATE TABLE meta_messenger_login_device (
     CONSTRAINT meta_messenger_login_device_user_fkey FOREIGN KEY (bridge_id, user_mxid)
         REFERENCES "user" (bridge_id, mxid) ON DELETE CASCADE ON UPDATE CASCADE
 );
+
+CREATE TABLE meta_instagram_item (
+    bridge_id  TEXT NOT NULL,
+    login_id   TEXT NOT NULL,
+    thread_id  TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    item_id    TEXT NOT NULL,
+
+    PRIMARY KEY (bridge_id, login_id, message_id),
+    CONSTRAINT meta_instagram_item_user_login_fkey FOREIGN KEY (bridge_id, login_id)
+        REFERENCES user_login (bridge_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+);
+CREATE UNIQUE INDEX meta_instagram_item_item_idx ON meta_instagram_item (bridge_id, login_id, thread_id, item_id);
