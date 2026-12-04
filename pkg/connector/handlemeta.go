@@ -315,9 +315,11 @@ func (m *MetaClient) fetchInbox(ctx context.Context) {
 	m.inboxFetchRunning = true
 	go func() {
 		for {
-			zerolog.Ctx(ctx).Debug().Msg("Sync transaction had no events while live messages are missing, fetching inbox")
-			if err := m.Client.SendInitialThreadFetch(ctx); err != nil {
-				zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch inbox")
+			if m.threadBackfillPaging.Load() == 0 {
+				zerolog.Ctx(ctx).Debug().Msg("Sync transaction had no events while live messages are missing, fetching inbox")
+				if err := m.Client.SendInitialThreadFetch(ctx); err != nil {
+					zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch inbox")
+				}
 			}
 			m.inboxFetchLock.Lock()
 			if !m.inboxFetchQueued {
