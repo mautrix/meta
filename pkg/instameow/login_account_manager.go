@@ -120,9 +120,6 @@ func (c *Client) instagramAccountManagerHeaders() http.Header {
 	if session.SHBTS != "" {
 		headers.Set("ig-u-shbts", session.SHBTS)
 	}
-	if session.DirectRegionHint != "" {
-		headers.Set("ig-u-ig-direct-region-hint", session.DirectRegionHint)
-	}
 	headers.Set("x-ig-www-claim", session.WWWClaim)
 	headers.Set("x-mid", cmp.Or(session.Device.MachineID, c.cookies.Get(cookies.IGCookieMachineID)))
 	return headers

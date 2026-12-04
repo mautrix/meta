@@ -1,6 +1,7 @@
 package instameow
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -14,6 +15,44 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
+
+func (c *Client) ensureRegionHint(ctx context.Context) {
+	session := c.GetInstagramNativeSession()
+	if session == nil || session.Authorization == "" || session.DirectRegionHint != "" {
+		return
+	}
+	body, err := c.makeIGraphQLRequest(ctx, "IGRealtimeRegionHintQuery", "xdt_igd_msg_region", struct{}{})
+	if err != nil {
+		c.log.Warn().Err(err).Msg("Failed to fetch region hint")
+		return
+	}
+	var resp struct {
+		Data struct {
+			Region struct {
+				Region string `json:"region"`
+			} `json:"xdt_igd_msg_region"`
+		} `json:"data"`
+	}
+	if err = json.Unmarshal(body, &resp); err != nil {
+		c.log.Warn().Err(err).Msg("Failed to parse region hint response")
+		return
+	} else if resp.Data.Region.Region == "" {
+		c.log.Debug().Msg("Region hint response didn't include a region")
+		return
+	}
+	session = c.GetInstagramNativeSession()
+	if session == nil {
+		return
+	}
+	session.DirectRegionHint = resp.Data.Region.Region
+	c.SetInstagramNativeSession(session)
+	if c.saveNativeSession != nil {
+		if err = c.saveNativeSession(ctx, session); err != nil {
+			c.log.Err(err).Msg("Failed to save region hint")
+		}
+	}
+	c.log.Debug().Str("region_hint", session.DirectRegionHint).Msg("Fetched region hint")
+}
 
 func (c *Client) nativeSocketHeaders() http.Header {
 	session := c.mobileSession.Load()

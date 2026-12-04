@@ -98,6 +98,7 @@ func (c *Client) Connect(ctx context.Context) {
 		}
 	}
 
+	c.ensureRegionHint(ctx)
 	c.connected.Clear()
 	c.socketStopped.Clear()
 	defer c.socketStopped.Set()
