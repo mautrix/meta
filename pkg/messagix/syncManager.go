@@ -218,6 +218,7 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		Any("database_id", payload.Database).
 		Any("payload", string(jsonPayload)).
 		Strs("response_table_fields", tbl.NonNilFields()).
+		Any("ls_region_hints", tbl.LSSetRegionHint).
 		Msg("Synced database")
 	// TODO remove this after confirming there's nothing useful
 	sm.client.HandleEvent(ctx, tbl)

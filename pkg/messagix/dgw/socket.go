@@ -552,6 +552,7 @@ func (s *Socket) getConnURL() string {
 		query.Add("x-dgw-app-stream-group", s.AppStreamGroup)
 	}
 
+	s.Log.Debug().Str("region_hint", s.RegionHint).Bool("facebook", s.Facebook).Msg("Building DGW connect URL")
 	encodedQuery := query.Encode()
 	return s.WSURL + "?" + encodedQuery
 }
