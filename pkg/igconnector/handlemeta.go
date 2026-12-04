@@ -47,6 +47,7 @@ const (
 	MetaCookieRemoved         status.BridgeStateErrorCode = "meta-cookie-removed"
 	MetaUserIDIsZero          status.BridgeStateErrorCode = "meta-user-id-is-zero"
 	NativeIGMissingUserID     status.BridgeStateErrorCode = "ig-connect-missing-user-id"
+	NativeIGMissingSession    status.BridgeStateErrorCode = "ig-connect-missing-native-session"
 	MetaRedirectedToLoginPage status.BridgeStateErrorCode = "meta-redirected-to-login"
 	MetaNotLoggedIn           status.BridgeStateErrorCode = "meta-not-logged-in"
 	MetaConnectError          status.BridgeStateErrorCode = "meta-connect-error"
@@ -71,6 +72,7 @@ func init() {
 		MetaRedirectedToLoginPage: "Logged out, please relogin to continue",
 		MetaNotLoggedIn:           "Logged out, please relogin to continue",
 		NativeIGMissingUserID:     "Logged out, please relogin to continue",
+		NativeIGMissingSession:    "Logged out, please relogin to continue",
 		IGAccountSuspended:        "Logged out, please check the Instagram website to continue",
 		IGChallengeRequired:       "Challenge required, please check the Instagram website to continue",
 		IGConsentRequired:         "Consent required, please check the Instagram website to continue",
@@ -134,11 +136,13 @@ func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientE
 			ic.UserLogin.Log.Debug().Err(evt.Error).Msg("Doing full reconnect after connection was unauthorized")
 			retErr = fmt.Errorf("connection unauthorized; doing full reconnect")
 			go ic.FullReconnect(false, true)
-		} else if dgw.IsUnauthorized(evt.Error) || errors.Is(evt.Error, instameow.ErrUserIDMissing) {
+		} else if dgw.IsUnauthorized(evt.Error) || errors.Is(evt.Error, instameow.ErrUserIDMissing) || errors.Is(evt.Error, instameow.ErrNativeStreamSessionMissing) {
 			stateEvt = status.StateBadCredentials
 			errCode = DGWConnectionUnauthorized
 			if errors.Is(evt.Error, instameow.ErrUserIDMissing) {
 				errCode = NativeIGMissingUserID
+			} else if errors.Is(evt.Error, instameow.ErrNativeStreamSessionMissing) {
+				errCode = NativeIGMissingSession
 			}
 			retErr = fmt.Errorf("connection unauthorized; stop reconnects")
 			ic.permanentErrored.Store(true)

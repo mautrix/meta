@@ -187,14 +187,16 @@ func (c *Client) connectMQTTBypassSocket(ctx context.Context) {
 	if errors.Is(err, dgw.ErrSocketAlreadyOpen) {
 		return
 	}
-	if err != nil {
+	if errors.Is(err, ErrNativeStreamSessionMissing) {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("MQTT bypass socket can't connect")
+	} else if err != nil {
 		zerolog.Ctx(ctx).Debug().Err(err).Msg("MQTT bypass socket connection lost")
 	}
 
 	c.mqttBypassConnectLock.Lock()
 	if c.mqttBypassSocket.Load() == nil || c.mqttBypassSocket.CompareAndSwap(sock, nil) {
 		// Let anything waiting for the connection fail immediately when unauthorized
-		if dgw.IsUnauthorized(err) {
+		if dgw.IsUnauthorized(err) || errors.Is(err, ErrNativeStreamSessionMissing) {
 			c.mqttBypassConnected.Set()
 		} else {
 			c.mqttBypassConnected.Clear()
