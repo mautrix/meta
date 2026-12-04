@@ -109,13 +109,20 @@ func newInstagramAccountManagerToken(session *instagramMobileSession) instagramA
 func (c *Client) instagramAccountManagerHeaders() http.Header {
 	session := c.mobileSession.Load()
 	headers := c.nativeHeaders(session.Device)
+	headers.Del("x-pigeon-session-id")
 	headers.Set("authorization", session.Authorization)
 	headers.Set("ig-u-ds-user-id", session.UserID)
 	headers.Set("ig-intended-user-id", session.UserID)
 	headers.Set("ig-u-rur", session.RUR)
-	headers.Set("ig-u-shbid", session.SHBID)
-	headers.Set("ig-u-shbts", session.SHBTS)
-	headers.Set("ig-u-ig-direct-region-hint", session.DirectRegionHint)
+	if session.SHBID != "" {
+		headers.Set("ig-u-shbid", session.SHBID)
+	}
+	if session.SHBTS != "" {
+		headers.Set("ig-u-shbts", session.SHBTS)
+	}
+	if session.DirectRegionHint != "" {
+		headers.Set("ig-u-ig-direct-region-hint", session.DirectRegionHint)
+	}
 	headers.Set("x-ig-www-claim", session.WWWClaim)
 	headers.Set("x-mid", cmp.Or(session.Device.MachineID, c.cookies.Get(cookies.IGCookieMachineID)))
 	return headers

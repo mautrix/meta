@@ -18,6 +18,7 @@ package mediadl
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
@@ -52,6 +54,11 @@ func SetHTTP(settings exhttp.ClientSettings) {
 			return http.ErrUseLastResponse
 		}
 		return nil
+	}
+	if httpclient.DisableTLSVerification {
+		mediaHTTPClient.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
+			InsecureSkipVerify: true,
+		}
 	}
 	if oldClient != nil {
 		oldClient.CloseIdleConnections()

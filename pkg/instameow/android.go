@@ -132,6 +132,8 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 		h.Set("x-root-field-name", rootFieldName)
 	}
 	h.Set("x-graphql-client-library", "pando")
+	h.Set("x-client-doc-id", graphQLDoc.ClientDocID)
+	h.Set("x-pigeon-session-id", c.pigeonSessionID)
 	h.Set("x-fb-http-engine", "Tigon/MNS/TCP")
 
 	graphQLUrl := c.GetEndpoint("i_graphql")
