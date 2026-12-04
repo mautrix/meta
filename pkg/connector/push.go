@@ -200,12 +200,16 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 		if err != nil {
 			return fmt.Errorf("failed to request thread for push message %s: %w", msgID, err)
 		}
+		timeout := time.After(20 * time.Second)
+	Loop:
 		for part == nil && err == nil {
 			select {
 			case evt := <-evtChan:
 				if !evt.isProcessing {
 					part, err = m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID))
 				}
+			case <-timeout:
+				break Loop
 			case <-ctx.Done():
 				return fmt.Errorf("push message %s wasn't bridged after requesting thread: %w", msgID, ctx.Err())
 			}
