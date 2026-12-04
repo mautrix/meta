@@ -40,7 +40,7 @@ func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slide
 	wait := make(chan struct{})
 	waitPtr := &wait
 	if ic.waitMailboxProcessed.Swap(waitPtr) != nil {
-		zerolog.Ctx(ctx).Warn().Msg("Mailbox processing already in progress, skipping")
+		zerolog.Ctx(ctx).Warn().Msg("Mailbox processing already in progress")
 	}
 	done := func() {
 		ic.waitMailboxProcessed.CompareAndSwap(waitPtr, nil)
