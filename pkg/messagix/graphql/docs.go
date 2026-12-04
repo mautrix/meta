@@ -69,6 +69,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "LSPlatformGraphQLLightspeedRequestForIGDQuery",
 		SlowQuery:    true,
 	},
+	"FBMessengerOpenMailboxQuery": {
+		DocID:        "27131407876551703",
+		FriendlyName: "FBMessengerOpenMailboxQuery",
+	},
 	"MAWCatQuery": {
 		DocID:        "29559957360285299",
 		FriendlyName: "MAWCatQuery",
