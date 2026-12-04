@@ -96,7 +96,7 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 		AppID:      c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		UserID:     c.configs.BrowserConfigTable.PolarisViewer.ID,
 		DeviceID:   c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
-		OnConnect: func(ctx context.Context, fatalError func(error)) error {
+		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
 			connect := &mqttbypass.ConnectRequest{
 				DeviceId:     c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
 				Subscription: &mqttbypass.SubscribeRequest{Topics: []string{}},
@@ -128,7 +128,10 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 			if err != nil {
 				return err
 			}
-			stream, err := c.mqttBypassSocket.EstablishStream(ctx, dgw.StreamInit{
+			if expectedSocket := c.mqttBypassSocket; s != expectedSocket {
+				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
+			}
+			stream, err := s.EstablishStream(ctx, dgw.StreamInit{
 				InitPayload:  payload,
 				FrameHandler: c.handleMQTTBypassFrame,
 				OnClose: func() {
