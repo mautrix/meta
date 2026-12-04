@@ -337,15 +337,16 @@ func (m *MetaNativeLogin) submitWebCredentials(
 			return nil, errInstagramWebCheckpointCAPTCHA
 		} else if errors.Is(err, instameow.ErrInstagramWebLoginRejected) {
 			m.clearCAAFallback()
-			if step, err := m.tryNativeLogin(ctx); step != nil || err != nil {
-				return step, err
+			step, instructions, nativeErr := m.tryNativeLogin(ctx)
+			if step != nil || nativeErr != nil {
+				return step, nativeErr
 			}
 			m.webLoginRejections++
 			if m.webLoginRejections > 1 {
 				m.User.Log.Info().Err(err).Msg("Instagram rejected web login again, handing login to client webview")
 				return m.instagramWebLoginStep(), nil
 			}
-			return instagramCredentialsStep(msgStepCredentialsLoginRejectedInstructions.Message()), nil
+			return instagramCredentialsStep(instructions), nil
 		} else if errors.Is(err, instameow.ErrInstagramWebCredentialsRejected) {
 			m.clearCAAFallback()
 			return instagramCredentialsStep(
@@ -517,8 +518,9 @@ func (m *MetaNativeLogin) handleWebAuthPlatformResult(ctx context.Context, step 
 	} else if errors.Is(err, instameow.ErrInstagramWebLoginRejected) {
 		m.clearCAAFallback()
 		m.webTwoFactor = nil
-		if step, err := m.tryNativeLogin(ctx); step != nil || err != nil {
-			return step, err
+		nativeStep, instructions, nativeErr := m.tryNativeLogin(ctx)
+		if nativeStep != nil || nativeErr != nil {
+			return nativeStep, nativeErr
 		}
 		m.webLoginRejections++
 		if m.webLoginRejections > 1 {
@@ -526,7 +528,7 @@ func (m *MetaNativeLogin) handleWebAuthPlatformResult(ctx context.Context, step 
 			return m.instagramWebLoginStep(), nil
 		}
 		m.User.Log.Info().Err(err).Msg("Instagram rejected web login after AuthPlatform, asking for credentials again")
-		return instagramCredentialsStep(msgStepCredentialsLoginRejectedInstructions.Message()), nil
+		return instagramCredentialsStep(instructions), nil
 	} else if errors.Is(err, instameow.ErrInstagramPasskeyRequired) {
 		return nil, errInstagramPasskeyRequired
 	} else if errors.Is(err, instameow.ErrInstagramWebCheckpointCAPTCHA) {
@@ -550,11 +552,11 @@ func (m *MetaNativeLogin) handleWebAuthPlatformResult(ctx context.Context, step 
 	return m.continueWebAccountManager(ctx, nil)
 }
 
-func (m *MetaNativeLogin) tryNativeLogin(ctx context.Context) (*bridgev2.LoginStep, error) {
+func (m *MetaNativeLogin) tryNativeLogin(ctx context.Context) (*bridgev2.LoginStep, l10n.Message, error) {
 	identifier, password := m.webIdentifier, m.webPassword
 	webClient := m.client
 	if m.webLoginRejections > 0 || webClient == nil || identifier == "" || password == "" {
-		return nil, nil
+		return nil, msgStepCredentialsLoginRejectedInstructions.Message(), nil
 	}
 	m.nativeLogin = true
 	_, err := m.start(ctx, l10n.Message{})
@@ -568,10 +570,10 @@ func (m *MetaNativeLogin) tryNativeLogin(ctx context.Context) (*bridgev2.LoginSt
 	if err == nil && (step == nil || (step.StepID != loginStepIDCAAPassword && step.StepID != loginStepIDCAADialog)) {
 		m.User.Log.Info().Msg("Instagram rejected web login, continuing with native login")
 		m.caaIdentifier = identifier
-		if step != nil {
-			return step, nil
+		if step == nil {
+			step, err = m.continueCAAFallback(ctx, nil)
 		}
-		return m.continueCAAFallback(ctx, nil)
+		return step, l10n.Message{}, err
 	}
 	m.nativeLogin = false
 	m.client = webClient
@@ -579,16 +581,19 @@ func (m *MetaNativeLogin) tryNativeLogin(ctx context.Context) (*bridgev2.LoginSt
 		m.transport.SetFingerprint("chrome")
 	}
 	if errors.Is(err, bridgev2.ErrLoginStepCancelled) {
-		return nil, bridgev2.ErrLoginStepCancelled
+		return nil, l10n.Message{}, bridgev2.ErrLoginStepCancelled
 	} else if ctx.Err() != nil {
-		return nil, wrapInstagramRespError(ctx.Err())
+		return nil, l10n.Message{}, wrapInstagramRespError(ctx.Err())
 	}
 	stepID := ""
 	if step != nil {
 		stepID = step.StepID
 	}
 	m.User.Log.Info().Err(err).Str("step_id", stepID).Msg("Instagram rejected native login too, continuing with web login")
-	return nil, nil
+	if stepID == loginStepIDCAADialog && !step.Instructions.IsLocalizable() {
+		return nil, step.Instructions, nil
+	}
+	return nil, msgStepCredentialsLoginRejectedInstructions.Message(), nil
 }
 
 func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
