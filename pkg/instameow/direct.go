@@ -25,6 +25,9 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/google/uuid"
+	"go.mau.fi/util/ptr"
+
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -32,20 +35,23 @@ import (
 
 var ErrNoNativeSession = errors.New("no native Instagram session")
 
+const (
+	directInboxThreadLimit  = 15
+	directInboxMessageLimit = 5
+	directThreadPageLimit   = 20
+)
+
 type directErrorResponse struct {
 	Message string `json:"message"`
 }
 
-func (c *Client) FetchInbox(ctx context.Context, cursor string, limit, messageLimit int) (*directtypes.InboxResponse, error) {
-	query := url.Values{}
-	if limit > 0 {
-		query.Set("limit", strconv.Itoa(limit))
-	}
-	if messageLimit > 0 {
-		query.Set("thread_message_limit", strconv.Itoa(messageLimit))
-	}
-	if cursor != "" {
-		query.Set("cursor", cursor)
+func (c *Client) FetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
+	query := url.Values{
+		"include_old_mrs":             {"false"},
+		"igd_request_log_tracking_id": {uuid.NewString()},
+		"thread_message_limit":        {strconv.Itoa(directInboxMessageLimit)},
+		"limit":                       {strconv.Itoa(directInboxThreadLimit)},
+		"fetch_reason":                {"initial_snapshot"},
 	}
 	var resp directtypes.InboxResponse
 	if err := c.makeDirectRequest(ctx, "direct_v2/inbox/", query, &resp); err != nil {
@@ -56,27 +62,122 @@ func (c *Client) FetchInbox(ctx context.Context, cursor string, limit, messageLi
 	return &resp, nil
 }
 
-func (c *Client) FetchThread(ctx context.Context, threadID, cursor string, limit int) (*directtypes.Thread, error) {
-	if threadID == "" {
+type inboxPageVariables struct {
+	Folder               string                 `json:"folder"`
+	ClientInputParams    inboxClientInputParams `json:"client_input_params"`
+	FieldsToSkip         []string               `json:"fields_to_skip"`
+	UseSchematizedQuery  bool                   `json:"use_schematized_query"`
+	DeferInboxUserFields bool                   `json:"defer_inbox_user_fields"`
+	SkipInboxUserFields  bool                   `json:"skip_inbox_user_fields"`
+	IncludeOldMRsExist   bool                   `json:"include_old_mrs_exist"`
+}
+
+type inboxClientInputParams struct {
+	CursorThreadV2ID              *string `json:"cursor_thread_v2_id_str"`
+	CursorTimestampSeconds        *string `json:"cursor_timestamp_seconds_str"`
+	CursorRelevancyScore          *int64  `json:"cursor_relevancy_score"`
+	PrevCursorV2                  any     `json:"prev_cursor_v2"`
+	ThreadLimit                   int     `json:"thread_limit"`
+	ThreadMessageLimit            int     `json:"thread_message_limit"`
+	FetchReason                   string  `json:"fetch_reason"`
+	Folder                        string  `json:"folder"`
+	IGInboxFolder                 any     `json:"ig_inbox_folder"`
+	InboxMode                     any     `json:"inbox_mode"`
+	SortOrder                     any     `json:"sort_order"`
+	SelectedFilter                any     `json:"selected_filter"`
+	SelectedFilterJSON            any     `json:"selected_filter_json"`
+	MessageRequestSelectedFilters any     `json:"message_request_selected_filters"`
+	CustomFolderID                any     `json:"custom_folder_id_str"`
+	ThreadAgeLimitDays            any     `json:"thread_age_limit_days"`
+	IncludeOldMRs                 bool    `json:"include_old_mrs"`
+	IsInboxIAEnabled              bool    `json:"is_inbox_ia_enabled"`
+	IGDRequestLogTrackingID       string  `json:"igd_request_log_tracking_id"`
+}
+
+func (c *Client) FetchInboxPage(ctx context.Context, cursor *directtypes.InboxCursor) (*directtypes.InboxPage, error) {
+	params := inboxClientInputParams{
+		ThreadLimit:             directInboxThreadLimit,
+		ThreadMessageLimit:      directInboxMessageLimit,
+		FetchReason:             "manual_refresh",
+		Folder:                  "INBOX",
+		IGDRequestLogTrackingID: uuid.NewString(),
+	}
+	if cursor != nil {
+		params.FetchReason = "page_scroll"
+		params.CursorThreadV2ID = ptr.Ptr(strconv.FormatInt(cursor.ThreadV2ID, 10))
+		params.CursorTimestampSeconds = ptr.Ptr(strconv.FormatInt(cursor.TimestampSeconds, 10))
+		params.CursorRelevancyScore = ptr.Ptr(cursor.RelevancyScore)
+	}
+	var resp struct {
+		Inbox *directtypes.PandoInbox `json:"ig_direct_get_inbox"`
+	}
+	err := c.makeDirectPandoRequest(ctx, "IGDirectGetInboxQuery", "ig_direct_get_inbox", &inboxPageVariables{
+		Folder:            "INBOX",
+		ClientInputParams: params,
+	}, &resp)
+	if err != nil {
+		return nil, err
+	} else if resp.Inbox == nil {
+		return nil, errors.New("inbox missing from response")
+	}
+	return resp.Inbox.Parse()
+}
+
+type threadPageVariables struct {
+	MinUQSeqID       int64   `json:"min_uq_seq_id"`
+	MessageLimit     int     `json:"message_limit"`
+	PrevCursorItemID *string `json:"prev_cursor_item_id"`
+	IGThreadID       string  `json:"ig_thread_id"`
+}
+
+func (c *Client) FetchThreadPage(ctx context.Context, igThreadID string, minSeqID int64, beforeItemID string) (*directtypes.ThreadPage, error) {
+	if igThreadID == "" {
 		return nil, errors.New("thread ID is empty")
 	}
-	query := url.Values{"visual_message_return_type": {"unseen"}}
-	if limit > 0 {
-		query.Set("limit", strconv.Itoa(limit))
+	vars := &threadPageVariables{
+		MinUQSeqID:   minSeqID,
+		MessageLimit: directThreadPageLimit,
+		IGThreadID:   igThreadID,
 	}
-	if cursor != "" {
-		query.Set("cursor", cursor)
-		query.Set("direction", "older")
+	if beforeItemID != "" {
+		vars.PrevCursorItemID = &beforeItemID
 	}
-	var resp directtypes.ThreadResponse
-	if err := c.makeDirectRequest(ctx, "direct_v2/threads/"+url.PathEscape(threadID)+"/", query, &resp); err != nil {
+	var resp struct {
+		Thread *directtypes.PandoThread `json:"ig_direct_get_thread_and_messages"`
+	}
+	err := c.makeDirectPandoRequest(ctx, "IGDirectGetThreadAndPaginatedMessageListQuery", "ig_direct_get_thread_and_messages", vars, &resp)
+	if err != nil {
 		return nil, err
-	} else if resp.Status != "ok" {
-		return nil, fmt.Errorf("unexpected thread response status %q", resp.Status)
 	} else if resp.Thread == nil {
 		return nil, errors.New("thread missing from response")
 	}
-	return resp.Thread, nil
+	return resp.Thread.Parse()
+}
+
+func (c *Client) makeDirectPandoRequest(ctx context.Context, docName, rootField string, variables, into any) error {
+	if c == nil {
+		return ErrClientIsNil
+	} else if session := c.GetInstagramNativeSession(); session == nil || session.Authorization == "" {
+		return ErrNoNativeSession
+	}
+	body, err := c.makeIGraphQLRequest(ctx, docName, rootField, variables)
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return fmt.Errorf("failed to parse %s response: %w", docName, err)
+	} else if len(resp.Errors) > 0 {
+		return fmt.Errorf("%s returned an error: %s", docName, resp.Errors[0].Message)
+	} else if err = json.Unmarshal(resp.Data, into); err != nil {
+		return fmt.Errorf("failed to parse %s data: %w", docName, err)
+	}
+	return nil
 }
 
 func (c *Client) makeDirectRequest(ctx context.Context, path string, query url.Values, into any) error {
