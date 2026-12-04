@@ -103,6 +103,7 @@ func (c *Client) Connect(ctx context.Context) {
 	defer c.socketStopped.Set()
 	c.streamControllerStopped.Clear()
 	go c.connectStreamController(ctx)
+	go c.ensureRegionHint(ctx)
 	c.socketRetries = 0
 	sequentialFailures := 0
 	ctx = sock.Log.WithContext(ctx)

@@ -430,13 +430,6 @@ func (c *Client) updateMobileSessionHeaders(response *http.Response, state *mobi
 	}
 	if value := firstMobileResponseHeader(
 		response.Header,
-		"ig-set-ig-u-ig-direct-region-hint",
-		"ig-set-ig-u-direct-region-hint",
-	); value != "" {
-		session.DirectRegionHint = value
-	}
-	if value := firstMobileResponseHeader(
-		response.Header,
 		"x-ig-set-www-claim",
 		"ig-set-www-claim",
 	); value != "" {
