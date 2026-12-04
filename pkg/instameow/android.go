@@ -138,6 +138,8 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	h.Set("x-client-doc-id", graphQLDoc.ClientDocID)
 	h.Set("x-pigeon-session-id", c.pigeonSessionID)
 	h.Set("x-fb-http-engine", "Tigon/MNS/TCP")
+	h.Set("priority", "u=3, i")
+	h.Set("x-tigon-is-retry", "False")
 
 	graphQLUrl := c.GetEndpoint("i_graphql")
 
