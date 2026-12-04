@@ -49,10 +49,6 @@ type HTTPClient struct {
 	USDID                     string
 }
 
-type responseObserver interface {
-	HandleResponse(*http.Response)
-}
-
 type Client interface {
 	GetPlatform() types.Platform
 	GetLogger() *zerolog.Logger
@@ -636,9 +632,6 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 			_ = response.Body.Close()
 		}
 	}()
-	if observer, ok := c.parent.(responseObserver); ok && response != nil {
-		observer.HandleResponse(response)
-	}
 	if err != nil {
 		if response != nil && (errors.Is(err, ErrChallengeRequired) || errors.Is(err, ErrCheckpointRequired)) {
 			// Keep checkpoint cookies without rotating the proxy. http.Client.Do

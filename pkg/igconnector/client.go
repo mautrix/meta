@@ -383,21 +383,8 @@ func (ic *IGClient) Disconnect() {
 		(*stopChatBackfill)()
 	}
 	if cli := ic.Client; cli != nil {
-		ic.saveLatestNativeSession(cli)
 		cli.Disconnect()
 		ic.Client = nil
-	}
-}
-
-func (ic *IGClient) saveLatestNativeSession(cli *instameow.Client) {
-	session := cli.GetInstagramNativeSession()
-	if ic.Main.Bridge.Background || session == nil || ic.LoginMeta.InstagramNativeSession == nil || *session == *ic.LoginMeta.InstagramNativeSession {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ic.UserLogin.Log.WithContext(context.Background()), 5*time.Second)
-	defer cancel()
-	if err := ic.saveNativeSession(ctx, session); err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to save native Instagram session on disconnect")
 	}
 }
 
