@@ -72,6 +72,7 @@ type Reaction struct {
 	Reaction            string                   `json:"reaction,omitzero"`
 	ReactionTimestampMS jsontime.UnixMilliString `json:"reaction_timestamp_ms,omitzero"`
 	SenderFBID          int64                    `json:"sender_fbid,string,omitzero"`
+	AttachmentFBID      string                   `json:"attachment_fbid,omitzero"`
 }
 
 type MentionList []*Mention

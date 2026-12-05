@@ -85,9 +85,10 @@ type CreateReactionEvent struct {
 }
 
 type DeleteReactionEvent struct {
-	MessageID string            `json:"message_id"`
-	Reaction  Reaction          `json:"reaction"`
-	ActorFBID types.StringOrInt `json:"actor_fbid"`
+	MessageID      string            `json:"message_id"`
+	Reaction       Reaction          `json:"reaction"`
+	ActorFBID      types.StringOrInt `json:"actor_fbid"`
+	AttachmentFBID string            `json:"attachment_fbid"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }

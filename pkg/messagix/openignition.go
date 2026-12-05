@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/mdCoreSync"
+	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -105,20 +106,17 @@ func (c *Client) fetchOpenMailboxSeqID(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to fetch open mailbox: %w", err)
 	}
-	var resp struct {
-		Data struct {
-			Mailbox struct {
-				SeqID json.Number `json:"iris_inactive_subscription_uq_seq_id"`
-			} `json:"get_fb_mailbox_for_iris_subscription"`
-		} `json:"data"`
-	}
+	var resp graphql.Response[*slidetypes.MailboxResponse]
 	if err = json.Unmarshal(data, &resp); err != nil {
 		return 0, fmt.Errorf("failed to parse open mailbox response: %w", err)
+	} else if err = resp.AsError(); err != nil {
+		return 0, fmt.Errorf("open mailbox query failed: %w", err)
 	}
-	seqID, err := resp.Data.Mailbox.SeqID.Int64()
-	if err != nil || seqID <= 0 {
-		return 0, fmt.Errorf("open mailbox response has no seq ID: %q", resp.Data.Mailbox.SeqID)
+	mailbox := resp.Data.GetMailbox()
+	if mailbox == nil || mailbox.UQSeqID <= 0 {
+		return 0, fmt.Errorf("open mailbox response has no seq ID")
 	}
+	seqID := mailbox.UQSeqID
 	return seqID, nil
 }
 

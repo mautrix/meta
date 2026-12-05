@@ -62,6 +62,9 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 			IsUnsent:  true,
 		})
 	case *slidetypes.CreateReactionEvent:
+		if evt.Reaction.AttachmentFBID != "" {
+			return false, nil
+		}
 		tbl.LSUpsertReaction = append(tbl.LSUpsertReaction, &table.LSUpsertReaction{
 			ThreadKey:   threadKey,
 			TimestampMs: evt.Reaction.ReactionTimestampMS.UnixMilli(),
@@ -70,6 +73,9 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 			Reaction:    evt.Reaction.Reaction,
 		})
 	case *slidetypes.DeleteReactionEvent:
+		if evt.AttachmentFBID != "" {
+			return false, nil
+		}
 		tbl.LSDeleteReaction = append(tbl.LSDeleteReaction, &table.LSDeleteReaction{
 			ThreadKey: threadKey,
 			MessageId: evt.MessageID,
