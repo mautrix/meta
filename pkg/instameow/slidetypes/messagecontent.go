@@ -108,7 +108,7 @@ type Attachment struct {
 	IsSlideMessagingMediaAttachment string `json:"__isSlideMessagingMediaAttachment"`
 
 	AttachmentFBID           string `json:"attachment_fbid"`
-	AttachmentType           int    `json:"attachment_type"` // Not present for raven attachments
+	AttachmentType           any    `json:"attachment_type"` // Not present for raven attachments
 	AttachmentCDNURL         string `json:"attachment_cdn_url"`
 	AttachmentCDNFallbackURL string `json:"attachment_cdn_fallback_url"`
 	PreviewCDNURL            string `json:"preview_cdn_url"`
@@ -119,9 +119,7 @@ type Attachment struct {
 	// Only for videos
 	DashManifest string `json:"dash_manifest"`
 
-	AttachmentCDNURLMimeType   string            `json:"attachment_cdn_url_mime_type"`
 	AttachmentCDNURLExpiration types.StringOrInt `json:"attachment_cdn_url_expiration_timestamp_seconds"`
-	PreviewCDNURLMimeType      string            `json:"preview_cdn_url_mime_type"`
 	PreviewCDNURLExpiration    types.StringOrInt `json:"preview_cdn_url_expiration_timestamp_seconds"`
 	Filename                   string            `json:"filename"`
 	Filesize                   types.StringOrInt `json:"filesize"`
@@ -170,6 +168,9 @@ type AnimatedAttachment struct {
 type MessageContentAdminText struct {
 	IsReactionActionLog bool           `json:"is_reaction_action_log"`
 	TextFragments       []TextFragment `json:"text_fragments"`
+	XMAT                *struct {
+		Text string `json:"text"`
+	} `json:"xmat"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -307,6 +308,7 @@ type MessageContentUnknown map[string]any
 type MessageContentWrapper struct {
 	TypeName              string         `json:"__typename"`
 	IsSlideMessageContent string         `json:"__isSlideMessageContent"`
+	TextBody              string         `json:"text_body"`
 	Content               MessageContent `json:"-"`
 }
 

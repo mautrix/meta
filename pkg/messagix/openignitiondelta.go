@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/rs/zerolog"
 	"github.com/tidwall/gjson"
@@ -126,7 +125,7 @@ func addOpenNewMessage(tbl *table.LSTable, delta *slidetypes.Delta, evt *slidety
 	tbl.LSVerifyThreadExists = append(tbl.LSVerifyThreadExists, vte)
 
 	row := &table.LSInsertMessage{
-		Text:               gjson.GetBytes(delta.Raw, "message.content.text_body").Str,
+		Text:               msg.Content.TextBody,
 		ThreadKey:          threadKey,
 		TimestampMs:        msg.TimestampMS.UnixMilli(),
 		MessageId:          msg.MessageID,
@@ -163,21 +162,19 @@ func addOpenNewMessage(tbl *table.LSTable, delta *slidetypes.Delta, evt *slidety
 	case *slidetypes.MessageContentAnimatedMedia:
 		for i, gif := range content.AnimatedMedia {
 			tbl.LSInsertBlobAttachment = append(tbl.LSInsertBlobAttachment, &table.LSInsertBlobAttachment{
-				Filename:            "gif-" + gif.AttachmentFBID,
-				HasMedia:            true,
-				PlayableUrl:         gif.AttachmentMP4URL,
-				PlayableUrlMimeType: "video/mp4",
-				PreviewUrl:          gif.AttachmentWebpURL,
-				PreviewUrlMimeType:  "image/webp",
-				PreviewWidth:        int64(gif.PreviewWidth),
-				PreviewHeight:       int64(gif.PreviewHeight),
-				AttachmentIndex:     int64(i),
-				ThreadKey:           threadKey,
-				AttachmentType:      table.AttachmentTypeAnimatedImage,
-				TimestampMs:         row.TimestampMs,
-				MessageId:           row.MessageId,
-				AttachmentFbid:      gif.AttachmentFBID,
-				TitleText:           gif.TitleText,
+				Filename:        "gif-" + gif.AttachmentFBID,
+				HasMedia:        true,
+				PlayableUrl:     gif.AttachmentMP4URL,
+				PreviewUrl:      gif.AttachmentWebpURL,
+				PreviewWidth:    int64(gif.PreviewWidth),
+				PreviewHeight:   int64(gif.PreviewHeight),
+				AttachmentIndex: int64(i),
+				ThreadKey:       threadKey,
+				AttachmentType:  table.AttachmentTypeAnimatedImage,
+				TimestampMs:     row.TimestampMs,
+				MessageId:       row.MessageId,
+				AttachmentFbid:  gif.AttachmentFBID,
+				TitleText:       gif.TitleText,
 			})
 		}
 	case *slidetypes.MessageContentSticker:
@@ -185,9 +182,7 @@ func addOpenNewMessage(tbl *table.LSTable, delta *slidetypes.Delta, evt *slidety
 			row.StickerId, _ = strconv.ParseInt(content.StickerFBID, 10, 64)
 			tbl.LSInsertStickerAttachment = append(tbl.LSInsertStickerAttachment, &table.LSInsertStickerAttachment{
 				PlayableUrl:              content.AnimatedURL,
-				PlayableUrlMimeType:      "image/webp",
 				PreviewUrl:               content.PreviewURL,
-				PreviewUrlMimeType:       "image/png",
 				PreviewWidth:             int64(content.PreviewWidth),
 				PreviewHeight:            int64(content.PreviewHeight),
 				AccessibilitySummaryText: content.AltText,
@@ -203,7 +198,9 @@ func addOpenNewMessage(tbl *table.LSTable, delta *slidetypes.Delta, evt *slidety
 		}
 	case *slidetypes.MessageContentAdminText:
 		row.IsAdminMessage = true
-		row.Text = gjson.GetBytes(delta.Raw, "message.content.xmat.text").Str
+		if content.XMAT != nil {
+			row.Text = content.XMAT.Text
+		}
 	}
 	return nil
 }
@@ -214,29 +211,19 @@ func addOpenBlobs(tbl *table.LSTable, msg *table.LSInsertMessage, atts []*slidet
 	}
 }
 
-func openMimeType(cdnMimeType string) string {
-	if cdnMimeType == "" {
-		return ""
-	} else if cdnMimeType == "MP4" {
-		return "video/mp4"
-	}
-	return "image/" + strings.ToLower(cdnMimeType)
-}
-
 func openBlobRow(msg *table.LSInsertMessage, att *slidetypes.Attachment, attType table.AttachmentType, index int) *table.LSInsertBlobAttachment {
-	row := &table.LSInsertBlobAttachment{
+	return &table.LSInsertBlobAttachment{
 		Filename:                         att.Filename,
 		Filesize:                         int64(att.Filesize),
 		HasMedia:                         attType != table.AttachmentTypeFile,
 		PlayableUrl:                      att.AttachmentCDNURL,
 		PlayableUrlFallback:              att.AttachmentCDNFallbackURL,
 		PlayableUrlExpirationTimestampMs: int64(att.AttachmentCDNURLExpiration) * 1000,
-		PlayableUrlMimeType:              cmp.Or(att.MimeType, openMimeType(att.AttachmentCDNURLMimeType)),
+		PlayableUrlMimeType:              att.MimeType,
 		DashManifest:                     att.DashManifest,
 		PreviewUrl:                       att.PreviewCDNURL,
 		PreviewUrlFallback:               att.PreviewCDNFallbackURL,
 		PreviewUrlExpirationTimestampMs:  int64(att.PreviewCDNURLExpiration) * 1000,
-		PreviewUrlMimeType:               openMimeType(att.PreviewCDNURLMimeType),
 		PreviewWidth:                     int64(att.PreviewWidth),
 		PreviewHeight:                    int64(att.PreviewHeight),
 		PlayableDurationMs:               int64(att.PlayableDurationMS),
@@ -247,11 +234,6 @@ func openBlobRow(msg *table.LSInsertMessage, att *slidetypes.Attachment, attType
 		MessageId:                        msg.MessageId,
 		AttachmentFbid:                   att.AttachmentFBID,
 	}
-	if attType == table.AttachmentTypeImage {
-		row.PlayableUrlMimeType = "image/jpeg"
-		row.PreviewUrlMimeType = "image/jpeg"
-	}
-	return row
 }
 
 func addOpenXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.XMAContent) {
@@ -281,7 +263,7 @@ func addOpenXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.
 	if img := xma.PreviewImage; img != nil {
 		row.PreviewUrl = img.URL
 		row.PreviewUrlFallback = img.FallbackURL
-		row.PreviewUrlMimeType = cmp.Or(img.MimeType, "image/jpeg")
+		row.PreviewUrlMimeType = img.MimeType
 		row.PreviewUrlLarge = img.URL
 		row.PreviewWidth = int64(img.Width)
 		row.PreviewHeight = int64(img.Height)
