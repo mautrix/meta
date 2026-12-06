@@ -11,6 +11,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/status"
+	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/util/l10n"
 	"go.mau.fi/util/shape"
@@ -210,6 +211,9 @@ func loginWithCookies(
 	if err != nil {
 		return nil, fmt.Errorf("failed to save new login: %w", err)
 	}
+	if nativeSession == nil {
+		conn.saveInstagramWebDevice(ctx, bridgeUser.MXID, c)
+	}
 	if beforeClientStart != nil {
 		beforeClientStart()
 	}
@@ -246,6 +250,22 @@ func loginWithCookies(
 			UserLogin:   ul,
 		},
 	}, nil
+}
+
+func (ic *IGConnector) saveInstagramWebDevice(ctx context.Context, userID id.UserID, c *cookies.Cookies) {
+	if ic.DB == nil || c == nil {
+		return
+	}
+	device := types.InstagramWebDevice{
+		MachineID: c.Get(cookies.IGCookieMachineID),
+		DeviceID:  c.Get(cookies.IGCookieDeviceID),
+	}
+	if device.MachineID == "" || device.DeviceID == "" {
+		return
+	}
+	if err := ic.DB.PutInstagramWebDevice(ctx, userID, device); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save Instagram web device")
+	}
 }
 
 func submitInstagramCookies(ctx context.Context, conn *IGConnector, user *bridgev2.User, strCookies map[string]string, nativeSession *types.InstagramNativeSession) (*bridgev2.LoginStep, error) {

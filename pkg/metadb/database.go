@@ -112,6 +112,31 @@ func (db *MetaDB) PutInstagramLoginDevice(ctx context.Context, userID id.UserID,
 	return err
 }
 
+func (db *MetaDB) GetInstagramWebDevice(ctx context.Context, userID id.UserID) (*types.InstagramWebDevice, error) {
+	device := &types.InstagramWebDevice{}
+	err := db.QueryRow(ctx, `
+		SELECT machine_id, device_id FROM meta_instagram_web_device WHERE bridge_id = $1 AND user_mxid = $2
+	`, db.BridgeID, userID).Scan(&device.MachineID, &device.DeviceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return device, nil
+}
+
+func (db *MetaDB) PutInstagramWebDevice(ctx context.Context, userID id.UserID, device types.InstagramWebDevice) error {
+	_, err := db.Exec(ctx, `
+		INSERT INTO meta_instagram_web_device (bridge_id, user_mxid, machine_id, device_id)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (bridge_id, user_mxid) DO UPDATE SET
+			machine_id = excluded.machine_id,
+			device_id = excluded.device_id
+	`, db.BridgeID, userID, device.MachineID, device.DeviceID)
+	return err
+}
+
 func (db *MetaDB) GetMessengerLoginDevice(ctx context.Context, userID id.UserID, appID string) (*types.MessengerLoginDevice, error) {
 	device := &types.MessengerLoginDevice{}
 	err := db.QueryRow(ctx, `

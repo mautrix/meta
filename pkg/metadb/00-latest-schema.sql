@@ -1,4 +1,4 @@
--- v0 -> v19 (compatible with v11+): Latest schema
+-- v0 -> v20 (compatible with v11+): Latest schema
 CREATE TABLE meta_thread (
     parent_key BIGINT NOT NULL,
     thread_key BIGINT NOT NULL,
@@ -158,5 +158,16 @@ CREATE TABLE meta_messenger_login_device (
 
     PRIMARY KEY (bridge_id, user_mxid, app_id),
     CONSTRAINT meta_messenger_login_device_user_fkey FOREIGN KEY (bridge_id, user_mxid)
+        REFERENCES "user" (bridge_id, mxid) ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE TABLE meta_instagram_web_device (
+    bridge_id  TEXT NOT NULL,
+    user_mxid  TEXT NOT NULL,
+    machine_id TEXT NOT NULL,
+    device_id  TEXT NOT NULL,
+
+    PRIMARY KEY (bridge_id, user_mxid),
+    CONSTRAINT meta_instagram_web_device_user_fkey FOREIGN KEY (bridge_id, user_mxid)
         REFERENCES "user" (bridge_id, mxid) ON DELETE CASCADE ON UPDATE CASCADE
 );
