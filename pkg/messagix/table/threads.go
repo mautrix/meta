@@ -13,6 +13,7 @@ type ThreadInfo interface {
 	GetThreadPictureUrl() string
 	GetFolderName() string
 	GetParentThreadKey() int64
+	GetCannotReplyReason() string
 }
 
 type LSTruncateMetadataThreads struct{}
@@ -65,7 +66,7 @@ type LSDeleteThenInsertThread struct {
 	DisappearingSettingUpdatedTs          int64      `index:"26" json:",omitempty"`
 	DisappearingSettingUpdatedBy          int64      `index:"27" json:",omitempty"`
 	OngoingCallState                      int64      `index:"29" json:",omitempty"`
-	CannotReplyReason                     any        `index:"30" json:",omitempty"`
+	CannotReplyReason                     string     `index:"30" json:",omitempty"`
 	CustomEmoji                           string     `index:"31" json:",omitempty"`
 	CustomEmojiImageUrl                   string     `index:"32" json:",omitempty"`
 	OutgoingBubbleColor                   int64      `index:"33" json:",omitempty"`
@@ -158,6 +159,10 @@ func (lsdt *LSDeleteThenInsertThread) GetFolderName() string {
 
 func (lsdt *LSDeleteThenInsertThread) GetParentThreadKey() int64 {
 	return lsdt.ParentThreadKey
+}
+
+func (lsdt *LSDeleteThenInsertThread) GetCannotReplyReason() string {
+	return lsdt.CannotReplyReason
 }
 
 type LSAddParticipantIdToGroupThread struct {
@@ -514,7 +519,7 @@ type LSUpdateOrInsertThread struct {
 	DisappearingSettingUpdatedTs           int64      `index:"30" json:",omitempty"`
 	DisappearingSettingUpdatedBy           int64      `index:"31" json:",omitempty"`
 	OngoingCallState                       int64      `index:"33" json:",omitempty"`
-	CannotReplyReason                      any        `index:"34" json:",omitempty"`
+	CannotReplyReason                      string     `index:"34" json:",omitempty"`
 	CustomEmoji                            string     `index:"35" json:",omitempty"`
 	CustomEmojiImageUrl                    string     `index:"36" json:",omitempty"`
 	OutgoingBubbleColor                    int64      `index:"37" json:",omitempty"`
@@ -613,6 +618,10 @@ func (lsui *LSUpdateOrInsertThread) GetFolderName() string {
 
 func (lsui *LSUpdateOrInsertThread) GetParentThreadKey() int64 {
 	return lsui.ParentThreadKey
+}
+
+func (lsui *LSUpdateOrInsertThread) GetCannotReplyReason() string {
+	return lsui.CannotReplyReason
 }
 
 type LSSetThreadCannotUnsendReason struct {
@@ -789,7 +798,7 @@ type LSFillDeanonCacheForE2EEThread struct {
 }
 
 type LSDisableSyncForSyncGroup struct {
-	// unknown value 10 in field 0
+	SyncGroup int64 `index:"0" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }

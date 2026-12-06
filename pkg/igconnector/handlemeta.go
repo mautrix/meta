@@ -84,10 +84,10 @@ func init() {
 }
 
 func (ic *IGClient) doWaitMailboxProcessed(ctx context.Context) error {
-	if !ic.mailboxProcessed.Load() {
+	if waitChan := ic.waitMailboxProcessed.Load(); waitChan != nil {
 		zerolog.Ctx(ctx).Warn().Msg("Blocking new event handling until mailbox is processed")
 		select {
-		case <-ic.waitMailboxProcessed:
+		case <-*waitChan:
 			zerolog.Ctx(ctx).Warn().Msg("Mailbox processed, unblocking new event handling")
 		case <-ctx.Done():
 			return ctx.Err()

@@ -188,12 +188,15 @@ func (c *Client) getSocketOptions() dgw.SocketOptions {
 		AppID:      c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		UserID:     c.configs.BrowserConfigTable.PolarisViewer.Data.Fbid,
 		DeviceID:   c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
-		OnConnect: func(ctx context.Context, fatalError func(error)) error {
+		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
 			payload, err := c.makeStreamInitPayload(c.socketRetries)
 			if err != nil {
 				return err
 			}
-			_, err = c.socket.Load().EstablishStream(ctx, dgw.StreamInit{
+			if expectedSocket := c.socket.Load(); s != expectedSocket {
+				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
+			}
+			_, err = s.EstablishStream(ctx, dgw.StreamInit{
 				InitPayload:  payload,
 				FrameHandler: c.handleDataFrame,
 				OnClose: func() {
