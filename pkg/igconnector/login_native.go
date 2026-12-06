@@ -334,6 +334,7 @@ func (m *MetaNativeLogin) submitWebCredentials(
 	if errors.Is(err, instameow.ErrInstagramWebCookieConsentRequired) {
 		challenge, err = m.client.ContinueInstagramWebSessionAfterCookieConsent(ctx, identifier, password)
 	}
+	m.Main.saveInstagramWebDevice(ctx, m.User, m.client.GetCookies())
 	if err != nil {
 		if httpclient.IsClientHTTPError(err) || errors.Is(err, instameow.ErrInstagramWebCheckpointRequestFailed) {
 			m.User.Log.Warn().Err(err).Msg("Instagram web login request failed on the client")

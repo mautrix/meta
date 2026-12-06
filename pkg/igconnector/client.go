@@ -162,7 +162,7 @@ func (ic *IGClient) errorToBridgeState(ctx context.Context, err error) (state *s
 			state.Error = MetaUserIDIsZero
 		}
 		if ic.LoginMeta.InstagramNativeSession == nil {
-			ic.Main.saveInstagramWebDevice(ctx, ic.UserLogin.UserMXID, ic.LoginMeta.Cookies)
+			ic.Main.saveInstagramWebDevice(ctx, ic.UserLogin.User, ic.LoginMeta.Cookies)
 		}
 		ic.LoginMeta.Cookies = nil
 		err = ic.UserLogin.Save(ctx)
