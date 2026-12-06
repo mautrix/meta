@@ -4,6 +4,7 @@ CREATE TABLE meta_instagram_web_device (
     user_mxid  TEXT NOT NULL,
     machine_id TEXT NOT NULL,
     device_id  TEXT NOT NULL,
+    datr       TEXT NOT NULL,
 
     PRIMARY KEY (bridge_id, user_mxid),
     CONSTRAINT meta_instagram_web_device_user_fkey FOREIGN KEY (bridge_id, user_mxid)

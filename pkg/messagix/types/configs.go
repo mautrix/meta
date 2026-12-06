@@ -135,6 +135,7 @@ type InstagramLoginDevice struct {
 type InstagramWebDevice struct {
 	MachineID string
 	DeviceID  string
+	Datr      string
 }
 
 type XIGSharedData struct {

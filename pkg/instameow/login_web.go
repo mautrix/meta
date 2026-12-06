@@ -456,6 +456,7 @@ func (c *Client) CreateInstagramWebSession(
 	c.cookies.UpdateValues(map[cookies.MetaCookieName]string{
 		cookies.IGCookieMachineID: c.cookies.Get(cookies.IGCookieMachineID),
 		cookies.IGCookieDeviceID:  c.cookies.Get(cookies.IGCookieDeviceID),
+		cookies.MetaCookieDatr:    c.cookies.Get(cookies.MetaCookieDatr),
 	})
 	c.cookies.SetWWWClaim("")
 
