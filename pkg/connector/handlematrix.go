@@ -564,6 +564,7 @@ func (m *MetaClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridg
 	if receipt.Receipt.IsThread() || !receipt.ReadUpTo.After(receipt.LastRead) {
 		return nil
 	}
+	go m.syncStaleCommunityPortal(m.Main.Bridge.BackgroundCtx, receipt.Portal)
 	if receipt.LastRead.IsZero() {
 		receipt.LastRead = receipt.ReadUpTo.Add(-5 * time.Second)
 	}
@@ -681,6 +682,7 @@ func (m *MetaClient) fetchHybridThreadKey(ctx context.Context, portal *bridgev2.
 // whatsapp bridge, because they both use the same API.
 
 func (m *MetaClient) HandleMatrixViewingChat(ctx context.Context, msg *bridgev2.MatrixViewingChat) error {
+	go m.syncStaleCommunityPortal(m.Main.Bridge.BackgroundCtx, msg.Portal)
 	if m.E2EEClient == nil {
 		return nil
 	}

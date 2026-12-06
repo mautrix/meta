@@ -47,6 +47,9 @@ type MetaClient struct {
 	tableLoopLock        sync.Mutex
 	backfillCollectors   map[int64]*BackfillCollector
 	historyReadStates    *exsync.Map[int64, historyReadState]
+	communitySync        map[int64]communitySyncState
+	communitySyncLock    sync.Mutex
+	communityStaleLock   exsync.KeyedMutex[int64]
 	backfillLock         sync.Mutex
 	mediaRefreshLock     exsync.KeyedMutex[int64]
 	connectLock          sync.Mutex
@@ -117,6 +120,7 @@ func (m *MetaConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserL
 		parsedTablesWake:    make(chan struct{}, 1),
 		backfillCollectors:  make(map[int64]*BackfillCollector),
 		historyReadStates:   exsync.NewMap[int64, historyReadState](),
+		communitySync:       make(map[int64]communitySyncState),
 		requestedThreads:    exsync.NewSet[int64](),
 		requestedHybridKeys: exsync.NewSet[int64](),
 
