@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
+
+	"github.com/rs/zerolog"
+	"github.com/tidwall/gjson"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
@@ -32,35 +34,39 @@ func (c *Client) getSecureNonces(nonceType string) any {
 	return string(data)
 }
 
-func (c *Client) writeSecureNonce(ctx context.Context, nonceType, userID, nonce string) error {
+func (c *Client) writeSecureNonce(ctx context.Context, nonceType, userID, nonce string) {
 	if nonceType != instagramVettedDeviceNonceType || userID == "" {
-		return nil
+		return
 	}
+	log := zerolog.Ctx(ctx)
 	var nonces types.InstagramVettedDeviceNonces
 	if err := json.Unmarshal([]byte(nonce), &nonces); err != nil {
-		return fmt.Errorf("failed to parse Instagram vetted device nonce: %w", err)
+		log.Warn().Err(err).Msg("Failed to parse Instagram vetted device nonce")
+		return
 	}
 	if c.vettedDeviceNonces == nil {
 		c.vettedDeviceNonces = make(map[string]types.InstagramVettedDeviceNonces)
 	}
 	c.vettedDeviceNonces[userID] = nonces
 	if c.saveVettedDeviceNonces != nil {
-		return c.saveVettedDeviceNonces(ctx, userID, nonces)
+		if err := c.saveVettedDeviceNonces(ctx, userID, nonces); err != nil {
+			log.Err(err).Msg("Failed to save Instagram vetted device nonce")
+		}
 	}
-	return nil
 }
 
-func (c *Client) deleteSecureNonce(ctx context.Context, nonceType, userID string) error {
+func (c *Client) deleteSecureNonce(ctx context.Context, nonceType, userID string) {
 	if nonceType != instagramVettedDeviceNonceType {
-		return nil
+		return
 	} else if _, ok := c.vettedDeviceNonces[userID]; !ok {
-		return nil
+		return
 	}
 	delete(c.vettedDeviceNonces, userID)
 	if c.deleteVettedDeviceNonces != nil {
-		return c.deleteVettedDeviceNonces(ctx, userID)
+		if err := c.deleteVettedDeviceNonces(ctx, userID); err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to delete Instagram vetted device nonce")
+		}
 	}
-	return nil
 }
 
 func (c *Client) FetchInstagramVettedDeviceNonces(ctx context.Context, stored *types.InstagramVettedDeviceNonces) (*types.InstagramVettedDeviceNonces, error) {
@@ -83,23 +89,27 @@ func (c *Client) FetchInstagramVettedDeviceNonces(ctx context.Context, stored *t
 	if err != nil {
 		return nil, err
 	}
-	var result struct {
-		Data map[string]*types.InstagramVettedDeviceNonces `json:"data"`
-	}
-	if err = json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse Instagram vetted device nonces: %w", err)
-	}
-	for key, nonces := range result.Data {
-		if !strings.Contains(key, "xdt_get_vetted_device_nonces") || nonces == nil {
-			continue
+	var result gjson.Result
+	gjson.GetBytes(body, "data").ForEach(func(key, value gjson.Result) bool {
+		if strings.Contains(key.String(), "xdt_get_vetted_device_nonces") {
+			result = value
+			return false
 		}
-		if nonces.FirstFactorNonce == "" || nonces.SecondFactorNonce == "" {
-			return nil, nil
-		}
-		if nonces.Timestamp == 0 {
-			nonces.Timestamp = time.Now().Unix()
-		}
-		return nonces, nil
+		return true
+	})
+	if !result.IsObject() {
+		return nil, errors.New("instagram vetted device nonce response is missing its result")
 	}
-	return nil, errors.New("instagram vetted device nonce response is missing its result")
+	nonces := &types.InstagramVettedDeviceNonces{
+		FirstFactorNonce:  result.Get("first_factor_nonce").String(),
+		SecondFactorNonce: result.Get("second_factor_nonce").String(),
+		Timestamp:         result.Get("timestamp").Int(),
+	}
+	if nonces.FirstFactorNonce == "" || nonces.SecondFactorNonce == "" {
+		return nil, nil
+	}
+	if nonces.Timestamp == 0 {
+		nonces.Timestamp = time.Now().Unix()
+	}
+	return nonces, nil
 }

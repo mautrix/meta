@@ -38,8 +38,8 @@ type InterpBridge struct {
 	HasAppPermissions      func(permissions ...string) bool
 	GetSecureNonces        func() []string
 	GetSecureNoncesForUser func(userKey string) any
-	WriteSecureNonce       func(ctx context.Context, nonceType, userID, nonce string) error
-	DeleteSecureNonce      func(ctx context.Context, nonceType, userID string) error
+	WriteSecureNonce       func(ctx context.Context, nonceType, userID, nonce string)
+	DeleteSecureNonce      func(ctx context.Context, nonceType, userID string)
 	DoPageRPC              func(ctx context.Context, name string, params map[string]string) (*BloksBundle, error)
 	DoActionRPC            func(ctx context.Context, name string, params map[string]string) (*BloksScriptNode, error)
 	DisplayNewScreen       func(context.Context, string, *BloksBundle) error
@@ -298,6 +298,21 @@ type interpCtx string
 const (
 	interpCtxArgs interpCtx = "args"
 )
+
+func (i *Interpreter) evaluateSecureNonceArgs(ctx context.Context, call *BloksScriptFuncall, count int) ([]string, error) {
+	args := make([]string, count)
+	for idx := range args {
+		if idx >= len(call.Args) {
+			break
+		}
+		value, err := i.Evaluate(ctx, &call.Args[idx])
+		if err != nil {
+			return nil, err
+		}
+		args[idx], _ = value.Value().(string)
+	}
+	return args, nil
+}
 
 func evalAs[T any](ctx context.Context, i *Interpreter, form *BloksScriptNode, where string) (T, error) {
 	var zero T
@@ -1347,37 +1362,21 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		}
 		return BloksLiteralOf(result), nil
 	case "bk.action.ig.protection.WriteSecureNonce":
-		nonce, err := evalAs[string](ctx, i, &call.Args[0], "writesecurenonce")
+		args, err := i.evaluateSecureNonceArgs(ctx, call, 3)
 		if err != nil {
 			return nil, err
 		}
-		nonceType, err := evalAs[string](ctx, i, &call.Args[1], "writesecurenonce")
-		if err != nil {
-			return nil, err
-		}
-		userID, err := evalAs[string](ctx, i, &call.Args[2], "writesecurenonce")
-		if err != nil {
-			return nil, err
-		}
-		if i.Bridge.WriteSecureNonce != nil && nonce != "" && nonceType != "" {
-			if err = i.Bridge.WriteSecureNonce(ctx, nonceType, userID, nonce); err != nil {
-				return nil, err
-			}
+		if i.Bridge.WriteSecureNonce != nil && args[0] != "" && args[1] != "" {
+			i.Bridge.WriteSecureNonce(ctx, args[1], args[2], args[0])
 		}
 		return BloksLiteralOf(nil), nil
 	case "bk.action.ig.protection.DeleteSecureNonce":
-		nonceType, err := evalAs[string](ctx, i, &call.Args[0], "deletesecurenonce")
+		args, err := i.evaluateSecureNonceArgs(ctx, call, 2)
 		if err != nil {
 			return nil, err
 		}
-		userID, err := evalAs[string](ctx, i, &call.Args[1], "deletesecurenonce")
-		if err != nil {
-			return nil, err
-		}
-		if i.Bridge.DeleteSecureNonce != nil && nonceType != "" && userID != "" {
-			if err = i.Bridge.DeleteSecureNonce(ctx, nonceType, userID); err != nil {
-				return nil, err
-			}
+		if i.Bridge.DeleteSecureNonce != nil && args[0] != "" && args[1] != "" {
+			i.Bridge.DeleteSecureNonce(ctx, args[0], args[1])
 		}
 		return BloksLiteralOf(nil), nil
 	case "bk.action.ig.protection.FetchSecureNoncesFromServer":

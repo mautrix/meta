@@ -52,6 +52,7 @@ type IGClient struct {
 	pendingGroupCreations *exsync.Set[string]
 	missingThreads        *exsync.Set[string]
 	stopConnectAttempt    atomic.Pointer[context.CancelFunc]
+	vettedDeviceNonceLock sync.Mutex
 	stopChatBackfill      atomic.Pointer[context.CancelFunc]
 	chatBackfillLock      sync.Mutex
 	newLogin              bool
@@ -131,7 +132,6 @@ func (ic *IGClient) Connect(ctx context.Context) {
 	defer cancel()
 	ic.stopConnectAttempt.Store(&cancel)
 	ic.ensureIGClient()
-	go ic.refreshVettedDeviceNonces(ctx, false)
 	seqID, seqTS, err := ic.Main.DB.GetIGSeqID(ctx, ic.UserLogin.ID)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get seq ID")
@@ -147,6 +147,9 @@ func (ic *IGClient) Connect(ctx context.Context) {
 		zerolog.Ctx(ctx).Debug().Msg("No saved seq ID")
 	}
 	ic.connectWithRetry(mailboxCtx, ctx, 0)
+	if ic.IsLoggedIn() {
+		go ic.refreshVettedDeviceNonces(ctx, false)
+	}
 }
 
 const MaxConnectRetries = 10
@@ -414,6 +417,8 @@ func (ic *IGClient) LogoutRemote(ctx context.Context) {
 }
 
 func (ic *IGClient) refreshVettedDeviceNonces(ctx context.Context, force bool) {
+	ic.vettedDeviceNonceLock.Lock()
+	defer ic.vettedDeviceNonceLock.Unlock()
 	cli := ic.Client
 	session := ic.LoginMeta.InstagramNativeSession
 	if cli == nil || session == nil || session.UserID == "" {
@@ -432,7 +437,9 @@ func (ic *IGClient) refreshVettedDeviceNonces(ctx context.Context, force bool) {
 		}
 		current = &nonces
 	}
-	nonces, err := cli.FetchInstagramVettedDeviceNonces(ctx, current)
+	fetchCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	nonces, err := cli.FetchInstagramVettedDeviceNonces(fetchCtx, current)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to fetch Instagram vetted device nonces")
 		return

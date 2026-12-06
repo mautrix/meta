@@ -235,13 +235,11 @@ func loginWithCookies(
 	backgroundCtx := ul.Log.WithContext(conn.Bridge.BackgroundCtx)
 	ul.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 	go func() {
-		if nativeSession != nil {
-			igClient.refreshVettedDeviceNonces(backgroundCtx, true)
-		}
 		igClient.connectWithMailbox(backgroundCtx, backgroundCtx, user, mailbox)
 		igClient.schedulePeriodicReconnect(backgroundCtx)
 		zerolog.Ctx(ctx).Debug().Msg("Processed mailbox after login, connecting to DGW")
 		go igClient.Client.Connect(backgroundCtx)
+		igClient.refreshVettedDeviceNonces(backgroundCtx, true)
 	}()
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,
