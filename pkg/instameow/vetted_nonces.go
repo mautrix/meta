@@ -56,9 +56,7 @@ func (c *Client) writeSecureNonce(ctx context.Context, nonceType, userID, nonce 
 }
 
 func (c *Client) deleteSecureNonce(ctx context.Context, nonceType, userID string) {
-	if nonceType != instagramVettedDeviceNonceType {
-		return
-	} else if _, ok := c.vettedDeviceNonces[userID]; !ok {
+	if nonceType != instagramVettedDeviceNonceType || userID == "" {
 		return
 	}
 	delete(c.vettedDeviceNonces, userID)
