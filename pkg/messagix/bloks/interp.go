@@ -38,6 +38,8 @@ type InterpBridge struct {
 	HasAppPermissions      func(permissions ...string) bool
 	GetSecureNonces        func() []string
 	GetSecureNoncesForUser func(userKey string) any
+	WriteSecureNonce       func(ctx context.Context, nonceType, userID, nonce string) error
+	DeleteSecureNonce      func(ctx context.Context, nonceType, userID string) error
 	DoPageRPC              func(ctx context.Context, name string, params map[string]string) (*BloksBundle, error)
 	DoActionRPC            func(ctx context.Context, name string, params map[string]string) (*BloksScriptNode, error)
 	DisplayNewScreen       func(context.Context, string, *BloksBundle) error
@@ -1344,6 +1346,42 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			result = append(result, BloksLiteralOf(nonce))
 		}
 		return BloksLiteralOf(result), nil
+	case "bk.action.ig.protection.WriteSecureNonce":
+		nonce, err := evalAs[string](ctx, i, &call.Args[0], "writesecurenonce")
+		if err != nil {
+			return nil, err
+		}
+		nonceType, err := evalAs[string](ctx, i, &call.Args[1], "writesecurenonce")
+		if err != nil {
+			return nil, err
+		}
+		userID, err := evalAs[string](ctx, i, &call.Args[2], "writesecurenonce")
+		if err != nil {
+			return nil, err
+		}
+		if i.Bridge.WriteSecureNonce != nil && nonce != "" && nonceType != "" {
+			if err = i.Bridge.WriteSecureNonce(ctx, nonceType, userID, nonce); err != nil {
+				return nil, err
+			}
+		}
+		return BloksLiteralOf(nil), nil
+	case "bk.action.ig.protection.DeleteSecureNonce":
+		nonceType, err := evalAs[string](ctx, i, &call.Args[0], "deletesecurenonce")
+		if err != nil {
+			return nil, err
+		}
+		userID, err := evalAs[string](ctx, i, &call.Args[1], "deletesecurenonce")
+		if err != nil {
+			return nil, err
+		}
+		if i.Bridge.DeleteSecureNonce != nil && nonceType != "" && userID != "" {
+			if err = i.Bridge.DeleteSecureNonce(ctx, nonceType, userID); err != nil {
+				return nil, err
+			}
+		}
+		return BloksLiteralOf(nil), nil
+	case "bk.action.ig.protection.FetchSecureNoncesFromServer":
+		return BloksLiteralOf(nil), nil
 	case "bk.action.ref.Make":
 		// Technically the way we are handling refs here is totally wrong, since they are
 		// supposed to be actual objects and not just transparent macro-like forms, but I

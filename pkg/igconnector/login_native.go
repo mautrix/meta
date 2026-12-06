@@ -75,11 +75,16 @@ func getInstaNativeClient(
 	transport http.RoundTripper,
 ) (*instameow.Client, error) {
 	var loginDevice *types.InstagramLoginDevice
+	var vettedDeviceNonces map[string]types.InstagramVettedDeviceNonces
 	if conn.DB != nil {
 		var err error
 		loginDevice, err = conn.DB.GetInstagramLoginDevice(ctx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load Instagram app installation identity: %w", err)
+		}
+		vettedDeviceNonces, err = conn.DB.GetInstagramVettedDeviceNonces(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load Instagram vetted device nonces: %w", err)
 		}
 	}
 	client := instameow.NewClient(instameow.ClientParams{
@@ -94,6 +99,19 @@ func getInstaNativeClient(
 				return nil
 			}
 			return conn.DB.PutInstagramLoginDevice(ctx, userID, device)
+		},
+		VettedDeviceNonces: vettedDeviceNonces,
+		SaveVettedDeviceNonces: func(ctx context.Context, igUserID string, nonces types.InstagramVettedDeviceNonces) error {
+			if conn.DB == nil {
+				return nil
+			}
+			return conn.DB.PutInstagramVettedDeviceNonces(ctx, userID, igUserID, nonces)
+		},
+		DeleteVettedDeviceNonces: func(ctx context.Context, igUserID string) error {
+			if conn.DB == nil {
+				return nil
+			}
+			return conn.DB.DeleteInstagramVettedDeviceNonces(ctx, userID, igUserID)
 		},
 	})
 	if transport != nil {

@@ -131,6 +131,7 @@ func (ic *IGClient) Connect(ctx context.Context) {
 	defer cancel()
 	ic.stopConnectAttempt.Store(&cancel)
 	ic.ensureIGClient()
+	go ic.refreshVettedDeviceNonces(ctx, false)
 	seqID, seqTS, err := ic.Main.DB.GetIGSeqID(ctx, ic.UserLogin.ID)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get seq ID")
@@ -412,6 +413,38 @@ func (ic *IGClient) LogoutRemote(ctx context.Context) {
 	ic.LoginMeta.Cookies = nil
 }
 
+func (ic *IGClient) refreshVettedDeviceNonces(ctx context.Context, force bool) {
+	cli := ic.Client
+	session := ic.LoginMeta.InstagramNativeSession
+	if cli == nil || session == nil || session.UserID == "" {
+		return
+	}
+	log := zerolog.Ctx(ctx)
+	stored, err := ic.Main.DB.GetInstagramVettedDeviceNonces(ctx, ic.UserLogin.UserMXID)
+	if err != nil {
+		log.Err(err).Msg("Failed to load Instagram vetted device nonces")
+		return
+	}
+	var current *types.InstagramVettedDeviceNonces
+	if nonces, ok := stored[session.UserID]; ok {
+		if !force && time.Since(time.Unix(nonces.Timestamp, 0)) < vettedDeviceNonceRefreshInterval {
+			return
+		}
+		current = &nonces
+	}
+	nonces, err := cli.FetchInstagramVettedDeviceNonces(ctx, current)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to fetch Instagram vetted device nonces")
+		return
+	} else if nonces == nil {
+		log.Debug().Msg("Instagram returned no vetted device nonces")
+		return
+	}
+	if err = ic.Main.DB.PutInstagramVettedDeviceNonces(ctx, ic.UserLogin.UserMXID, session.UserID, *nonces); err != nil {
+		log.Err(err).Msg("Failed to save Instagram vetted device nonces")
+	}
+}
+
 func (ic *IGClient) cancelPeriodicReconnect() {
 	if oldCancel := ic.stopPeriodicReconnect.Swap(nil); oldCancel != nil {
 		(*oldCancel)()
@@ -441,6 +474,7 @@ func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context) {
 }
 
 const accountStateRecheckBaseDelay = 5 * time.Minute
+const vettedDeviceNonceRefreshInterval = 24 * time.Hour
 
 func (ic *IGClient) scheduleAccountStateRecheck() {
 	attempt := ic.accountStateRechecks.Add(1) - 1
