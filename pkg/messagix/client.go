@@ -161,7 +161,7 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 
 const MaxCachedStateAge = 24 * time.Hour
 
-const dumpedStateVersion = 1
+const dumpedStateVersion = 2
 
 var ErrCachedStateTooOld = errors.New("cached state is too old")
 var ErrCachedStateOutdated = errors.New("cached state is from an older version")

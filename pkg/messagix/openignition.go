@@ -185,11 +185,13 @@ func (c *Client) handleOpenIgnitionOperation(ctx context.Context, rawOp *mdCoreS
 			log.Warn().Err(err).Msg("Failed to parse open ignition delta")
 			return nil
 		}
+		apply := c.configs.MessengerOpenWrite
 		log.Debug().
 			Int64("seq_id", seqID).
 			Strs("table_fields", tbl.NonNilFields()).
+			Bool("applied", apply).
 			Msg("Received open ignition delta")
-		if len(tbl.NonNilFields()) > 0 {
+		if apply && len(tbl.NonNilFields()) > 0 {
 			c.HandleEvent(ctx, tbl)
 		}
 		if seqID > c.openIgnitionSeqID.Load() {
