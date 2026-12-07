@@ -133,7 +133,7 @@ func (db *MetaDB) PutInstagramWebDevice(ctx context.Context, userID id.UserID, d
 		ON CONFLICT (bridge_id, user_mxid) DO UPDATE SET
 			machine_id = excluded.machine_id,
 			device_id = excluded.device_id,
-			datr = excluded.datr
+			datr = CASE WHEN excluded.datr <> '' THEN excluded.datr ELSE meta_instagram_web_device.datr END
 	`, db.BridgeID, userID, device.MachineID, device.DeviceID, device.Datr)
 	return err
 }
