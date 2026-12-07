@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -56,7 +57,6 @@ func (m *MetaClient) saveHistoryEpochs(ctx context.Context, fetchedDevice *secur
 	}
 	m.LoginMeta.HistoryDevice = device
 	if err = m.UserLogin.Save(ctx); err != nil {
-		m.LoginMeta.HistoryDevice = previous
 		return nil, fmt.Errorf("failed to save Messenger history epochs: %w", err)
 	}
 	return device, nil
@@ -107,20 +107,26 @@ func (m *MetaClient) fetchMixedHistory(ctx context.Context, params bridgev2.Fetc
 		}
 		return nil, errEncryptedHistoryUnavailable
 	} else if params.Forward {
-		return m.fetchEncryptedHistory(ctx, params)
+		return m.fetchEncryptedCatchup(ctx, params)
 	}
 	var cursor messengerHistoryCursor
 	if params.Cursor != "" {
-		if err := json.Unmarshal([]byte(params.Cursor), &cursor); err != nil {
+		if timestamp, err := strconv.ParseInt(string(params.Cursor), 10, 64); err == nil {
+			cursor.Timestamp = timestamp
+		} else if err = json.Unmarshal([]byte(params.Cursor), &cursor); err != nil {
 			return nil, fmt.Errorf("invalid Messenger history cursor: %w", err)
 		}
 	}
-	openThreadID, err := m.Main.DB.GetOpenThreadKey(ctx, m.UserLogin.ID, metaid.ParseFBPortalID(params.Portal.ID))
+	openThreadID, showOpenHistory, err := m.Main.DB.GetOpenThreadKey(ctx, m.UserLogin.ID, metaid.ParseFBPortalID(params.Portal.ID))
 	if err != nil {
 		return nil, err
+	} else if !showOpenHistory {
+		openThreadID = 0
 	}
 	if cursor.OpenThreadID != 0 {
-		if cursor.OpenThreadID != openThreadID {
+		if openThreadID == 0 {
+			return &bridgev2.FetchMessagesResponse{Cursor: params.Cursor}, nil
+		} else if cursor.OpenThreadID != openThreadID {
 			return nil, fmt.Errorf("history predecessor changed")
 		}
 		return m.fetchFacebookHistory(ctx, params, openThreadID, &cursor)
@@ -155,21 +161,34 @@ func (m *MetaClient) fetchEncryptedHistory(ctx context.Context, params bridgev2.
 		return nil, nil
 	}
 	timestamp := time.Now().Add(time.Minute).UnixMilli()
-	if !params.Forward {
-		if params.Cursor != "" {
-			var err error
-			timestamp, err = strconv.ParseInt(string(params.Cursor), 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid Messenger history cursor: %w", err)
-			}
+	if params.Cursor != "" {
+		var err error
+		timestamp, err = strconv.ParseInt(string(params.Cursor), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid Messenger history cursor: %w", err)
 		}
-		if params.AnchorMessage != nil {
-			timestamp = min(timestamp, params.AnchorMessage.Timestamp.UnixMilli())
+	}
+	var sameSecondAnchor bool
+	if !params.Forward && params.AnchorMessage != nil {
+		anchorTS := params.AnchorMessage.Timestamp.UnixMilli()
+		if _, isWA := metaid.ParseMessageID(params.AnchorMessage.ID).(metaid.ParsedWAMessageID); isWA && anchorTS > 0 && anchorTS%1000 == 0 {
+			anchorTS += 999
+			sameSecondAnchor = true
 		}
+		timestamp = min(timestamp, anchorTS)
 	}
 	chat := params.Portal.Metadata.(*metaid.PortalMetadata).JID(params.Portal.ID)
 	page, err := m.Client.GetSecureHistoryClient().FetchMessages(ctx, device, chat.User, true, timestamp, params.Count)
-	if err != nil {
+	if errors.Is(err, securehistory.ErrArchiveThreadNotFound) || (errors.Is(err, securehistory.ErrArchiveRangeRejected) && metaid.ParseFBPortalID(params.Portal.ID) == metaid.ParseUserLoginID(m.UserLogin.ID)) {
+		zerolog.Ctx(ctx).Debug().Err(err).Msg("Messenger archive has no history for chat")
+		return &bridgev2.FetchMessagesResponse{
+			Cursor:  networkid.PaginationCursor(strconv.FormatInt(timestamp, 10)),
+			Forward: params.Forward,
+		}, nil
+	} else if errors.Is(err, securehistory.ErrArchiveDeleted) || errors.Is(err, securehistory.ErrArchiveBackupMismatch) {
+		m.clearHistoryDevice(ctx, device, err)
+		return nil, err
+	} else if err != nil {
 		return nil, err
 	}
 	next := page.Range.Before
@@ -202,9 +221,14 @@ func (m *MetaClient) fetchEncryptedHistory(ctx context.Context, params bridgev2.
 		}
 		newestTimestamp = max(newestTimestamp, message.Message.TimestampMS)
 	}
-	slices.SortFunc(response.Messages, func(a, b *bridgev2.BackfillMessage) int {
-		return cmp.Or(a.Timestamp.Compare(b.Timestamp), cmp.Compare(a.ID, b.ID))
-	})
+	if sameSecondAnchor {
+		for _, message := range response.Messages {
+			if message.Timestamp.After(params.AnchorMessage.Timestamp) {
+				message.Timestamp = params.AnchorMessage.Timestamp
+			}
+		}
+	}
+	response.Messages = sortArchiveMessages(ctx, response.Messages)
 	if (params.Forward || params.AnchorMessage == nil) && len(response.Messages) > 0 {
 		readState, _ := m.historyReadStates.Get(metaid.ParseFBPortalID(params.Portal.ID))
 		response.MarkRead = readState.lastActivity > 0 && readState.readWatermark >= max(readState.lastActivity, newestTimestamp)
@@ -213,4 +237,86 @@ func (m *MetaClient) fetchEncryptedHistory(ctx context.Context, params bridgev2.
 		}
 	}
 	return response, nil
+}
+
+func sortArchiveMessages(ctx context.Context, messages []*bridgev2.BackfillMessage) []*bridgev2.BackfillMessage {
+	slices.SortFunc(messages, func(a, b *bridgev2.BackfillMessage) int {
+		return cmp.Or(a.Timestamp.Compare(b.Timestamp), cmp.Compare(a.ID, b.ID))
+	})
+	return slices.CompactFunc(messages, func(a, b *bridgev2.BackfillMessage) bool {
+		if a.ID == b.ID {
+			zerolog.Ctx(ctx).Debug().Str("message_id", string(a.ID)).Msg("Archive batch contained duplicate message")
+			return true
+		}
+		return false
+	})
+}
+
+func (m *MetaClient) fetchEncryptedCatchup(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
+	meta := params.Portal.Metadata.(*metaid.PortalMetadata)
+	readState, _ := m.historyReadStates.Get(metaid.ParseFBPortalID(params.Portal.ID))
+	if params.AnchorMessage != nil && readState.lastActivity != 0 && readState.lastActivity <= meta.CheckedActivityTS {
+		zerolog.Ctx(ctx).Debug().
+			Int64("thread_last_activity_ts", readState.lastActivity).
+			Msg("Thread activity was already caught up, skipping encrypted forward backfill")
+		return nil, nil
+	}
+	var response *bridgev2.FetchMessagesResponse
+	pageParams := params
+	for {
+		page, err := m.fetchEncryptedHistory(ctx, pageParams)
+		if err != nil {
+			if response == nil {
+				return nil, err
+			}
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch more encrypted forward backfill, using fetched messages")
+			response.Messages = sortArchiveMessages(ctx, response.Messages)
+			return response, nil
+		} else if page == nil {
+			break
+		} else if response == nil {
+			response = page
+		} else {
+			response.Messages = append(response.Messages, page.Messages...)
+			response.Cursor = page.Cursor
+			response.HasMore = page.HasMore
+		}
+		pageParams.Count -= len(page.Messages)
+		next, _ := strconv.ParseInt(string(page.Cursor), 10, 64)
+		if !page.HasMore || pageParams.Count <= 0 || params.AnchorMessage == nil || next <= params.AnchorMessage.Timestamp.UnixMilli() {
+			break
+		}
+		pageParams.Cursor = page.Cursor
+	}
+	if response == nil {
+		return nil, nil
+	}
+	response.Messages = sortArchiveMessages(ctx, response.Messages)
+	if readState.lastActivity > meta.CheckedActivityTS {
+		response.CompleteCallback = func() {
+			meta := params.Portal.Metadata.(*metaid.PortalMetadata)
+			if readState.lastActivity > meta.CheckedActivityTS {
+				meta.CheckedActivityTS = readState.lastActivity
+				if err := params.Portal.Save(ctx); err != nil {
+					zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to save checked thread activity")
+				}
+			}
+		}
+	}
+	return response, nil
+}
+
+func (m *MetaClient) clearHistoryDevice(ctx context.Context, device *securehistory.Device, reason error) {
+	m.backfillLock.Lock()
+	defer m.backfillLock.Unlock()
+	if m.LoginMeta.HistoryDevice == nil || m.LoginMeta.HistoryDevice.ID != device.ID {
+		return
+	}
+	m.LoginMeta.HistoryDevice = nil
+	zerolog.Ctx(ctx).Warn().Err(reason).
+		Str("history_device_id", device.ID).
+		Msg("Messenger encrypted history backup is no longer available, removing history device")
+	if err := m.UserLogin.Save(ctx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save user login after removing history device")
+	}
 }

@@ -310,7 +310,11 @@ type SessionForAppError struct {
 
 func (resp *SessionForAppResponse) Err() error {
 	if resp.Error != nil {
-		return fmt.Errorf("session-for-app error %d/%d: %s", resp.Error.Code, resp.Error.Subcode, resp.Error.Message)
+		err := fmt.Errorf("session-for-app error %d/%d: %s", resp.Error.Code, resp.Error.Subcode, resp.Error.Message)
+		if resp.Error.Code == 405 {
+			return fmt.Errorf("%w: %w", httpclient.ErrCheckpointRequired, err)
+		}
+		return err
 	} else if resp.ErrorCode != 0 {
 		return fmt.Errorf("session-for-app error %d/%d: %s", resp.ErrorCode, resp.ErrorSubcode, resp.ErrorMsg)
 	}

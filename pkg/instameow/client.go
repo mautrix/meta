@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -58,6 +59,10 @@ type Client struct {
 	saveMobileLoginDevice func(context.Context, types.InstagramLoginDevice) error
 	saveNativeSession     func(context.Context, *types.InstagramNativeSession) error
 	pigeonSessionID       string
+
+	vettedDeviceNonces       map[string]types.InstagramVettedDeviceNonces
+	saveVettedDeviceNonces   func(context.Context, string, types.InstagramVettedDeviceNonces) error
+	deleteVettedDeviceNonces func(context.Context, string) error
 
 	socket        atomic.Pointer[dgw.Socket]
 	cancelSocket  atomic.Pointer[context.CancelFunc]
@@ -117,6 +122,10 @@ type ClientParams struct {
 	MobileLoginDevice     *types.InstagramLoginDevice
 	SaveMobileLoginDevice func(context.Context, types.InstagramLoginDevice) error
 	SaveNativeSession     func(context.Context, *types.InstagramNativeSession) error
+
+	VettedDeviceNonces       map[string]types.InstagramVettedDeviceNonces
+	SaveVettedDeviceNonces   func(context.Context, string, types.InstagramVettedDeviceNonces) error
+	DeleteVettedDeviceNonces func(context.Context, string) error
 }
 
 func NewClient(params ClientParams) *Client {
@@ -138,6 +147,10 @@ func NewClient(params ClientParams) *Client {
 		saveMobileLoginDevice: params.SaveMobileLoginDevice,
 		saveNativeSession:     params.SaveNativeSession,
 		pigeonSessionID:       "UFS-" + uuid.NewString() + "-1",
+
+		vettedDeviceNonces:       maps.Clone(params.VettedDeviceNonces),
+		saveVettedDeviceNonces:   params.SaveVettedDeviceNonces,
+		deleteVettedDeviceNonces: params.DeleteVettedDeviceNonces,
 	}
 	if params.MobileLoginDevice != nil {
 		device := *params.MobileLoginDevice

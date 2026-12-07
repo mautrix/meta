@@ -137,7 +137,6 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	}
 	client := m.historyComplete.CompleteParams.UserLogin.Client.(*MetaClient)
 	if choice, ok := input["history"]; ok {
-		delete(input, "history")
 		switch {
 		case choice == historyOptionSkip:
 			return m.skipHistory(ctx, client)
@@ -153,15 +152,11 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	} else if input["pin"] == "" {
 		return m.finishHistory(ctx)
 	} else if m.historyBackup == nil {
-		delete(input, "pin")
 		return historyRestoreStep(msgStepHistoryRestoreInstructions.Message()), nil
 	} else if !historyPINPattern.MatchString(input["pin"]) {
-		delete(input, "pin")
 		return historyPINStep(msgStepHistoryPINInvalidInstructions.Message()), nil
 	}
-	pin := []byte(input["pin"])
-	delete(input, "pin")
-	if err := m.restoreHistory(ctx, client, pin); err != nil {
+	if err := m.restoreHistory(ctx, client, input["pin"]); err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to restore Messenger encrypted history")
 		if errors.Is(err, types.ErrPleaseLogIn) || errors.Is(err, httpclient.ErrTokenInvalidated) {
 			m.abortLogin(ctx, client)
@@ -229,7 +224,7 @@ func (m *MessengerHistoryLogin) finishHistory(ctx context.Context) (*bridgev2.Lo
 	return m.historyComplete, nil
 }
 
-func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *MetaClient, pin []byte) error {
+func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *MetaClient, pin string) error {
 	if m.historyBackup == nil {
 		return securehistory.ErrNoPINBackup
 	} else if err := waitForHistoryE2EE(ctx, client); err != nil {
@@ -255,12 +250,11 @@ func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *Meta
 	enrollment.Device.Enrollment = enrollment.Info
 	client.backfillLock.Lock()
 	client.LoginMeta.HistoryDevice = enrollment.Device
-	if err = client.UserLogin.Save(ctx); err != nil {
-		client.LoginMeta.HistoryDevice = nil
-		client.backfillLock.Unlock()
+	err = client.UserLogin.Save(ctx)
+	client.backfillLock.Unlock()
+	if err != nil {
 		return err
 	}
-	client.backfillLock.Unlock()
 	return m.addHistoryDevice(ctx, client, enrollment)
 }
 
@@ -271,8 +265,7 @@ func (m *MessengerHistoryLogin) addHistoryDevice(ctx context.Context, client *Me
 	}
 	device, err := client.Client.GetSecureHistoryClient().AddDevice(ctx, enrollment)
 	if err != nil {
-		var rejected *securehistory.EnrollmentError
-		if errors.As(err, &rejected) {
+		if _, ok := errors.AsType[*securehistory.EnrollmentError](err); ok {
 			return m.dropHistoryDevice(ctx, client, err)
 		}
 		return err
@@ -281,9 +274,7 @@ func (m *MessengerHistoryLogin) addHistoryDevice(ctx context.Context, client *Me
 	client.backfillLock.Lock()
 	client.LoginMeta.HistoryDevice = device
 	m.historyRestored = true
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	err = client.UserLogin.Save(saveCtx)
+	err = client.UserLogin.Save(ctx)
 	client.backfillLock.Unlock()
 	return err
 }
