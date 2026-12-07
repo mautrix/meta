@@ -44,7 +44,7 @@ type InterpBridge struct {
 	DoActionRPC            func(ctx context.Context, name string, params map[string]string) (*BloksScriptNode, error)
 	DisplayNewScreen       func(context.Context, string, *BloksBundle) error
 	HandleLoginResponse    func(ctx context.Context, data string) error
-	StartTimer             func(name string, interval time.Duration, callback func() error) error
+	StartTimer             func(name string, interval time.Duration, callback func(context.Context) error) error
 	CancelTimer            func(name string) error
 	OpenURL                func(url string) error
 	OpenDialog             func(context.Context, *BloksDialog) error
@@ -206,7 +206,7 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 		}
 	}
 	if br.StartTimer == nil {
-		br.StartTimer = func(name string, interval time.Duration, callback func() error) error {
+		br.StartTimer = func(name string, interval time.Duration, callback func(context.Context) error) error {
 			return fmt.Errorf("unhandled timer %s", name)
 		}
 	}
@@ -1794,7 +1794,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		err = i.Bridge.StartTimer(name, time.Duration(interval)*time.Millisecond, func() error {
+		err = i.Bridge.StartTimer(name, time.Duration(interval)*time.Millisecond, func(ctx context.Context) error {
 			_, err := i.Evaluate(ctx, &BloksScriptNode{
 				Content: &BloksScriptFuncall{
 					Function: "bk.action.core.Apply",
