@@ -64,7 +64,7 @@ type Client struct {
 	connected     *exsync.Event
 	socketRetries int
 
-	mqttBypassSocket      *dgw.Socket
+	mqttBypassSocket      atomic.Pointer[dgw.Socket]
 	mqttBypassConnectLock sync.Mutex
 	mqttBypassStream      atomic.Pointer[dgw.PersistentStream]
 	mqttBypassConnected   *exsync.Event
@@ -224,7 +224,7 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 			scs.UserID = c.configs.BrowserConfigTable.PolarisViewer.ID
 		}
 		c.mqttBypassConnectLock.Lock()
-		if mbs := c.mqttBypassSocket; mbs != nil {
+		if mbs := c.mqttBypassSocket.Load(); mbs != nil {
 			mbs.DeviceID = c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID
 		}
 		c.mqttBypassConnectLock.Unlock()

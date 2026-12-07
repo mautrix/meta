@@ -79,6 +79,12 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 	case *table.LSTable:
 		log.Trace().Any("table", evt).Msg("Got new event")
 		log.Debug().Strs("table_fields", evt.NonNilFields()).Msg("Got new table")
+		for _, dis := range evt.LSDisableSyncForSyncGroup {
+			log.Debug().
+				Int64("sync_group", dis.SyncGroup).
+				Any("unrecognized", dis.Unrecognized).
+				Msg("Meta disabled sync for sync group")
+		}
 		for _, rng := range evt.LSInsertNewMessageRange {
 			log.Debug().Any("message_range", rng).Msg("Message range in publish response")
 		}
@@ -280,6 +286,10 @@ func (m *MetaClient) syncGhost(ctx context.Context, info types.UserInfo) {
 
 func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQueue []bridgev2.RemoteEvent) {
 	for _, cutover := range tbl.LSCreateOpenToE2EEThreadLink {
+		zerolog.Ctx(ctx).Debug().
+			Int64("open_thread_id", cutover.OpenThreadID).
+			Int64("armadillo_thread_id", cutover.ArmadilloThreadID).
+			Msg("Got open to E2EE thread link")
 		if err := m.storeThreadCutover(ctx, cutover); err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to persist thread cutover mapping")
 		}
@@ -302,6 +312,7 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 		activeThreads.Add(dit.ThreadKey)
 	}
 	innerQueue = make([]bridgev2.RemoteEvent, 0, 8)
+	m.handleCommunitySyncTables(ctx, tbl)
 	for _, jid := range tbl.LSUpdateThreadAuthorityAndMappingWithOTIDFromJID {
 		waThreadMap[jid.ThreadKey] = jid.ThreadJID
 		if err := m.Main.DB.PutHybridThreadMapping(ctx, m.UserLogin.ID, jid.ThreadKey, jid.ThreadJID, 0); err != nil {
@@ -366,9 +377,14 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	for _, contact := range tbl.LSVerifyContactRowExists {
 		blocks[contact.GetFBID()] = new(contact.IsBlocked || contact.BlockedByViewerStatus != 0)
 	}
+	leftThreads := make(exmaps.Set[int64])
 	for _, thread := range tbl.LSDeleteThenInsertThread {
 		fbKey := thread.ThreadKey
 		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
+		if thread.ThreadType == table.GROUP_THREAD && thread.CannotReplyReason == "viewer_not_subscribed" {
+			leftThreads.Add(thread.ThreadKey)
+			continue
+		}
 		if thread.ThreadType.IsWhatsApp() {
 			m.historyReadStates.Set(thread.ThreadKey, historyReadState{thread.LastReadWatermarkTimestampMs, thread.LastActivityTimestampMs})
 		}
@@ -395,6 +411,13 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	for _, thread := range tbl.LSUpdateOrInsertThread {
 		fbKey := thread.ThreadKey
 		thread.ThreadKey = params.MapWhatsAppThreadKey(thread.ThreadKey)
+		if leftThreads.Has(thread.ThreadKey) {
+			continue
+		} else if thread.ThreadType == table.GROUP_THREAD && thread.CannotReplyReason == "viewer_not_subscribed" {
+			leftThreads.Add(thread.ThreadKey)
+			delete(threadResyncs, thread.ThreadKey)
+			continue
+		}
 		if _, ok := threadResyncs[thread.ThreadKey]; ok {
 			continue
 		}
@@ -420,6 +443,17 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 
 			UncertainReceiver: thread.ThreadType == table.UNKNOWN_THREAD_TYPE,
 		}
+	}
+
+	for threadKey := range leftThreads {
+		delete(threadExists, threadKey)
+		innerQueue = append(innerQueue, &simplevent.ChatDelete{
+			EventMeta: simplevent.EventMeta{
+				Type:      bridgev2.RemoteEventChatDelete,
+				PortalKey: m.makeFBPortalKey(threadKey, table.GROUP_THREAD),
+			},
+			OnlyForMe: true,
+		})
 	}
 
 	// Deleting a thread will cancel all further events, so handle those first
@@ -609,6 +643,14 @@ func (m *MetaClient) handleDeleteThenInsertMessage(tk handlerParams, msg *table.
 func (m *MetaClient) handleDeleteThenInsertMessageRequest(tk handlerParams, msg *table.LSDeleteThenInsertMessageRequest) bridgev2.RemoteEvent {
 	// Status 1 means the thread is in the pending/message request folder.
 	isMessageRequest := msg.MessageRequestStatus == 1
+	zerolog.Ctx(tk.ctx).Debug().
+		Int64("thread_key", msg.ThreadKey).
+		Int64("portal_thread_id", tk.ID).
+		Int64("thread_type", int64(tk.Type)).
+		Bool("has_sync", tk.Sync != nil).
+		Int64("message_request_status", msg.MessageRequestStatus).
+		Int64("unknown", msg.Unknown).
+		Msg("Got message request status")
 	if err := m.Main.DB.SetHybridThreadMessageRequest(tk.ctx, m.UserLogin.ID, msg.ThreadKey, isMessageRequest); err != nil {
 		zerolog.Ctx(tk.ctx).Warn().Err(err).Msg("Failed to persist hybrid message request status")
 	}

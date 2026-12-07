@@ -47,6 +47,9 @@ type MetaClient struct {
 	tableLoopLock        sync.Mutex
 	backfillCollectors   map[int64]*BackfillCollector
 	historyReadStates    *exsync.Map[int64, historyReadState]
+	communitySync        map[int64]communitySyncState
+	communitySyncLock    sync.Mutex
+	communityStaleLock   exsync.KeyedMutex[int64]
 	backfillLock         sync.Mutex
 	mediaRefreshLock     exsync.KeyedMutex[int64]
 	connectLock          sync.Mutex
@@ -56,6 +59,13 @@ type MetaClient struct {
 	reconnecting         atomic.Bool
 
 	editChannels *exsync.Map[string, chan *FBEditEvent]
+
+	stickerLock          sync.Mutex
+	stickerTray          []messagix.StickerPack
+	stickerTrayErr       error
+	stickerTrayFetchedAt time.Time
+	stickerPacks         *exsync.Map[string, cachedStickerPack]
+	stickerPackLock      exsync.KeyedMutex[string]
 
 	connectBackgroundEvt           chan connectBackgroundEvent
 	connectBackgroundWAOfflineSync *exsync.Event
@@ -91,6 +101,8 @@ type MetaClient struct {
 
 	requestedThreads    *exsync.Set[int64]
 	requestedHybridKeys *exsync.Set[int64]
+
+	historyUploads historyUploadQueue
 }
 
 func (m *MetaConnector) getMessagixConfig() *messagix.Config {
@@ -116,8 +128,10 @@ func (m *MetaConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserL
 		parsedTablesWake:    make(chan struct{}, 1),
 		backfillCollectors:  make(map[int64]*BackfillCollector),
 		historyReadStates:   exsync.NewMap[int64, historyReadState](),
+		communitySync:       make(map[int64]communitySyncState),
 		requestedThreads:    exsync.NewSet[int64](),
 		requestedHybridKeys: exsync.NewSet[int64](),
+		stickerPacks:        exsync.NewMap[string, cachedStickerPack](),
 
 		connectBackgroundWAOfflineSync: exsync.NewEvent(),
 
@@ -160,7 +174,6 @@ func (m *MetaClient) Connect(ctx context.Context) {
 }
 
 func (m *MetaClient) connect(ctx context.Context) {
-	m.historyReadStates.Clear()
 	if m.metaState.StateEvent == "" && m.waState.StateEvent == "" {
 		// Ensure both states start at CONNECTING now
 		m.metaState.StateEvent = status.StateConnecting
@@ -674,6 +687,7 @@ func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
 	if stopE2EEReconnect := m.stopE2EEReconnect.Swap(nil); stopE2EEReconnect != nil {
 		(*stopE2EEReconnect)()
 	}
+	m.historyUploads.Stop()
 	m.e2eeReconnectAttempts.Store(0)
 	m.e2eeLogoutRetried.Store(false)
 	return

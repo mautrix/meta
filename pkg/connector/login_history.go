@@ -178,7 +178,6 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	}
 	client := m.historyComplete.CompleteParams.UserLogin.Client.(*MetaClient)
 	if choice, ok := input["history"]; ok {
-		delete(input, "history")
 		recoveryCode := choice == historyOptionRecoveryCode
 		switch {
 		case choice == historyOptionSkip:
@@ -197,8 +196,6 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	if code, ok := input["recovery_code"]; ok {
 		secret, recoveryCode = historyRecoveryCodeCleaner.Replace(code), true
 	}
-	delete(input, "pin")
-	delete(input, "recovery_code")
 	if secret == "" {
 		return m.finishHistory(ctx)
 	} else if m.historyBackup == nil {
@@ -210,7 +207,7 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	} else if !recoveryCode && !historyPINPattern.MatchString(secret) {
 		return historyPINStep(msgStepHistoryPINInvalidInstructions.Message()), nil
 	}
-	if err := m.restoreHistory(ctx, client, []byte(secret), recoveryCode); err != nil {
+	if err := m.restoreHistory(ctx, client, secret, recoveryCode); err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to restore Messenger encrypted history")
 		if respErr := m.abortLogin(ctx, client, err); respErr != nil {
 			return nil, respErr
@@ -322,7 +319,7 @@ func (m *MessengerHistoryLogin) finishHistory(ctx context.Context) (*bridgev2.Lo
 	return m.historyComplete, nil
 }
 
-func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *MetaClient, secret []byte, recoveryCode bool) error {
+func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *MetaClient, secret string, recoveryCode bool) error {
 	if m.historyBackup == nil {
 		return securehistory.ErrNoPINBackup
 	} else if !client.restoringHistory.CompareAndSwap(false, true) {
@@ -334,7 +331,7 @@ func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *Meta
 		return err
 	}
 	history := cli.GetSecureHistoryClient()
-	code := secret
+	code := []byte(secret)
 	if recoveryCode {
 		client.UserLogin.Log.Info().Msg("Restoring Messenger encrypted history with a recovery code")
 	} else if recovery, err := history.RecoverPIN(ctx, m.historyBackup, secret); err != nil {
@@ -357,12 +354,11 @@ func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *Meta
 	enrollment.Device.Enrollment = enrollment.Info
 	client.backfillLock.Lock()
 	client.LoginMeta.HistoryDevice = enrollment.Device
-	if err = client.UserLogin.Save(ctx); err != nil {
-		client.LoginMeta.HistoryDevice = nil
-		client.backfillLock.Unlock()
+	err = client.UserLogin.Save(ctx)
+	client.backfillLock.Unlock()
+	if err != nil {
 		return err
 	}
-	client.backfillLock.Unlock()
 	return m.addHistoryDevice(ctx, client, cli, enrollment)
 }
 
@@ -373,8 +369,7 @@ func (m *MessengerHistoryLogin) addHistoryDevice(ctx context.Context, client *Me
 	}
 	device, err := cli.GetSecureHistoryClient().AddDevice(ctx, enrollment)
 	if err != nil {
-		var rejected *securehistory.EnrollmentError
-		if errors.As(err, &rejected) {
+		if _, ok := errors.AsType[*securehistory.EnrollmentError](err); ok {
 			return m.dropHistoryDevice(ctx, client, err)
 		}
 		return err
@@ -383,9 +378,7 @@ func (m *MessengerHistoryLogin) addHistoryDevice(ctx context.Context, client *Me
 	client.backfillLock.Lock()
 	client.LoginMeta.HistoryDevice = device
 	m.historyRestored = true
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	err = client.UserLogin.Save(saveCtx)
+	err = client.UserLogin.Save(ctx)
 	client.backfillLock.Unlock()
 	return err
 }
