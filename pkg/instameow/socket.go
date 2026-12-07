@@ -103,6 +103,7 @@ func (c *Client) Connect(ctx context.Context) {
 	defer c.socketStopped.Set()
 	c.streamControllerStopped.Clear()
 	go c.connectStreamController(ctx)
+	go c.ensureRegionHint(ctx)
 	c.socketRetries = 0
 	sequentialFailures := 0
 	ctx = sock.Log.WithContext(ctx)
@@ -189,7 +190,7 @@ func (c *Client) getSocketOptions() dgw.SocketOptions {
 		UserID:     c.configs.BrowserConfigTable.PolarisViewer.Data.Fbid,
 		DeviceID:   c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
 		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
-			payload, err := c.makeStreamInitPayload(c.socketRetries)
+			payload, params, err := c.makeStreamInitPayload(c.socketRetries)
 			if err != nil {
 				return err
 			}
@@ -197,6 +198,7 @@ func (c *Client) getSocketOptions() dgw.SocketOptions {
 				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
 			}
 			_, err = s.EstablishStream(ctx, dgw.StreamInit{
+				Parameters:   params,
 				InitPayload:  payload,
 				FrameHandler: c.handleDataFrame,
 				OnClose: func() {
@@ -240,7 +242,7 @@ type seqIDCursor struct {
 	SeqID int64 `json:"seq_id"`
 }
 
-func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) {
+func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.RawMessage, error) {
 	native := c.mobileSession.Load() != nil
 	params := syncParams{
 		UserAgent:                useragent.IGDUserAgent,
@@ -253,13 +255,13 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) 
 	}
 	marshaledSyncParams, err := json.Marshal(&params)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	marshaledCursor, err := json.Marshal(seqIDCursor{
 		SeqID: c.seqID,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if native {
 		return c.makeNativeStreamInitPayload(retryCount, marshaledSyncParams, marshaledCursor)
@@ -273,15 +275,16 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) 
 		FailureCount:      retryCount,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return json.Marshal(&connectPayload{
+	payload, err := json.Marshal(&connectPayload{
 		AppID:     c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		DeviceID:  c.socket.Load().DeviceID,
 		Payload:   string(marshaledDatabaseQuery),
 		RequestID: 4 + retryCount,
 		Type:      2,
 	})
+	return payload, nil, err
 }
 
 type IGFrame struct {

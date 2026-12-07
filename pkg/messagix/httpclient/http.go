@@ -142,12 +142,6 @@ func (c *HTTPClient) SetConfig(settings exhttp.ClientSettings) {
 	if oldLSSyncHTTP != nil {
 		oldLSSyncHTTP.CloseIdleConnections()
 	}
-
-	if DisableTLSVerification {
-		c.HTTP.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
-			InsecureSkipVerify: true,
-		}
-	}
 }
 
 // TODO deduplicate this with mautrix-discord (and maybe shorten it, looks to be duplicating too much of req)
