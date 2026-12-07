@@ -3,7 +3,6 @@ package types
 import (
 	"encoding/json"
 	"encoding/json/jsontext"
-	"fmt"
 	"strconv"
 )
 
@@ -35,15 +34,7 @@ func (soi *StringOrInt) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if err != nil {
 		return err
 	}
-	var val int64
-	switch tok.Kind() {
-	case jsontext.KindString:
-		val, err = strconv.ParseInt(tok.String(), 10, 64)
-	case jsontext.KindNumber:
-		val, err = tok.Int()
-	default:
-		return fmt.Errorf("unexpected token kind %s for StringOrInt", tok.Kind())
-	}
+	val, err := strconv.ParseInt(tok.String(), 10, 64)
 	if err != nil {
 		return err
 	}
