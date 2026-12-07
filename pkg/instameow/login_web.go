@@ -453,10 +453,14 @@ func (c *Client) CreateInstagramWebSession(
 
 	// Keep only stable device cookies between attempts. Loading the login page
 	// below refreshes the remaining unauthenticated web-session state.
-	c.cookies.UpdateValues(map[cookies.MetaCookieName]string{
+	deviceCookies := map[cookies.MetaCookieName]string{
 		cookies.IGCookieMachineID: c.cookies.Get(cookies.IGCookieMachineID),
 		cookies.IGCookieDeviceID:  c.cookies.Get(cookies.IGCookieDeviceID),
-	})
+	}
+	if datr := c.cookies.Get(cookies.MetaCookieDatr); datr != "" {
+		deviceCookies[cookies.MetaCookieDatr] = datr
+	}
+	c.cookies.UpdateValues(deviceCookies)
 	c.cookies.SetWWWClaim("")
 
 	c.configs = httpclient.NewConfigs(c)
@@ -474,6 +478,11 @@ func (c *Client) CreateInstagramWebSession(
 		return nil, fmt.Errorf("failed to load Instagram web login page: %w", err)
 	}
 	c.configs.Setup(false)
+	if c.cookies.Get(cookies.IGCookieCSRFToken) == "" {
+		if csrfToken := c.configs.BrowserConfigTable.InstagramSecurityConfig.CSRFToken; csrfToken != "" {
+			c.cookies.Set(cookies.IGCookieCSRFToken, csrfToken)
+		}
+	}
 	if caaPage != nil {
 		c.log.Debug().Str("login_protocol", "caa_web").Msg("Selected Instagram password login protocol")
 		if err := c.prepareInstagramWebCookieConsent(caaPage); err != nil {
