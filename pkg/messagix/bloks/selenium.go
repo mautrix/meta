@@ -977,6 +977,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			case "approve_from_another_device_polling_timer":
 				b.AFADInterval = interval
 				b.AFADCallback = callback
+			case "afad_auto_redirect_timer":
 			case "notif_delivery_status_polling":
 				if !b.profile.supportsNotificationTimer {
 					return fmt.Errorf("unexpected timer %s", name)
@@ -996,6 +997,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			case "approve_from_another_device_polling_timer":
 				b.AFADInterval = 0
 				b.AFADCallback = nil
+			case "afad_auto_redirect_timer":
 			case "notif_delivery_status_polling":
 				if !b.profile.supportsNotificationTimer {
 					return fmt.Errorf("unexpected timer cancel %s", name)
