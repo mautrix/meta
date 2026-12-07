@@ -312,6 +312,7 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 		activeThreads.Add(dit.ThreadKey)
 	}
 	innerQueue = make([]bridgev2.RemoteEvent, 0, 8)
+	m.handleCommunitySyncTables(ctx, tbl)
 	for _, jid := range tbl.LSUpdateThreadAuthorityAndMappingWithOTIDFromJID {
 		waThreadMap[jid.ThreadKey] = jid.ThreadJID
 		if err := m.Main.DB.PutHybridThreadMapping(ctx, m.UserLogin.ID, jid.ThreadKey, jid.ThreadJID, 0); err != nil {

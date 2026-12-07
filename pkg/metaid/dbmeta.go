@@ -118,6 +118,8 @@ type PortalMetadata struct {
 
 	EphemeralSettingTimestamp int64 `json:"ephemeral_setting_timestamp,omitempty"`
 	CheckedActivityTS         int64 `json:"checked_activity_ts,omitempty"`
+
+	CommunitySyncStale bool `json:"community_sync_stale,omitempty"`
 }
 
 func (meta *PortalMetadata) JID(id networkid.PortalID) waTypes.JID {
