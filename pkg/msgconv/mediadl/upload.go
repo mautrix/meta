@@ -281,7 +281,7 @@ func reuploadVideoToMetaFallback(ctx context.Context, client *httpclient.HTTPCli
 	h.Add("authorization", client.GetRUploadToken())
 	h.Add("ig-intended-user-id", client.GetCookies().Get("ds_user_id"))
 	h.Add("ig-u-ds-user-id", client.GetCookies().Get("ds_user_id"))
-	h.Add("ig-u-rur", client.GetCookies().Get("rur"))
+	h.Add("ig-u-rur", client.GetRUploadRUR())
 	h.Add("offset", "0")
 	h.Add("segment-start-offset", "0")
 	h.Add("segment-type", "3")
