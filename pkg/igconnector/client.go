@@ -57,9 +57,8 @@ type IGClient struct {
 	newLogin              bool
 	resyncChatsSince      atomic.Pointer[time.Time]
 	pushRegistrationLock  sync.Mutex
-	mailboxProcessed      atomic.Bool
 	resetReconnecting     atomic.Bool
-	waitMailboxProcessed  chan struct{}
+	waitMailboxProcessed  atomic.Pointer[chan struct{}]
 	permanentErrored      atomic.Bool
 	webPushStaleReported  atomic.Bool
 	webPushChecking       atomic.Bool
@@ -92,7 +91,6 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 		webPushCandidates:     exsync.NewSet[networkid.PortalID](),
 		stickerPacks:          exsync.NewMap[string, cachedStickerPack](),
 	}
-	c.mailboxProcessed.Store(true)
 	login.Client = c
 	return nil
 }

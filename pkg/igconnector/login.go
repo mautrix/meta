@@ -220,7 +220,7 @@ func loginWithCookies(
 	client.SetLogger(ul.Log.With().Str("component", "instameow").Logger())
 	client.SetEventHandler(igClient.handleIGEvent)
 	client.SetSaveNativeSession(igClient.saveNativeSession)
-	igClient.lastFullReconnect = time.Time{}
+	igClient.lastFullReconnect = time.Now()
 	igClient.Client = client
 
 	dumpedState, err := client.DumpState()
