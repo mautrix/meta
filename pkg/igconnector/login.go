@@ -239,6 +239,7 @@ func loginWithCookies(
 		igClient.schedulePeriodicReconnect(backgroundCtx)
 		zerolog.Ctx(ctx).Debug().Msg("Processed mailbox after login, connecting to DGW")
 		go igClient.Client.Connect(backgroundCtx)
+		igClient.refreshVettedDeviceNonces(backgroundCtx, true)
 	}()
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,
