@@ -23,7 +23,8 @@ type Configs struct {
 	CSRBitmap          *crypto.Bitmap
 	ParentThreadKeys   []int64
 
-	MessengerOpenWrite bool
+	MessengerOpenWrite    bool
+	MessengerOpenIgnition bool
 }
 
 func NewConfigs(client Client) *Configs {

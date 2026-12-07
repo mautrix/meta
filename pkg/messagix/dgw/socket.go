@@ -51,6 +51,7 @@ type SocketOptions struct {
 	AppID          string
 	UserID         string
 	DeviceID       string
+	RegionHint     string
 }
 
 type Socket struct {
@@ -534,7 +535,9 @@ func (s *Socket) getConnURL() string {
 	query.Add("x-dgw-appversion", "0")
 	if s.Facebook {
 		query.Add("x-dgw-authtype", "1:0")
-		//query.Add("x-dgw-regionhint", "TODO")
+		if s.RegionHint != "" {
+			query.Add("x-dgw-regionhint", s.RegionHint)
+		}
 	} else {
 		query.Add("x-dgw-authtype", "6:0")
 	}

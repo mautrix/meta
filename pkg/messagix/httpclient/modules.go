@@ -179,7 +179,10 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 	return nil
 }
 
-var messengerOpenWritePaths = []string{"#.gkxData.9575.result", "#.qexData.2933.r", "#.qexData.2960.r", "#.qexData.848.r"}
+var (
+	messengerOpenWritePaths    = []string{"#.gkxData.9575.result", "#.qexData.2933.r", "#.qexData.2960.r", "#.qexData.848.r"}
+	messengerOpenIgnitionPaths = []string{"#.gkxData.9575.result", "#.qexData.3926.r"}
+)
 
 func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
 	for _, path := range messengerOpenWritePaths {
@@ -187,6 +190,13 @@ func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
 			if res.Type == gjson.True {
 				m.log.Debug().Str("path", path).Msg("Messenger open write is enabled")
 				m.configs.MessengerOpenWrite = true
+			}
+		}
+	}
+	for _, path := range messengerOpenIgnitionPaths {
+		for _, res := range gjson.GetBytes(data, path).Array() {
+			if res.Type == gjson.True {
+				m.configs.MessengerOpenIgnition = true
 			}
 		}
 	}
