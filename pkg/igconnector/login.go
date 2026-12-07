@@ -259,6 +259,7 @@ func (ic *IGConnector) saveInstagramWebDevice(ctx context.Context, user *bridgev
 	device := types.InstagramWebDevice{
 		MachineID: c.Get(cookies.IGCookieMachineID),
 		DeviceID:  c.Get(cookies.IGCookieDeviceID),
+		Datr:      c.Get(cookies.MetaCookieDatr),
 	}
 	if device.MachineID == "" || device.DeviceID == "" {
 		return

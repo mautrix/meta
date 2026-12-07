@@ -222,6 +222,9 @@ func (m *MetaNativeLogin) start(ctx context.Context, instructions l10n.Message) 
 		} else if webDevice != nil {
 			loginCookies.Set(cookies.IGCookieMachineID, webDevice.MachineID)
 			loginCookies.Set(cookies.IGCookieDeviceID, webDevice.DeviceID)
+			if webDevice.Datr != "" {
+				loginCookies.Set(cookies.MetaCookieDatr, webDevice.Datr)
+			}
 		}
 	}
 	client, err := getInstaNativeClient(
@@ -528,6 +531,7 @@ func (m *MetaNativeLogin) instagramWebLoginStep() *bridgev2.LoginStep {
 			loginCookies,
 			string(cookies.IGCookieMachineID),
 			string(cookies.IGCookieDeviceID),
+			string(cookies.MetaCookieDatr),
 		)
 	}
 	return loginStep

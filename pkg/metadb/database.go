@@ -115,8 +115,8 @@ func (db *MetaDB) PutInstagramLoginDevice(ctx context.Context, userID id.UserID,
 func (db *MetaDB) GetInstagramWebDevice(ctx context.Context, userID id.UserID) (*types.InstagramWebDevice, error) {
 	device := &types.InstagramWebDevice{}
 	err := db.QueryRow(ctx, `
-		SELECT machine_id, device_id FROM meta_instagram_web_device WHERE bridge_id = $1 AND user_mxid = $2
-	`, db.BridgeID, userID).Scan(&device.MachineID, &device.DeviceID)
+		SELECT machine_id, device_id, datr FROM meta_instagram_web_device WHERE bridge_id = $1 AND user_mxid = $2
+	`, db.BridgeID, userID).Scan(&device.MachineID, &device.DeviceID, &device.Datr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -128,12 +128,13 @@ func (db *MetaDB) GetInstagramWebDevice(ctx context.Context, userID id.UserID) (
 
 func (db *MetaDB) PutInstagramWebDevice(ctx context.Context, userID id.UserID, device types.InstagramWebDevice) error {
 	_, err := db.Exec(ctx, `
-		INSERT INTO meta_instagram_web_device (bridge_id, user_mxid, machine_id, device_id)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO meta_instagram_web_device (bridge_id, user_mxid, machine_id, device_id, datr)
+		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (bridge_id, user_mxid) DO UPDATE SET
 			machine_id = excluded.machine_id,
-			device_id = excluded.device_id
-	`, db.BridgeID, userID, device.MachineID, device.DeviceID)
+			device_id = excluded.device_id,
+			datr = CASE WHEN excluded.datr <> '' THEN excluded.datr ELSE meta_instagram_web_device.datr END
+	`, db.BridgeID, userID, device.MachineID, device.DeviceID, device.Datr)
 	return err
 }
 
