@@ -4,11 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
+	"fmt"
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/tidwall/gjson"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
@@ -67,44 +66,55 @@ func (c *Client) deleteSecureNonce(ctx context.Context, nonceType, userID string
 	}
 }
 
+type instagramVettedDeviceNoncesRequest struct {
+	UserID            string  `json:"user_id"`
+	DeviceID          string  `json:"device_id"`
+	FirstFactorNonce  *string `json:"first_factor_nonce"`
+	SecondFactorNonce *string `json:"second_factor_nonce"`
+}
+
+type instagramVettedDeviceNoncesVariables struct {
+	Request instagramVettedDeviceNoncesRequest `json:"request"`
+}
+
+type instagramVettedDeviceNoncesResponse struct {
+	Data struct {
+		Nonces *struct {
+			FirstFactorNonce  string `json:"first_factor_nonce"`
+			SecondFactorNonce string `json:"second_factor_nonce"`
+			Timestamp         int64  `json:"timestamp"`
+		} `json:"xdt_get_vetted_device_nonces"`
+	} `json:"data"`
+}
+
 func (c *Client) FetchInstagramVettedDeviceNonces(ctx context.Context, stored *types.InstagramVettedDeviceNonces) (*types.InstagramVettedDeviceNonces, error) {
 	session := c.mobileSession.Load()
 	if session == nil || session.UserID == "" {
 		return nil, errors.New("instagram vetted device nonce fetch requires a native session")
 	}
-	var firstFactorNonce, secondFactorNonce *string
-	if stored != nil && stored.FirstFactorNonce != "" && stored.SecondFactorNonce != "" {
-		firstFactorNonce, secondFactorNonce = &stored.FirstFactorNonce, &stored.SecondFactorNonce
+	request := instagramVettedDeviceNoncesRequest{
+		UserID:   session.UserID,
+		DeviceID: session.Device.AndroidDeviceID,
 	}
-	body, err := c.makeIGraphQLRequest(ctx, "IGVettedDeviceNonces", "xdt_get_vetted_device_nonces", map[string]any{
-		"request": map[string]any{
-			"user_id":             session.UserID,
-			"device_id":           session.Device.AndroidDeviceID,
-			"first_factor_nonce":  firstFactorNonce,
-			"second_factor_nonce": secondFactorNonce,
-		},
-	})
+	if stored != nil && stored.FirstFactorNonce != "" && stored.SecondFactorNonce != "" {
+		request.FirstFactorNonce, request.SecondFactorNonce = &stored.FirstFactorNonce, &stored.SecondFactorNonce
+	}
+	body, err := c.makeIGraphQLRequest(ctx, "IGVettedDeviceNonces", "xdt_get_vetted_device_nonces", &instagramVettedDeviceNoncesVariables{Request: request})
 	if err != nil {
 		return nil, err
 	}
-	var result gjson.Result
-	gjson.GetBytes(body, "data").ForEach(func(key, value gjson.Result) bool {
-		if strings.Contains(key.String(), "xdt_get_vetted_device_nonces") {
-			result = value
-			return false
-		}
-		return true
-	})
-	if !result.IsObject() {
+	var resp instagramVettedDeviceNoncesResponse
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("failed to parse Instagram vetted device nonces: %w", err)
+	} else if resp.Data.Nonces == nil {
 		return nil, errors.New("instagram vetted device nonce response is missing its result")
+	} else if resp.Data.Nonces.FirstFactorNonce == "" || resp.Data.Nonces.SecondFactorNonce == "" {
+		return nil, nil
 	}
 	nonces := &types.InstagramVettedDeviceNonces{
-		FirstFactorNonce:  result.Get("first_factor_nonce").String(),
-		SecondFactorNonce: result.Get("second_factor_nonce").String(),
-		Timestamp:         result.Get("timestamp").Int(),
-	}
-	if nonces.FirstFactorNonce == "" || nonces.SecondFactorNonce == "" {
-		return nil, nil
+		FirstFactorNonce:  resp.Data.Nonces.FirstFactorNonce,
+		SecondFactorNonce: resp.Data.Nonces.SecondFactorNonce,
+		Timestamp:         resp.Data.Nonces.Timestamp,
 	}
 	if nonces.Timestamp == 0 {
 		nonces.Timestamp = time.Now().Unix()
