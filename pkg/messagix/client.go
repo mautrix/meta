@@ -144,6 +144,8 @@ type dumpedState struct {
 	PacketsSent uint16
 	SessionID   int64
 	Timestamp   time.Time
+
+	OpenIgnitionSeqID int64 `json:",omitempty"`
 }
 
 func (c *Client) DumpState() (json.RawMessage, error) {
@@ -156,6 +158,8 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 		SyncStore:   c.syncManager.store,
 		PacketsSent: uint16(c.packetsSent.Load()),
 		Timestamp:   time.Now(),
+
+		OpenIgnitionSeqID: c.openIgnitionSeqID.Load(),
 	})
 }
 
@@ -187,7 +191,8 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	c.updateSocketIDs()
 	c.packetsSent.Store(uint32(dumped.PacketsSent))
 	c.socketWasSynced.Store(true)
-	c.Logger.Info().Msg("Loaded state")
+	c.openIgnitionSeqID.Store(dumped.OpenIgnitionSeqID)
+	c.Logger.Info().Int64("open_ignition_seq_id", dumped.OpenIgnitionSeqID).Msg("Loaded state")
 	return nil
 }
 
