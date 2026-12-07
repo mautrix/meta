@@ -78,7 +78,7 @@ func (c *connection) writeLoop(ctx context.Context) {
 type HTTPStreamOptions struct {
 	GetClient  func() *http.Client
 	URL        string
-	GetHeaders func() http.Header
+	GetHeaders func() (http.Header, error)
 }
 
 type httpConnection struct {
@@ -109,7 +109,14 @@ func newHTTPConnection(ctx context.Context, opts *HTTPStreamOptions) (*connectio
 		return nil, fmt.Errorf("%w: %w", ErrDial, err)
 	}
 	if opts.GetHeaders != nil {
-		request.Header = opts.GetHeaders().Clone()
+		headers, err := opts.GetHeaders()
+		if err != nil {
+			cancel()
+			_ = input.Close()
+			_ = output.Close()
+			return nil, fmt.Errorf("%w: %w", ErrDial, err)
+		}
+		request.Header = headers
 	}
 	conn := &httpConnection{
 		client:  *client,

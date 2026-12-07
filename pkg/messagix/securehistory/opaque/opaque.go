@@ -1,7 +1,6 @@
 package opaque
 
 import (
-	"bytes"
 	"crypto/hmac"
 	"encoding/binary"
 	"errors"
@@ -29,7 +28,7 @@ type Result struct {
 	ExportKey  []byte
 }
 
-func Begin(password []byte) (*Login, []byte, error) {
+func Begin(password string) (*Login, []byte, error) {
 	if len(password) == 0 {
 		return nil, nil, errors.New("empty recovery PIN")
 	}
@@ -40,7 +39,7 @@ func Begin(password []byte) (*Login, []byte, error) {
 			hardener, envelope.Base, ciphersuite.Ristretto255Sha512),
 	}
 	login.client.Ake.Initialize(nil, nil, 32)
-	return login, login.client.AuthenticationStart(bytes.Clone(password), nil).Serialize(), nil
+	return login, login.client.AuthenticationStart([]byte(password), nil).Serialize(), nil
 }
 
 func (l *Login) Finish(response []byte) (*Result, error) {

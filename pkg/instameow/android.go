@@ -109,9 +109,7 @@ func (c *Client) RemoveGroupAvatar(ctx context.Context, threadID string) error {
 
 func (c *Client) buildAndroidHeaders() http.Header {
 	if c.mobileSession.Load() != nil {
-		h := c.instagramAccountManagerHeaders()
-		h.Set("x-pigeon-session-id", c.pigeonSessionID)
-		return h
+		return c.instagramAccountManagerHeaders()
 	}
 	h := http.Header{}
 	h.Set("authorization", c.http.GetRUploadToken())
@@ -132,6 +130,7 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	}
 	native := c.mobileSession.Load() != nil
 	h := c.buildAndroidHeaders()
+	h.Del("x-ig-www-claim")
 	h.Set("x-fb-friendly-name", graphQLDoc.FriendlyName)
 	if rootFieldName != "" {
 		h.Set("x-root-field-name", rootFieldName)

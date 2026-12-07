@@ -73,8 +73,13 @@ func (c *Client) RegisterNativePushNotifications(ctx context.Context, token stri
 }
 
 func (c *Client) updateNativeSession(ctx context.Context, response *http.Response) {
+	if response == nil {
+		return
+	}
+	c.nativeSessionLock.Lock()
+	defer c.nativeSessionLock.Unlock()
 	session := c.GetInstagramNativeSession()
-	if session == nil || response == nil {
+	if session == nil {
 		return
 	}
 	previous := *session
