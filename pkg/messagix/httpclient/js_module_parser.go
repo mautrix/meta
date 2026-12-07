@@ -336,7 +336,7 @@ func (m *ModuleParser) handleModule(data *ModuleEntry) error {
 			return fmt.Errorf("failed to handle bootloader payload: %w", err)
 		}
 	case "HasteSupportData":
-		//m.log.Debug().Bytes("data", data.Data[2]).Msg("Got haste support data")
+		m.handleHasteSupportData(data.Data[2])
 	}
 	return nil
 }
