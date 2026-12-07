@@ -152,10 +152,9 @@ func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientE
 			retErr = fmt.Errorf("main stream rejected after new snapshot; stop reconnects")
 			ic.permanentErrored.Store(true)
 			ic.cancelPeriodicReconnect()
-		} else if errors.Is(evt.Error, instameow.ErrMainStreamRejected) && !ic.Main.Bridge.Background && ic.canReconnect() {
+		} else if errors.Is(evt.Error, instameow.ErrMainStreamRejected) && !ic.Main.Bridge.Background && !ic.rejectedResnapshot.Swap(true) {
 			ic.UserLogin.Log.Debug().Err(evt.Error).Msg("Doing full reconnect with a new snapshot after main stream was rejected")
 			retErr = fmt.Errorf("main stream rejected; doing full reconnect with a new snapshot")
-			ic.rejectedResnapshot.Store(true)
 			ic.cancelPeriodicReconnect()
 			go ic.FullReconnect(true, false)
 		} else if evt.FailureCount > 5 && errors.Is(evt.Error, instameow.ErrMainStreamClosed) {
