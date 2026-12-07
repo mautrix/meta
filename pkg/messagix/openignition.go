@@ -12,6 +12,7 @@ import (
 	"go.mau.fi/util/ptr"
 	"google.golang.org/protobuf/proto"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/mdCoreSync"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
@@ -29,7 +30,6 @@ var (
 func (c *Client) IsOpenIgnitionEnabled() bool {
 	return c != nil && c.configs != nil &&
 		c.Platform.IsMessenger() &&
-		c.configs.MessengerOpenGroupWrite &&
 		c.configs.BrowserConfigTable.WmiIgnitionDeviceID.OpenDeviceID != "" &&
 		c.configs.BrowserConfigTable.ServerAppID.AppID != ""
 }
@@ -83,11 +83,9 @@ func (c *Client) onOpenIgnitionConnect(ctx context.Context, s *dgw.Socket, fatal
 		return err
 	}
 	_, err = s.EstablishStream(ctx, dgw.StreamInit{
-		InitPayload: req,
-		LogName:     "open ignition",
-		FrameHandler: func(ctx context.Context, frame []byte) error {
-			return c.handleOpenIgnitionFrame(ctx, frame)
-		},
+		InitPayload:  req,
+		LogName:      "open ignition",
+		FrameHandler: c.handleOpenIgnitionFrame,
 		OnClose: func() {
 			fatalError(errOpenIgnitionStreamClosed)
 		},
@@ -154,15 +152,11 @@ func (c *Client) buildOpenIgnitionRequest(seqID int64) ([]byte, error) {
 }
 
 func (c *Client) handleOpenIgnitionFrame(ctx context.Context, frame []byte) error {
-	var resp struct {
-		ErrorCode    int    `json:"error_code"`
-		ErrorMessage string `json:"error_message"`
-		Payload      []byte `json:"payload"`
-	}
+	var resp instameow.IGFrame
 	if err := json.Unmarshal(frame, &resp); err != nil {
 		return fmt.Errorf("failed to parse open ignition frame: %w", err)
-	} else if resp.ErrorCode != 0 {
-		return fmt.Errorf("open ignition error %d: %s", resp.ErrorCode, resp.ErrorMessage)
+	} else if err = resp.Error(); err != nil {
+		return err
 	}
 	var lsResponse mdCoreSync.LSResponse
 	if err := proto.Unmarshal(resp.Payload, &lsResponse); err != nil {

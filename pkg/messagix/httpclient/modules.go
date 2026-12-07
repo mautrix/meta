@@ -160,10 +160,6 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 			m.log.Debug().Int64("ls_version", m.configs.VersionID).Msg("Found LSVersion in SSJS")
 			break
 		}
-	case "HasteSupportData":
-		if len(data.Data) >= 3 {
-			m.handleHasteSupportData(data.Data[2])
-		}
 	case "RelayPrefetchedStreamCache":
 		if len(data.Data) < 3 {
 			return nil
@@ -177,27 +173,6 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 		return m.handleLightSpeedQLRequest(rpsc.BBox.BBox.Result, m.parseGraphMethodName(rpsc.PreloadID))
 	}
 	return nil
-}
-
-const qexMessengerOpenGroupWrite = "2960"
-
-type hasteSupportData struct {
-	QEXData map[string]struct {
-		Result json.RawMessage `json:"r"`
-	} `json:"qexData"`
-}
-
-func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
-	var entries []hasteSupportData
-	if err := json.Unmarshal(data, &entries); err != nil {
-		m.log.Warn().Err(err).Msg("Failed to parse haste support data")
-		return
-	}
-	for _, entry := range entries {
-		if qex, ok := entry.QEXData[qexMessengerOpenGroupWrite]; ok {
-			m.configs.MessengerOpenGroupWrite = string(qex.Result) == "true"
-		}
-	}
 }
 
 func (m *ModuleParser) handleLightSpeedQLRequest(data json.RawMessage, parserFunc string) error {

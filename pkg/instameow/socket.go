@@ -269,8 +269,17 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.Ra
 }
 
 type IGFrame struct {
-	RequestID *int   `json:"request_id"`
-	Payload   []byte `json:"payload"`
+	RequestID    *int   `json:"request_id"`
+	ErrorCode    int    `json:"error_code"`
+	ErrorMessage string `json:"error_message"`
+	Payload      []byte `json:"payload"`
+}
+
+func (f *IGFrame) Error() error {
+	if f.ErrorCode == 0 {
+		return nil
+	}
+	return fmt.Errorf("lightspeed error %d: %s", f.ErrorCode, f.ErrorMessage)
 }
 
 func (c *Client) handleDataFrame(ctx context.Context, frame []byte) error {
@@ -283,6 +292,8 @@ func (c *Client) handleDataFrame(ctx context.Context, frame []byte) error {
 	}
 	if err != nil {
 		return fmt.Errorf("failed to unmarshal response envelope: %w", err)
+	} else if err = igFrame.Error(); err != nil {
+		return err
 	}
 	var lsResponse mdCoreSync.LSResponse
 	err = proto.Unmarshal(igFrame.Payload, &lsResponse)
