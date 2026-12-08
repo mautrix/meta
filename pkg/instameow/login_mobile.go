@@ -77,6 +77,11 @@ func (c *Client) GetInstagramNativeSession() *types.InstagramNativeSession {
 	return &session
 }
 
+func (c *Client) HasNativeSession() bool {
+	session := c.GetInstagramNativeSession()
+	return session != nil && session.Authorization != ""
+}
+
 func (c *Client) SetInstagramNativeSession(session *types.InstagramNativeSession) {
 	if session == nil {
 		c.mobileSession.Store(nil)

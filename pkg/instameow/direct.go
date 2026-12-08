@@ -35,11 +35,6 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
-func (c *Client) HasNativeSession() bool {
-	session := c.GetInstagramNativeSession()
-	return session != nil && session.Authorization != ""
-}
-
 func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
 	path := "direct_v2/inbox/"
 	query := orderedQuery(
@@ -137,8 +132,7 @@ type inboxClientInputParams struct {
 
 func (c *Client) FetchNativeInboxPage(
 	ctx context.Context, cursor string, viewerFBID int64,
-) (slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]], error) {
-	var list slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]
+) (list slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]], err error) {
 	session := c.GetInstagramNativeSession()
 	if session == nil || session.Authorization == "" {
 		return list, ErrNativeSessionMissing
