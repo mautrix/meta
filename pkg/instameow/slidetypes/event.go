@@ -22,8 +22,6 @@ import (
 	"fmt"
 
 	"go.mau.fi/util/jsontime"
-
-	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
 type DeltaEvent interface {
@@ -56,15 +54,6 @@ type NewMessageEvent struct {
 	ThreadReadStateEffect string   `json:"thread_read_state_effect"`
 	Message               *Message `json:"message"`
 
-	BumpThread *struct {
-		ParentThreadKey types.StringOrInt `json:"parent_thread_key"`
-	} `json:"bump_thread"`
-	ThreadListsByFolder []struct {
-		Folder struct {
-			SystemFolder string `json:"system_folder"`
-		} `json:"folder"`
-	} `json:"thread_lists_by_folder"`
-
 	Unrecognized map[string]any `json:",unknown"`
 }
 
@@ -85,10 +74,8 @@ type CreateReactionEvent struct {
 }
 
 type DeleteReactionEvent struct {
-	MessageID      string            `json:"message_id"`
-	Reaction       Reaction          `json:"reaction"`
-	ActorFBID      types.StringOrInt `json:"actor_fbid"`
-	AttachmentFBID string            `json:"attachment_fbid"`
+	MessageID string   `json:"message_id"`
+	Reaction  Reaction `json:"reaction"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -114,7 +101,6 @@ type ReadReceiptEvent struct {
 type EditMessageEvent struct {
 	MessageID             string `json:"message_id"`
 	TextBody              string `json:"text_body"`
-	EditCount             int64  `json:"edit_count"`
 	IGDSnippet            string `json:"igd_snippet"`
 	SlideEditHistoryEntry struct {
 		TimestampMS jsontime.UnixMilliString `json:"timestamp_ms"`
@@ -124,9 +110,8 @@ type EditMessageEvent struct {
 }
 
 type DeleteMessageEvent struct {
-	MessageID       string         `json:"message_id"`
-	RecallMessageID string         `json:"recall_message_id"`
-	Unrecognized    map[string]any `json:",unknown"`
+	MessageID    string         `json:"message_id"`
+	Unrecognized map[string]any `json:",unknown"`
 }
 
 type DeleteThreadEvent struct {
@@ -207,12 +192,11 @@ type DeltaWrapper struct {
 }
 
 type Delta struct {
-	TypeName   string            `json:"__typename"`
-	UQSeqID    int64             `json:"uq_seq_id,string"`
-	ThreadIGID string            `json:"thread_fbid"`
-	ThreadKey  types.StringOrInt `json:"thread_key"`
-	Data       DeltaEvent        `json:"-"`
-	Raw        json.RawMessage   `json:"-"`
+	TypeName   string          `json:"__typename"`
+	UQSeqID    int64           `json:"uq_seq_id,string"`
+	ThreadIGID string          `json:"thread_fbid"`
+	Data       DeltaEvent      `json:"-"`
+	Raw        json.RawMessage `json:"-"`
 }
 
 type marshalableDelta Delta
@@ -224,23 +208,23 @@ func (d *Delta) UnmarshalJSON(data []byte) error {
 	}
 	d.Raw = bytes.Clone(data)
 	switch d.TypeName {
-	case "SlideUQPPCreateReaction", "FBCreateReactionMessagingPayload":
+	case "SlideUQPPCreateReaction":
 		d.Data = &CreateReactionEvent{}
-	case "SlideUQPPDeleteReaction", "FBDeleteReactionMessagingPayload":
+	case "SlideUQPPDeleteReaction":
 		d.Data = &DeleteReactionEvent{}
-	case "SlideUQPPMarkRead", "FBMarkReadMessagingPayload":
+	case "SlideUQPPMarkRead":
 		d.Data = &MarkReadEvent{}
 	case "SlideUQPPIGMarkThreadUnread":
 		d.Data = &MarkUnreadEvent{}
-	case "SlideUQPPReadReceipt", "FBReadReceiptMessagingPayload":
+	case "SlideUQPPReadReceipt":
 		d.Data = &ReadReceiptEvent{}
-	case "SlideUQPPNewMessage", "SlideUQPPNewRavenMessage", "SlideUQPPNewGenieMessage", "FBNewMessageMessagingPayload":
+	case "SlideUQPPNewMessage", "SlideUQPPNewRavenMessage", "SlideUQPPNewGenieMessage":
 		d.Data = &NewMessageEvent{}
 	case "SlideUQPPAdminTextMessage":
 		d.Data = &AdminMessageEvent{}
-	case "SlideUQPPEditMessage", "FBEditMessageMessagingPayload":
+	case "SlideUQPPEditMessage":
 		d.Data = &EditMessageEvent{}
-	case "SlideUQPPDeleteMessage", "FBRecallMessageMessagingPayload":
+	case "SlideUQPPDeleteMessage":
 		d.Data = &DeleteMessageEvent{}
 	case "SlideUQPPDeleteThread":
 		d.Data = &DeleteThreadEvent{}
