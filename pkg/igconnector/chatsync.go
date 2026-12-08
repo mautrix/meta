@@ -278,11 +278,12 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 					return
 				}
 				batchCount = 1
-			} else if !processThreads(threads, true) {
-				return
-			} else {
-				batchCount++
+				continue
 			}
+			if !processThreads(threads, true) {
+				return
+			}
+			batchCount++
 			continue
 		}
 		resp, err := ic.Client.PaginateMailbox(ctx, slidetypes.MakePaginateMailboxRequest(viewerFBID, cursor, "INBOX", nil))

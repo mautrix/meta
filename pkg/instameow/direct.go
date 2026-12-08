@@ -131,8 +131,7 @@ type inboxClientInputParams struct {
 
 func (c *Client) FetchNativeInboxPage(
 	ctx context.Context, cursor string, viewerFBID int64,
-) (slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]], error) {
-	var list slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]
+) (list slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]], err error) {
 	session := c.GetInstagramNativeSession()
 	if session == nil || session.Authorization == "" {
 		return list, ErrNativeSessionMissing
