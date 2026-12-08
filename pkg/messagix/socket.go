@@ -158,6 +158,7 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 	} else if tbl, err := prd.Parse(ctx); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to parse table")
 	} else {
+		c.noteTyping(tbl)
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
 		if c.configs.MessengerOpenWrite && isSequenceOnlyMailboxTransaction(tbl) {

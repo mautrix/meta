@@ -159,8 +159,11 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 		tbl.LSExecuteFinallyBlockForSyncTransaction = nil
 		tbl.LSUpsertSyncGroupThreadsRange = nil
 		c.HandleEvent(ctx, tbl)
-	} else if block != nil {
-		c.mailboxResnapshot.expectEcho(block.NextCursor)
+	} else {
+		if block != nil {
+			c.mailboxResnapshot.expectEcho(block.NextCursor)
+		}
+		go c.fetchRecentlyTypedThreads(ctx)
 	}
 	err = c.resubscribeMailbox(ctx, block)
 	if err != nil && ctx.Err() == nil {
@@ -195,4 +198,63 @@ func (c *Client) resubscribeMailbox(ctx context.Context, block *table.LSExecuteF
 		SendSyncParams:    block.SendSyncParams,
 		SyncChannel:       socket.SyncChannel(block.SyncChannel),
 	}, stream, c.socket)
+}
+
+var typingThreads = struct {
+	sync.Mutex
+	m map[*Client]map[int64]time.Time
+}{m: make(map[*Client]map[int64]time.Time)}
+
+func (c *Client) noteTyping(tbl *table.LSTable) {
+	if len(tbl.LSUpdateTypingIndicator) == 0 {
+		return
+	}
+	typingThreads.Lock()
+	defer typingThreads.Unlock()
+	if typingThreads.m[c] == nil {
+		typingThreads.m[c] = make(map[int64]time.Time)
+	}
+	for _, row := range tbl.LSUpdateTypingIndicator {
+		typingThreads.m[c][row.ThreadKey] = time.Now()
+	}
+}
+
+func (c *Client) fetchRecentlyTypedThreads(ctx context.Context) {
+	typingThreads.Lock()
+	var keys []int64
+	for key, at := range typingThreads.m[c] {
+		if time.Since(at) < 2*time.Minute {
+			keys = append(keys, key)
+		}
+	}
+	typingThreads.Unlock()
+	for _, key := range keys {
+		resp, err := c.ExecuteTasks(ctx, &socket.FetchMessagesTask{
+			ThreadKey:            key,
+			Direction:            0,
+			ReferenceTimestampMs: time.Now().UnixMilli(),
+			ReferenceMessageId:   "",
+			SyncGroup:            1,
+			Cursor:               c.syncManager.GetCursor(1),
+		})
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Int64("thread_key", key).Msg("CAPTURE: failed to fetch typed thread")
+			continue
+		}
+		var maxTS int64
+		var ids []string
+		for _, msg := range resp.LSUpsertMessage {
+			if msg.ThreadKey == key {
+				maxTS = max(maxTS, msg.TimestampMs)
+				ids = append(ids, msg.MessageId)
+			}
+		}
+		zerolog.Ctx(ctx).Debug().
+			Int64("thread_key", key).
+			Int("message_count", len(ids)).
+			Int64("max_timestamp_ms", maxTS).
+			Strs("message_ids", ids).
+			Strs("response_table_fields", resp.NonNilFields()).
+			Msg("CAPTURE: fetched typed thread after empty resnapshot")
+	}
 }
