@@ -3,7 +3,6 @@ package connector
 import (
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -18,9 +17,8 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"go.mau.fi/mautrix-meta/pkg/msgconv"
 )
-
-const pollVotePartPrefix = "pollvote:"
 
 type pollQuery struct {
 	portal      networkid.PortalKey
@@ -32,38 +30,6 @@ type pollQuery struct {
 	requestedMS atomic.Int64
 	updatedMS   atomic.Int64
 	coveredMS   atomic.Int64
-}
-
-type pollEditEvent struct {
-	*simplevent.Message[*database.Message]
-}
-
-func (evt *pollEditEvent) GetTargetDBMessage() []*database.Message {
-	return []*database.Message{evt.Data}
-}
-
-func pollRoot(parts []*database.Message) *database.Message {
-	for _, part := range parts {
-		if part.PartID == "" && part.Metadata.(*metaid.MessageMetadata).PollID != 0 {
-			return part
-		}
-	}
-	return nil
-}
-
-func makePollEdit(portal networkid.PortalKey, parent *database.Message, edit *bridgev2.ConvertedEdit) *pollEditEvent {
-	return &pollEditEvent{&simplevent.Message[*database.Message]{
-		EventMeta: simplevent.EventMeta{
-			Type:      bridgev2.RemoteEventEdit,
-			PortalKey: portal,
-			Sender:    bridgev2.EventSender{ForceEditOrigSender: true},
-		},
-		Data:          parent,
-		TargetMessage: parent.ID,
-		ConvertEditFunc: func(context.Context, *bridgev2.Portal, bridgev2.MatrixAPI, []*database.Message, *database.Message) (*bridgev2.ConvertedEdit, error) {
-			return edit, nil
-		},
-	}}
 }
 
 func (m *MetaClient) retryPendingPolls(ctx context.Context) {
@@ -175,27 +141,6 @@ func (evt *FBMessageEvent) fetchPollForVote(ctx context.Context, portal *bridgev
 	return !fetched
 }
 
-func reconcilePollVotes(meta *metaid.MessageMetadata, data *table.PollData, requestedMS int64) map[int64]metaid.PollVote {
-	changed := make(map[int64]metaid.PollVote)
-	for actor, selection := range data.Votes {
-		if previous := meta.PollVotes[actor]; previous.TimestampMS <= requestedMS && !slices.Equal(previous.OptionIDs, selection) {
-			changed[actor] = metaid.PollVote{OptionIDs: slices.Clone(selection), TimestampMS: max(previous.TimestampMS, data.VoteTimestamps[actor])}
-		}
-	}
-	for actor, previous := range meta.PollVotes {
-		if _, ok := data.Votes[actor]; !ok && len(previous.OptionIDs) > 0 && previous.TimestampMS <= requestedMS {
-			changed[actor] = metaid.PollVote{TimestampMS: previous.TimestampMS}
-		}
-	}
-	if len(changed) > 0 {
-		votes := make(map[int64]metaid.PollVote, len(meta.PollVotes)+len(changed))
-		maps.Copy(votes, meta.PollVotes)
-		maps.Copy(votes, changed)
-		meta.PollVotes = votes
-	}
-	return changed
-}
-
 func (m *MetaClient) wrapPollSnapshot(data *table.PollData) bridgev2.RemoteEvent {
 	value, ok := m.pollQueries.Load(data.PollID)
 	if !ok {
@@ -216,7 +161,7 @@ func (m *MetaClient) wrapPollSnapshot(data *table.PollData) bridgev2.RemoteEvent
 					return
 				}
 				parts, err := m.Main.Bridge.DB.Message.GetAllPartsByID(ctx, portal.Receiver, query.target)
-				parent := pollRoot(parts)
+				parent := msgconv.PollRoot(parts)
 				if err == nil && parent == nil {
 					m.removePollQuery(data.PollID, query)
 					return
@@ -247,20 +192,20 @@ func (m *MetaClient) wrapPollSnapshot(data *table.PollData) bridgev2.RemoteEvent
 			ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI,
 			parts []*database.Message, data *table.PollData,
 		) (bridgev2.UpsertResult, error) {
-			parent := pollRoot(parts)
+			parent := msgconv.PollRoot(parts)
 			if parent == nil {
 				return bridgev2.UpsertResult{}, nil
 			}
 			query.importVotes = query.importVotes || !parent.Metadata.(*metaid.MessageMetadata).PollFetched
 			importing = query.importVotes && query.importing.CompareAndSwap(false, true)
-			edit, err := m.Main.MsgConv.ConvertPollSnapshot(parent, data)
+			edit, err := msgconv.ConvertPollSnapshot(parent, data)
 			if err != nil && !errors.Is(err, bridgev2.ErrIgnoringRemoteEvent) {
 				return bridgev2.UpsertResult{}, err
 			}
 			result := bridgev2.UpsertResult{}
 			meta := parent.Metadata.(*metaid.MessageMetadata)
 			if edit != nil {
-				result.SubEvents = append(result.SubEvents, makePollEdit(portal.PortalKey, parent, edit))
+				result.SubEvents = append(result.SubEvents, msgconv.MakePollEdit(portal.PortalKey, parent, edit))
 				meta = edit.ModifiedParts[0].Part.Metadata.(*metaid.MessageMetadata)
 			}
 			expectedOptions = meta.PollAnswers
@@ -272,7 +217,7 @@ func (m *MetaClient) wrapPollSnapshot(data *table.PollData) bridgev2.RemoteEvent
 			votes := meta.PollVotes
 			requestedMS := query.requestedMS.Load()
 			if !importing {
-				votes = reconcilePollVotes(meta, data, requestedMS)
+				votes = msgconv.ReconcilePollVotes(meta, data, requestedMS)
 				if edit == nil && (updated || len(votes) > 0) {
 					if err = m.Main.Bridge.DB.Message.Update(ctx, parent); err != nil {
 						return result, err
@@ -287,40 +232,14 @@ func (m *MetaClient) wrapPollSnapshot(data *table.PollData) bridgev2.RemoteEvent
 				existingParts[part.PartID] = struct{}{}
 			}
 			for actor, vote := range votes {
-				partID := networkid.PartID(pollVotePartPrefix + strconv.FormatInt(actor, 10))
+				partID := networkid.PartID(msgconv.PollVotePartPrefix + strconv.FormatInt(actor, 10))
 				if !importing {
 					partID += networkid.PartID(":" + strconv.FormatInt(requestedMS, 10))
 				}
 				expected = append(expected, partID)
-				if _, ok := existingParts[partID]; ok {
-					continue
+				if _, ok := existingParts[partID]; !ok {
+					result.SubEvents = append(result.SubEvents, msgconv.MakePollVoteEvent(m.Main.Bridge, portal.PortalKey, parent, meta, m.makeEventSender(actor), parent.Timestamp, partID, vote.OptionIDs))
 				}
-				result.SubEvents = append(result.SubEvents, &simplevent.Message[struct{}]{
-					EventMeta: simplevent.EventMeta{
-						Type:        bridgev2.RemoteEventMessageUpsert,
-						PortalKey:   portal.PortalKey,
-						Sender:      m.makeEventSender(actor),
-						Timestamp:   parent.Timestamp,
-						StreamOrder: parent.Timestamp.UnixMilli(),
-					},
-					ID: parent.ID,
-					HandleExistingFunc: func(
-						ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI,
-						parts []*database.Message, _ struct{},
-					) (bridgev2.UpsertResult, error) {
-						missing := !slices.ContainsFunc(parts, func(part *database.Message) bool { return part.PartID == partID })
-						return bridgev2.UpsertResult{ContinueMessageHandling: pollRoot(parts) != nil && missing}, nil
-					},
-					ConvertMessageFunc: func(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, _ struct{}) (*bridgev2.ConvertedMessage, error) {
-						root, err := m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, portal.Receiver, parent.ID)
-						if err != nil {
-							return nil, err
-						} else if root == nil || !root.Metadata.(*metaid.MessageMetadata).PollFetched {
-							return nil, bridgev2.ErrIgnoringRemoteEvent
-						}
-						return m.Main.MsgConv.ConvertPollResponse(root, meta, vote.OptionIDs, partID), nil
-					},
-				})
 			}
 			return result, nil
 		},

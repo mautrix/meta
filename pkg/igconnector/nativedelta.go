@@ -250,6 +250,9 @@ func (ic *IGClient) handleNativeItem(
 			if item.ItemID != "" {
 				ic.recentNativeItems.Push(item.ItemID, msg.ID)
 			}
+			if _, ok := msg.Content.Content.(*slidetypes.MessageContentPoll); ok {
+				return ic.UserLogin.QueueRemoteEvent(ic.wrapNativePoll(thread.portalKey, msg)), nil
+			}
 			return ic.handleMessage(thread.portalKey, msg), nil
 		}
 		zerolog.Ctx(ctx).Warn().

@@ -166,11 +166,13 @@ func (ic *IGClient) fetchForwardBackfillFrom(
 		markRead = false
 		readUpTo = time.Time{}
 	}
+	wrapped, complete := ic.wrapBackfillMessages(ctx, params.Portal, messages)
 	return &bridgev2.FetchMessagesResponse{
-		Messages: ic.wrapBackfillMessages(ctx, params.Portal, messages),
-		Forward:  true,
-		MarkRead: markRead,
-		ReadUpTo: readUpTo,
+		Messages:         wrapped,
+		Forward:          true,
+		MarkRead:         markRead,
+		ReadUpTo:         readUpTo,
+		CompleteCallback: complete,
 	}, ctx.Err()
 }
 
@@ -229,26 +231,31 @@ func (ic *IGClient) fetchBackwardBackfill(ctx context.Context, params bridgev2.F
 	if len(messages) == 0 || cursor == nil {
 		return &bridgev2.FetchMessagesResponse{}, nil
 	}
+	wrapped, complete := ic.wrapBackfillMessages(ctx, params.Portal, messages)
 	return &bridgev2.FetchMessagesResponse{
-		Messages: ic.wrapBackfillMessages(ctx, params.Portal, messages),
-		Cursor:   networkid.PaginationCursor(BackfillCursorPrefix + *cursor),
-		HasMore:  hasMore,
+		Messages:         wrapped,
+		CompleteCallback: complete,
+		Cursor:           networkid.PaginationCursor(BackfillCursorPrefix + *cursor),
+		HasMore:          hasMore,
 	}, ctx.Err()
 }
 
 func (ic *IGClient) wrapBackfillMessages(
 	ctx context.Context, portal *bridgev2.Portal, messages []slidetypes.Node[*slidetypes.Message],
-) []*bridgev2.BackfillMessage {
+) ([]*bridgev2.BackfillMessage, func()) {
 	// Instagram returns messages newest to oldest, bridgev2 wants oldest to newest
 	slices.Reverse(messages)
+	for _, msg := range messages {
+		if msg.Node.IGItemID != "" {
+			ic.recentNativeItems.Push(msg.Node.IGItemID, msg.Node.ID)
+		}
+	}
+	messages, pollStarts, pollUpdates := ic.splitBackfilledPolls(ctx, portal, messages)
 	out := make([]*bridgev2.BackfillMessage, len(messages))
 	var reactions []*metadb.IGReactionEntry
 	for i, msg := range messages {
 		if ctx.Err() != nil {
-			return nil
-		}
-		if msg.Node.IGItemID != "" {
-			ic.recentNativeItems.Push(msg.Node.IGItemID, msg.Node.ID)
+			return nil, nil
 		}
 		msgID := metaid.MakeFBMessageID(msg.Node.ID)
 		sender := ic.makeEventSender(msg.Node.SenderFBID)
@@ -295,7 +302,7 @@ func (ic *IGClient) wrapBackfillMessages(
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to store IG reaction mappings from backfill")
 	}
-	return out
+	return out, ic.completeBackfilledPolls(ctx, portal, pollStarts, pollUpdates)
 }
 
 var errNativePageNeedsWeb = errors.New("native thread page has unsupported items or unknown senders")
@@ -323,9 +330,11 @@ func (ic *IGClient) fetchNativeBackwardBackfill(
 		messages = append(messages, page.Edges...)
 		cursor = page.PageInfo.EndCursor
 	}
+	wrapped, complete := ic.wrapBackfillMessages(ctx, params.Portal, messages)
 	resp := &bridgev2.FetchMessagesResponse{
-		Messages: ic.wrapBackfillMessages(ctx, params.Portal, messages),
-		HasMore:  cursor != "",
+		Messages:         wrapped,
+		HasMore:          cursor != "",
+		CompleteCallback: complete,
 	}
 	if resp.HasMore {
 		resp.Cursor = networkid.PaginationCursor(instameow.NativeCursorPrefix + cursor)

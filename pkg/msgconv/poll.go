@@ -7,17 +7,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
+	"go.mau.fi/mautrix-meta/pkg/metadb"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
-func (mc *MessageConverter) ConvertPollStart(meta *metaid.MessageMetadata) *bridgev2.ConvertedMessage {
+func ConvertPollStart(meta *metaid.MessageMetadata) *bridgev2.ConvertedMessage {
 	answers := make([]event.PollOption, len(meta.PollAnswers))
 	lines := make([]string, len(meta.PollAnswers))
 	htmlLines := make([]string, len(meta.PollAnswers))
@@ -66,7 +69,7 @@ func (mc *MessageConverter) convertPoll(ctx context.Context, portal *bridgev2.Po
 		if msg.PollQuestion == "" || len(msg.PollOptions) == 0 {
 			return nil, fmt.Errorf("%w: poll %d has no question or options", bridgev2.ErrIgnoringRemoteEvent, msg.PollID)
 		}
-		return mc.ConvertPollStart(&metaid.MessageMetadata{
+		return ConvertPollStart(&metaid.MessageMetadata{
 			PollID:        msg.PollID,
 			PollQuestion:  msg.PollQuestion,
 			PollAnswers:   msg.PollOptions,
@@ -118,10 +121,10 @@ func (mc *MessageConverter) convertPollVote(ctx context.Context, portal *bridgev
 	if err = mc.Bridge.DB.Message.Update(ctx, target); err != nil {
 		return nil, fmt.Errorf("failed to save poll selection: %w", err)
 	}
-	return mc.ConvertPollResponse(target, meta, selection, ""), nil
+	return ConvertPollResponse(target, meta, selection, ""), nil
 }
 
-func (mc *MessageConverter) ConvertPollResponse(
+func ConvertPollResponse(
 	target *database.Message, meta *metaid.MessageMetadata,
 	selection []int64, partID networkid.PartID,
 ) *bridgev2.ConvertedMessage {
@@ -182,11 +185,11 @@ func (mc *MessageConverter) ConvertPollEdit(
 	}
 	meta.PollFetched = meta.PollFetched || msg.PollOptionsComplete
 	meta.PollUpdatedMS = max(meta.PollUpdatedMS, msg.TimestampMs)
-	part := mc.ConvertPollStart(&meta).Parts[0].ToEditPart(existing)
+	part := ConvertPollStart(&meta).Parts[0].ToEditPart(existing)
 	return &bridgev2.ConvertedEdit{ModifiedParts: []*bridgev2.ConvertedEditPart{part}}, nil
 }
 
-func (mc *MessageConverter) ConvertPollSnapshot(existing *database.Message, data *table.PollData) (*bridgev2.ConvertedEdit, error) {
+func ConvertPollSnapshot(existing *database.Message, data *table.PollData) (*bridgev2.ConvertedEdit, error) {
 	meta := *existing.Metadata.(*metaid.MessageMetadata)
 	if meta.PollID != data.PollID || len(data.Options) == 0 {
 		return nil, bridgev2.ErrIgnoringRemoteEvent
@@ -211,6 +214,107 @@ func (mc *MessageConverter) ConvertPollSnapshot(existing *database.Message, data
 		}
 	}
 	meta.PollFetched = true
-	part := mc.ConvertPollStart(&meta).Parts[0].ToEditPart(existing)
+	part := ConvertPollStart(&meta).Parts[0].ToEditPart(existing)
 	return &bridgev2.ConvertedEdit{ModifiedParts: []*bridgev2.ConvertedEditPart{part}}, nil
+}
+
+const PollVotePartPrefix = "pollvote:"
+
+type pollEditEvent struct {
+	*simplevent.Message[*database.Message]
+}
+
+func (evt *pollEditEvent) GetTargetDBMessage() []*database.Message {
+	return []*database.Message{evt.Data}
+}
+
+func PollRoot(parts []*database.Message) *database.Message {
+	for _, part := range parts {
+		if part.PartID == "" && part.Metadata.(*metaid.MessageMetadata).PollID != 0 {
+			return part
+		}
+	}
+	return nil
+}
+
+func MakePollEdit(portal networkid.PortalKey, parent *database.Message, edit *bridgev2.ConvertedEdit) bridgev2.RemoteEvent {
+	return &pollEditEvent{&simplevent.Message[*database.Message]{
+		EventMeta: simplevent.EventMeta{
+			Type:      bridgev2.RemoteEventEdit,
+			PortalKey: portal,
+			Sender:    bridgev2.EventSender{ForceEditOrigSender: true},
+		},
+		Data:          parent,
+		TargetMessage: parent.ID,
+		ConvertEditFunc: func(context.Context, *bridgev2.Portal, bridgev2.MatrixAPI, []*database.Message, *database.Message) (*bridgev2.ConvertedEdit, error) {
+			return edit, nil
+		},
+	}}
+}
+
+func ReconcilePollVotes(meta *metaid.MessageMetadata, data *table.PollData, requestedMS int64) map[int64]metaid.PollVote {
+	changed := make(map[int64]metaid.PollVote)
+	for actor, selection := range data.Votes {
+		if previous := meta.PollVotes[actor]; previous.TimestampMS <= requestedMS && !slices.Equal(previous.OptionIDs, selection) {
+			changed[actor] = metaid.PollVote{OptionIDs: slices.Clone(selection), TimestampMS: max(previous.TimestampMS, data.VoteTimestamps[actor])}
+		}
+	}
+	for actor, previous := range meta.PollVotes {
+		if _, ok := data.Votes[actor]; !ok && len(previous.OptionIDs) > 0 && previous.TimestampMS <= requestedMS {
+			changed[actor] = metaid.PollVote{TimestampMS: previous.TimestampMS}
+		}
+	}
+	if len(changed) > 0 {
+		votes := make(map[int64]metaid.PollVote, len(meta.PollVotes)+len(changed))
+		maps.Copy(votes, meta.PollVotes)
+		maps.Copy(votes, changed)
+		meta.PollVotes = votes
+	}
+	return changed
+}
+
+func MakePollVoteEvent(
+	br *bridgev2.Bridge, portal networkid.PortalKey, parent *database.Message, meta *metaid.MessageMetadata,
+	sender bridgev2.EventSender, ts time.Time, partID networkid.PartID, selection []int64,
+) bridgev2.RemoteEvent {
+	return &simplevent.Message[struct{}]{
+		EventMeta: simplevent.EventMeta{
+			Type:        bridgev2.RemoteEventMessageUpsert,
+			PortalKey:   portal,
+			Sender:      sender,
+			Timestamp:   ts,
+			StreamOrder: ts.UnixMilli(),
+		},
+		ID: parent.ID,
+		HandleExistingFunc: func(
+			ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI,
+			parts []*database.Message, _ struct{},
+		) (bridgev2.UpsertResult, error) {
+			missing := !slices.ContainsFunc(parts, func(part *database.Message) bool { return part.PartID == partID })
+			return bridgev2.UpsertResult{ContinueMessageHandling: PollRoot(parts) != nil && missing}, nil
+		},
+		ConvertMessageFunc: func(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, _ struct{}) (*bridgev2.ConvertedMessage, error) {
+			root, err := br.DB.Message.GetFirstPartByID(ctx, portal.Receiver, parent.ID)
+			if err != nil {
+				return nil, err
+			} else if root == nil || !root.Metadata.(*metaid.MessageMetadata).PollFetched {
+				return nil, bridgev2.ErrIgnoringRemoteEvent
+			}
+			return ConvertPollResponse(root, meta, selection, partID), nil
+		},
+	}
+}
+
+func SavePollLookup(
+	ctx context.Context, br *bridgev2.Bridge, db *metadb.MetaDB, receiver networkid.UserLoginID, msgID networkid.MessageID, pollID int64,
+) (*database.Message, error) {
+	message, err := br.DB.Message.GetPartByID(ctx, receiver, msgID, "")
+	if err != nil {
+		return nil, fmt.Errorf("failed to find saved poll: %w", err)
+	} else if message == nil || message.Metadata.(*metaid.MessageMetadata).PollID != pollID {
+		return nil, nil
+	} else if err = db.PutPollMessage(ctx, message.Room, pollID, message.RowID); err != nil {
+		return nil, fmt.Errorf("failed to save poll lookup: %w", err)
+	}
+	return message, nil
 }

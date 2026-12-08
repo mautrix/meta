@@ -484,9 +484,13 @@ func (ic *IGClient) makeMessageEventMeta(portalKey networkid.PortalKey, msg *sli
 }
 
 func (ic *IGClient) handleMessage(portalKey networkid.PortalKey, msg *slidetypes.Message) bridgev2.EventHandlingResult {
-	msgID := metaid.MakeFBMessageID(msg.ID)
 	ic.updateGhostFromEvent(msg.Sender)
-	return ic.UserLogin.QueueRemoteEvent(&simplevent.Message[*slidetypes.Message]{
+	return ic.UserLogin.QueueRemoteEvent(ic.wrapMessage(portalKey, msg))
+}
+
+func (ic *IGClient) wrapMessage(portalKey networkid.PortalKey, msg *slidetypes.Message) *simplevent.Message[*slidetypes.Message] {
+	msgID := metaid.MakeFBMessageID(msg.ID)
+	return &simplevent.Message[*slidetypes.Message]{
 		EventMeta: ic.makeMessageEventMeta(portalKey, msg, bridgev2.RemoteEventMessage),
 		//TransactionID: msg.OfflineThreadingID,
 		Data: msg,
@@ -494,7 +498,7 @@ func (ic *IGClient) handleMessage(portalKey networkid.PortalKey, msg *slidetypes
 		ConvertMessageFunc: func(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, data *slidetypes.Message) (*bridgev2.ConvertedMessage, error) {
 			return ic.Main.MsgConv.ToMatrix(ctx, portal, ic.Client, ic.UserLogin, intent, msgID, data, ic.Main.Config.DisableXMAAlways), ctx.Err()
 		},
-	})
+	}
 }
 
 func (ic *IGClient) updateGhostFromEvent(sender *slidetypes.MessageSender) {
