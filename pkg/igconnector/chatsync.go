@@ -245,6 +245,9 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		if !processThreads(resp.Mailbox.ThreadsByFolder) {
 			return
 		}
+		if ic.Client.HasNativeSession() {
+			batchCount++
+		}
 	} else {
 		batchCount++
 	}
