@@ -73,19 +73,19 @@ func (c *Client) fetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, t
 		return nil, time.Time{}, errors.New("native inbox has no seq ID")
 	}
 	mailbox := &slidetypes.Mailbox{UQSeqID: inbox.SeqID, Native: true}
-	mailbox.ThreadsByFolder = nativeThreadList(inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
+	mailbox.ThreadsByFolder = nativeThreadList(ctx, inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
 	mailbox.ThreadsByFolder.PageInfo.HasNextPage = inbox.Inbox.HasOlder
 	return mailbox, inbox.SnapshotAtMS.Time, nil
 }
 
 func nativeThreadList(
-	threads []*directtypes.Thread, viewer *directtypes.User, olderCursor string,
+	ctx context.Context, threads []*directtypes.Thread, viewer *directtypes.User, olderCursor string,
 ) (list slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]) {
 	for _, thread := range threads {
 		if thread == nil || thread.MessagingThreadKey == 0 || thread.ThreadV2ID == "" {
 			continue
 		}
-		info := thread.ToSlide(viewer)
+		info := thread.ToSlide(ctx, viewer)
 		list.Edges = append(list.Edges, slidetypes.Node[slidetypes.WrappedThreadInfo]{
 			Node: slidetypes.WrappedThreadInfo{AsIGDirectThread: info, ID: info.ID},
 		})
@@ -183,7 +183,7 @@ func (c *Client) FetchNativeInboxPage(
 	if err != nil {
 		return list, err
 	}
-	return nativeThreadList(threads, &directtypes.User{PK: viewerPK, InteropMessagingUserFBID: viewerFBID}, olderCursor), nil
+	return nativeThreadList(ctx, threads, &directtypes.User{PK: viewerPK, InteropMessagingUserFBID: viewerFBID}, olderCursor), nil
 }
 
 type threadPageVariables struct {
