@@ -853,9 +853,8 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 			Timer: time.Duration(disappear.GetEphemeralExpiration()) * time.Second,
 		}
 		switch disappear.GetEphemeralityType() {
-		case waMsgApplication.MessageApplication_EphemeralSetting_SEEN_BASED_WITH_TIMER:
-			cm.Disappear.Type = event.DisappearingTypeAfterRead
-		case waMsgApplication.MessageApplication_EphemeralSetting_SEND_BASED_WITH_TIMER,
+		case waMsgApplication.MessageApplication_EphemeralSetting_SEEN_BASED_WITH_TIMER,
+			waMsgApplication.MessageApplication_EphemeralSetting_SEND_BASED_WITH_TIMER,
 			waMsgApplication.MessageApplication_EphemeralSetting_UNKNOWN:
 			cm.Disappear.Type = event.DisappearingTypeAfterSend
 		case waMsgApplication.MessageApplication_EphemeralSetting_SEEN_ONCE:
@@ -898,7 +897,11 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 			meta := portal.Metadata.(*metaid.PortalMetadata)
 			dontBridge := cm.Disappear == portal.Disappear
 			if disappear.EphemeralSettingTimestamp == nil || disappear.GetEphemeralSettingTimestamp() > meta.EphemeralSettingTimestamp {
-				meta.EphemeralSettingTimestamp = disappear.GetEphemeralSettingTimestamp()
+				if disappear.EphemeralSettingTimestamp != nil {
+					meta.EphemeralSettingTimestamp = disappear.GetEphemeralSettingTimestamp()
+				} else {
+					meta.EphemeralSettingTimestamp = max(meta.EphemeralSettingTimestamp, evt.Info.Timestamp.UnixMilli())
+				}
 				portal.UpdateDisappearingSetting(ctx, cm.Disappear, bridgev2.UpdateDisappearingSettingOpts{
 					Sender:    intent,
 					Timestamp: evt.Info.Timestamp,
