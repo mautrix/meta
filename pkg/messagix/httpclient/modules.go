@@ -45,6 +45,7 @@ func (m *ModuleParser) handleConfigData(configData *ModuleEntry, reflectedMs ref
 	if len(configData.Data) < 3 {
 		return nil
 	}
+	m.captureDefine(configData)
 
 	var configID int
 	if err := json.Unmarshal(configData.Data[2], &configID); err != nil {
@@ -159,6 +160,10 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 			m.configs.VersionID = syncData.Version
 			m.log.Debug().Int64("ls_version", m.configs.VersionID).Msg("Found LSVersion in SSJS")
 			break
+		}
+	case "HasteSupportData":
+		if len(data.Data) >= 3 {
+			m.captureHasteSupportData(data.Data[2])
 		}
 	case "RelayPrefetchedStreamCache":
 		if len(data.Data) < 3 {

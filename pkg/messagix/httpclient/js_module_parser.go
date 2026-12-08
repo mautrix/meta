@@ -91,6 +91,8 @@ type ModuleParser struct {
 
 	// InspectPage reads login-specific bootstrap data without fetching the page again.
 	InspectPage func([]byte) error
+
+	gate *captureIgnitionGate
 }
 
 func NewModuleParser(client Client, http *HTTPClient, configs *Configs) *ModuleParser {
@@ -159,6 +161,10 @@ func (m *ModuleParser) Load(ctx context.Context, page string) error {
 				}
 			}
 		}
+	}
+
+	if m.client.GetPlatform().IsMessenger() {
+		m.logCaptureGate(page)
 	}
 
 	authenticated := m.client.IsAuthenticated()
@@ -336,7 +342,7 @@ func (m *ModuleParser) handleModule(data *ModuleEntry) error {
 			return fmt.Errorf("failed to handle bootloader payload: %w", err)
 		}
 	case "HasteSupportData":
-		//m.log.Debug().Bytes("data", data.Data[2]).Msg("Got haste support data")
+		m.captureHasteSupportData(data.Data[2])
 	}
 	return nil
 }
