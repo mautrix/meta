@@ -258,11 +258,7 @@ func (mc *MessageConverter) reuploadMediaToWhatsApp(ctx context.Context, evt *ev
 		mimeType = http.DetectContentType(data)
 	}
 	if content.MSC3245Voice != nil && mimeType != "audio/mp4" && ffmpeg.Supported() {
-		demuxer := ffmpeg.DemuxerFromMime(mimeType)
-		if demuxer == "" {
-			return nil, "", nil, fmt.Errorf("%w: no demuxer found for mimetype %s", bridgev2.ErrMediaConvertFailed, mimeType)
-		}
-		data, err = ffmpeg.ConvertBytes(ctx, data, ".m4a", []string{"-f", demuxer}, []string{"-c:a", "aac"}, mimeType)
+		data, err = ffmpeg.ConvertBytes(ctx, data, ".m4a", []string{"-f", "ogg"}, []string{"-c:a", "aac"}, mimeType)
 		if err != nil {
 			return nil, "", nil, fmt.Errorf("%w voice message to m4a: %w", bridgev2.ErrMediaConvertFailed, err)
 		}
