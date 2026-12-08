@@ -57,7 +57,7 @@ func (m *MetaConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (m *MetaConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 22
+	return 1, 23
 }
 
 const MaxTextLength = 20000
