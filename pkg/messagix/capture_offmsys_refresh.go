@@ -2,18 +2,22 @@ package messagix
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
+	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 )
 
 // Capture experiment for PLAT-41551 (not for merge): when database 1 gets a
-// transaction that only bumps the sequence ID, try two ways of getting the
+// transaction that only bumps the sequence ID, try three ways of getting the
 // missing content and log what each one returns.
 
 const (
@@ -24,6 +28,7 @@ const (
 var captureRefreshVariants = []string{
 	"graphql_db1_snapshot",
 	"graphql_db1_from_pre_bump_cursor",
+	"socket_db1_resnapshot",
 }
 
 type captureRefreshState struct {
@@ -185,6 +190,19 @@ func (c *Client) runCaptureRefresh(ctx context.Context) {
 			Strs("response_table_fields", tbl.NonNilFields()).
 			Dict("summary", captureTableSummary(tbl)).
 			Msg("Capture: refresh request answered")
+		captureStripSyncBookkeeping(tbl)
+		c.HandleEvent(ctx, tbl)
+	case "socket_db1_resnapshot":
+		tbl, err := c.captureSocketResnapshot(ctx)
+		if err != nil {
+			log.Err(err).Msg("Capture: refresh request failed")
+			return
+		}
+		log.Debug().
+			Strs("response_table_fields", tbl.NonNilFields()).
+			Dict("summary", captureTableSummary(tbl)).
+			Msg("Capture: refresh request answered")
+		captureStripSyncBookkeeping(tbl)
 		c.HandleEvent(ctx, tbl)
 	case "resync_db1_from_pre_bump_cursor":
 		stream, ok := c.syncManager.streams.Get(1)
@@ -203,4 +221,51 @@ func (c *Client) runCaptureRefresh(ctx context.Context) {
 			log.Debug().Msg("Capture: database 1 resync finished")
 		}
 	}
+}
+
+func (c *Client) captureSocketResnapshot(ctx context.Context) (*table.LSTable, error) {
+	stream, ok := c.syncManager.streams.Get(1)
+	if !ok {
+		return nil, fmt.Errorf("no database 1 stream")
+	}
+	payload, err := json.Marshal(&socket.DatabaseQuery{
+		Database:   1,
+		Version:    json.Number(strconv.FormatInt(c.configs.VersionID, 10)),
+		EpochID:    methods.GenerateEpochID(),
+		SyncParams: c.syncManager.getSyncParams(1, socket.MailBox),
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, packetID, err := c.encodeLSRequest(payload, 1)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan *PublishResponseData)
+	if oldCh, swapped := c.socketSyncWaiters.Swap(packetID, ch); swapped {
+		close(oldCh)
+	}
+	if err = stream.SendData(ctx, req); err != nil {
+		c.socketSyncWaiters.Delete(packetID)
+		return nil, err
+	}
+	select {
+	case resp := <-ch:
+		if resp == nil {
+			return nil, fmt.Errorf("no response")
+		}
+		return resp.Parse(ctx)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(SyncResponseTimeout):
+		c.socketSyncWaiters.Delete(packetID)
+		return nil, fmt.Errorf("timeout")
+	}
+}
+
+func captureStripSyncBookkeeping(tbl *table.LSTable) {
+	tbl.LSExecuteFirstBlockForSyncTransactionV4 = nil
+	tbl.LSExecuteFirstBlockForSyncTransaction = nil
+	tbl.LSExecuteFinallyBlockForSyncTransaction = nil
+	tbl.LSUpsertSyncGroupThreadsRange = nil
 }
