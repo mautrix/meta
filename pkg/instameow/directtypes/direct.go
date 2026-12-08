@@ -18,6 +18,7 @@ package directtypes
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -110,7 +111,7 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 		if fbid := fbids[userPK]; fbid != 0 && seen != nil {
 			info.SlideReadReceipts = append(info.SlideReadReceipts, slidetypes.ReadReceipt{
 				ParticipantFBID:      fbid,
-				WatermarkTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(seen.CreatedAt.UnixMilli())},
+				WatermarkTimestampMS: jsontime.UnixMilliString{Time: seen.CreatedAt.Truncate(time.Millisecond)},
 			})
 		}
 	}
@@ -125,7 +126,7 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 		}
 		messages.Edges = append(messages.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
 	}
-	if thread.HasOlder && thread.OldestCursor != "MINCURSOR" {
+	if thread.HasOlder && thread.OldestCursor != EndCursor {
 		messages.PageInfo.EndCursor = thread.OldestCursor
 		messages.PageInfo.HasNextPage = thread.OldestCursor != ""
 	}
@@ -152,7 +153,7 @@ func (pi *PandoInbox) Parse() (threads []*Thread, olderCursor string, err error)
 	threads = make([]*Thread, 0, len(pi.Threads.Edges))
 	for _, edge := range pi.Threads.Edges {
 		if edge.Node.FullJSONThreadDict == "" {
-			continue
+			return nil, "", errors.New("empty thread dict")
 		}
 		var thread Thread
 		if err = json.Unmarshal([]byte(edge.Node.FullJSONThreadDict), &thread); err != nil {
