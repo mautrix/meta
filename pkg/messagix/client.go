@@ -136,6 +136,8 @@ type dumpedState struct {
 	PacketsSent uint16
 	SessionID   int64
 	Timestamp   time.Time
+
+	MailboxActivity map[int64]int64 `json:",omitempty"`
 }
 
 func (c *Client) DumpState() (json.RawMessage, error) {
@@ -147,6 +149,8 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 		SyncStore:   c.syncManager.store,
 		PacketsSent: uint16(c.packetsSent.Load()),
 		Timestamp:   time.Now(),
+
+		MailboxActivity: c.mailboxResnapshot.dumpActivity(),
 	})
 }
 
@@ -171,7 +175,7 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	c.syncManager = c.newSyncManager()
 	c.syncManager.store = dumped.SyncStore
 	c.syncManager.syncParams = &c.configs.BrowserConfigTable.LSPlatformMessengerSyncParams
-	c.mailboxResnapshot.baseline = dumped.Timestamp.UnixMilli()
+	c.mailboxResnapshot.lastActivity = dumped.MailboxActivity
 	c.updateSocketIDs()
 	c.packetsSent.Store(uint32(dumped.PacketsSent))
 	c.socketWasSynced.Store(true)

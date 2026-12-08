@@ -2,6 +2,7 @@ package messagix
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"sync"
 	"time"
@@ -23,7 +24,6 @@ type mailboxResnapshotState struct {
 	pending      bool
 	last         time.Time
 	lastActivity map[int64]int64
-	baseline     int64
 }
 
 func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenInsertThread) map[int64]struct{} {
@@ -34,16 +34,18 @@ func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenIn
 	}
 	changed := make(map[int64]struct{})
 	for _, thread := range threads {
-		prev, ok := st.lastActivity[thread.ThreadKey]
-		if !ok {
-			prev = st.baseline
-		}
-		if thread.LastActivityTimestampMs > prev {
+		if thread.LastActivityTimestampMs > st.lastActivity[thread.ThreadKey] {
+			st.lastActivity[thread.ThreadKey] = thread.LastActivityTimestampMs
 			changed[thread.ThreadKey] = struct{}{}
 		}
-		st.lastActivity[thread.ThreadKey] = max(prev, thread.LastActivityTimestampMs)
 	}
 	return changed
+}
+
+func (st *mailboxResnapshotState) dumpActivity() map[int64]int64 {
+	st.Lock()
+	defer st.Unlock()
+	return maps.Clone(st.lastActivity)
 }
 
 func isSequenceOnlyMailboxTransaction(tbl *table.LSTable) bool {
