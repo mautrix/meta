@@ -35,6 +35,7 @@ type Item struct {
 	UserID            int64              `json:"user_id"`
 	Timestamp         jsontime.UnixMicro `json:"timestamp"`
 	ItemType          string             `json:"item_type"`
+	IsSentByViewer    bool               `json:"is_sent_by_viewer"`
 	Text              string             `json:"text"`
 	MentionedEntities []*MentionedEntity `json:"mentioned_entities"`
 	RepliedToMessage  *Item              `json:"replied_to_message"`
@@ -179,7 +180,9 @@ func (list *PandoMessageList) Parse() (items []*Item, olderCursor string, err er
 func ItemUserPKs(items []*Item) []int64 {
 	var pks []int64
 	for _, item := range items {
-		pks = append(pks, item.UserID)
+		if !item.IsSentByViewer {
+			pks = append(pks, item.UserID)
+		}
 		if item.RepliedToMessage != nil {
 			pks = append(pks, item.RepliedToMessage.UserID)
 		}
@@ -192,7 +195,7 @@ func ItemUserPKs(items []*Item) []int64 {
 	return pks
 }
 
-func (item *Item) ToSlide(userFBIDs map[int64]int64) *slidetypes.Message {
+func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetypes.Message {
 	if item.MessageID == "" {
 		return nil
 	}
@@ -201,6 +204,9 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64) *slidetypes.Message {
 		SenderFBID:  userFBIDs[item.UserID],
 		TimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(item.Timestamp.UnixMilli())},
 		IGItemID:    item.ItemID,
+	}
+	if item.IsSentByViewer {
+		msg.SenderFBID = viewerFBID
 	}
 	msg.Content.Content = item.slideContent(msg)
 	if msg.Content.Content == nil {
