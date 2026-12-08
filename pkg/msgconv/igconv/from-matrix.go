@@ -136,6 +136,8 @@ func (mc *MessageConverter) ToInstagram(
 				ClientContext: strconv.FormatInt(otid, 10),
 				Data:          data,
 				MimeType:      cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data)),
+				Width:         content.GetInfo().Width,
+				Height:        content.GetInfo().Height,
 				Replayable:    content.BeeperViewLimited.Count == 2,
 				Video:         content.MsgType == event.MsgVideo,
 			}, nil

@@ -54,6 +54,8 @@ type SendRavenRequest struct {
 	ClientContext string
 	Data          []byte
 	MimeType      string
+	Width         int
+	Height        int
 	Replayable    bool
 	Video         bool
 }

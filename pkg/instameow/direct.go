@@ -35,7 +35,9 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
 func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
@@ -260,7 +262,7 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID s
 	return items, olderCursor, nil
 }
 
-func (c *Client) makeNativeSignedRequest(ctx context.Context, session *types.InstagramNativeSession, path string, payload map[string]string) ([]byte, error) {
+func (c *Client) makeNativeSignedRequest(ctx context.Context, session *types.InstagramNativeSession, path string, payload map[string]any) ([]byte, error) {
 	payload["_uid"] = session.UserID
 	payload["_uuid"] = session.Device.DeviceID
 	payloadJSON, err := json.Marshal(payload)
@@ -304,7 +306,7 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 		return nil, err
 	}
 	threadIDs, _ := json.Marshal([]string{req.ThreadID})
-	body, err := c.makeNativeSignedRequest(ctx, session, path, map[string]string{
+	body, err := c.makeNativeSignedRequest(ctx, session, path, map[string]any{
 		"upload_id":       req.ClientContext,
 		"device_id":       session.Device.AndroidDeviceID,
 		"client_context":  req.ClientContext,
@@ -313,72 +315,67 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 		"view_mode":       viewMode,
 		"attachment_fbid": attachmentFBID,
 		"configure_mode":  "2",
+		"source_type":     "4",
+		"device": map[string]any{
+			"manufacturer":    "Google",
+			"model":           "Pixel 8 Pro",
+			"android_version": 34,
+			"android_release": useragent.IGAndroidOSVersion,
+		},
+		"extra": map[string]any{"source_width": req.Width, "source_height": req.Height},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to send raven media: %w", err)
 	}
 	var resp struct {
-		MessageMetadata []struct {
-			ItemID string `json:"item_id"`
-		} `json:"message_metadata"`
+		Payload struct {
+			MessageID string                   `json:"msg_id"`
+			Timestamp jsontime.UnixMicroString `json:"timestamp"`
+		} `json:"payload"`
 	}
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("failed to parse raven send response: %w", err)
-	} else if len(resp.MessageMetadata) == 0 || resp.MessageMetadata[0].ItemID == "" {
-		return nil, errors.New("raven send response has no item ID")
+	} else if resp.Payload.MessageID == "" {
+		return nil, errors.New("raven send response has no message ID")
 	}
-	thread, err := c.FetchNativeThread(ctx, req.ThreadID, "")
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range thread.Items {
-		if item.ItemID == resp.MessageMetadata[0].ItemID {
-			return &slidetypes.SendMediaResponse{Message: slidetypes.SentMessage{
-				ID:          item.MessageID,
-				TimestampMS: jsontime.UnixMilliString{Time: item.Timestamp.Time},
-			}}, nil
-		}
-	}
-	return nil, fmt.Errorf("sent raven item %s not found in thread", resp.MessageMetadata[0].ItemID)
+	return &slidetypes.SendMediaResponse{Message: slidetypes.SentMessage{
+		ID:          resp.Payload.MessageID,
+		TimestampMS: jsontime.UnixMilliString{Time: resp.Payload.Timestamp.Time},
+	}}, nil
 }
 
 func (c *Client) uploadRavenMedia(ctx context.Context, req *directtypes.SendRavenRequest) (string, error) {
-	kind, mediaType := "igphoto", "1"
+	kind := "image"
 	if req.Video {
-		kind, mediaType = "igvideo", "2"
+		kind = "video"
 	}
-	params, _ := json.Marshal(map[string]string{
-		"upload_id":         req.ClientContext,
-		"media_type":        mediaType,
-		"share_type":        "igd",
-		"xsharing_user_ids": "[]",
-		"retry_context":     `{"num_step_auto_retry":0,"num_reupload":0,"num_step_manual_retry":0}`,
-		"image_compression": `{"lib_name":"moz","lib_version":"3.1.m","quality":"80"}`,
-	})
+	viewMode := "0"
+	if req.Replayable {
+		viewMode = "1"
+	}
 	entityName := fmt.Sprintf("%s_0_%d", req.ClientContext, rand.Int64N(9e9)+1e9)
 	headers := c.instagramAccountManagerHeaders()
 	headers.Set("content-type", "application/octet-stream")
-	headers.Set("x-instagram-rupload-params", string(params))
+	headers.Set(kind+"_type", "FILE_ATTACHMENT")
+	headers.Set("ig_raven_metadata", "{}")
+	headers.Set("ephemeral_media_view_mode", viewMode)
 	headers.Set("x-entity-name", entityName)
 	headers.Set("x-entity-length", strconv.Itoa(len(req.Data)))
 	headers.Set("x-entity-type", req.MimeType)
 	headers.Set("offset", "0")
-	resp, body, err := c.http.MakeRequest(ctx, "https://i.instagram.com/rupload_"+kind+"/"+entityName, http.MethodPost, headers, req.Data, types.NONE)
+	resp, body, err := c.http.MakeRequest(ctx, "https://rupload.facebook.com/messenger_"+kind+"/"+entityName, http.MethodPost, headers, req.Data, types.NONE)
 	if err != nil {
 		c.checkResponseError(err)
 		return "", fmt.Errorf("failed to upload raven media: %w", err)
 	}
 	c.updateNativeSession(ctx, resp)
-	var result struct {
-		Status  string      `json:"status"`
-		MediaID json.Number `json:"media_id"`
-	}
+	var result httpclient.RUploadResponse
 	if err = json.Unmarshal(body, &result); err != nil {
 		return "", fmt.Errorf("failed to parse raven upload response: %w", err)
-	} else if result.Status != "ok" {
-		return "", fmt.Errorf("unexpected raven upload status %q", result.Status)
+	} else if result.MediaID == 0 {
+		return "", errors.New("raven upload response has no media ID")
 	}
-	return result.MediaID.String(), nil
+	return strconv.FormatInt(result.MediaID, 10), nil
 }
 
 func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string, replay bool) error {
@@ -390,7 +387,7 @@ func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string
 	if replay {
 		action = "item_replayed"
 	}
-	_, err := c.makeNativeSignedRequest(ctx, session, "direct_v2/visual_threads/"+threadID+"/"+action+"/", map[string]string{
+	_, err := c.makeNativeSignedRequest(ctx, session, "direct_v2/visual_threads/"+threadID+"/"+action+"/", map[string]any{
 		"item_ids": "[" + itemID + "]",
 	})
 	return err
