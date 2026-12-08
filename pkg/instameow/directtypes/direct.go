@@ -18,6 +18,8 @@ package directtypes
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -28,8 +30,9 @@ import (
 
 type InboxResponse struct {
 	Inbox struct {
-		Threads  []*Thread `json:"threads"`
-		HasOlder bool      `json:"has_older"`
+		Threads      []*Thread `json:"threads"`
+		HasOlder     bool      `json:"has_older"`
+		OldestCursor string    `json:"oldest_cursor"`
 	} `json:"inbox"`
 	Viewer       *User              `json:"viewer"`
 	SeqID        int64              `json:"seq_id"`
@@ -96,6 +99,41 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 		}
 	}
 	return info
+}
+
+type PandoInbox struct {
+	Threads struct {
+		Edges []struct {
+			Node struct {
+				FullJSONThreadDict string `json:"full_json_thread_dict"`
+			} `json:"node"`
+		} `json:"edges"`
+		PageInfo struct {
+			HasPreviousPage bool   `json:"has_previous_page"`
+			StartCursor     string `json:"start_cursor"`
+		} `json:"page_info"`
+	} `json:"threads"`
+}
+
+func (pi *PandoInbox) Parse() (threads []*Thread, olderCursor string, err error) {
+	threads = make([]*Thread, 0, len(pi.Threads.Edges))
+	for _, edge := range pi.Threads.Edges {
+		if edge.Node.FullJSONThreadDict == "" {
+			continue
+		}
+		var thread Thread
+		if err = json.Unmarshal([]byte(edge.Node.FullJSONThreadDict), &thread); err != nil {
+			return nil, "", fmt.Errorf("failed to parse thread: %w", err)
+		}
+		threads = append(threads, &thread)
+	}
+	slices.SortStableFunc(threads, func(a, b *Thread) int {
+		return b.LastActivityAt.Compare(a.LastActivityAt.Time)
+	})
+	if pi.Threads.PageInfo.HasPreviousPage {
+		olderCursor = pi.Threads.PageInfo.StartCursor
+	}
+	return threads, olderCursor, nil
 }
 
 func (user *User) toSlide() *slidetypes.User {

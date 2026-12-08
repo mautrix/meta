@@ -23,12 +23,14 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
@@ -75,15 +77,116 @@ func (c *Client) fetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, t
 		return nil, time.Time{}, errors.New("native inbox has no seq ID")
 	}
 	mailbox := &slidetypes.Mailbox{UQSeqID: inbox.SeqID, Native: true}
+	mailbox.ThreadsByFolder = nativeThreadList(inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
 	mailbox.ThreadsByFolder.PageInfo.HasNextPage = inbox.Inbox.HasOlder
-	for _, thread := range inbox.Inbox.Threads {
+	return mailbox, inbox.SnapshotAtMS.Time, nil
+}
+
+func nativeThreadList(
+	threads []*directtypes.Thread, viewer *directtypes.User, olderCursor string,
+) (list slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]) {
+	for _, thread := range threads {
 		if thread == nil || thread.MessagingThreadKey == 0 || thread.ThreadV2ID == "" {
 			continue
 		}
-		info := thread.ToSlide(inbox.Viewer)
-		mailbox.ThreadsByFolder.Edges = append(mailbox.ThreadsByFolder.Edges, slidetypes.Node[slidetypes.WrappedThreadInfo]{
+		info := thread.ToSlide(viewer)
+		list.Edges = append(list.Edges, slidetypes.Node[slidetypes.WrappedThreadInfo]{
 			Node: slidetypes.WrappedThreadInfo{AsIGDirectThread: info, ID: info.ID},
 		})
 	}
-	return mailbox, inbox.SnapshotAtMS.Time, nil
+	if olderCursor != "" {
+		list.PageInfo.HasNextPage = true
+		list.PageInfo.EndCursor = NativeCursorPrefix + olderCursor
+	}
+	return
+}
+
+const NativeCursorPrefix = "igd:"
+
+type inboxPageVariables struct {
+	UseSchematizedQuery  bool                   `json:"use_schematized_query"`
+	IncludeOldMRsExist   bool                   `json:"include_old_mrs_exist"`
+	Folder               string                 `json:"folder"`
+	SkipInboxUserFields  bool                   `json:"skip_inbox_user_fields"`
+	DeferInboxUserFields bool                   `json:"defer_inbox_user_fields"`
+	ClientInputParams    inboxClientInputParams `json:"client_input_params"`
+}
+
+type inboxClientInputParams struct {
+	SortOrder                     any      `json:"sort_order"`
+	InboxMode                     any      `json:"inbox_mode"`
+	IGDRequestLogTrackingID       string   `json:"igd_request_log_tracking_id"`
+	ThreadMessageLimit            int      `json:"thread_message_limit"`
+	ThreadAgeLimitDays            any      `json:"thread_age_limit_days"`
+	FetchReason                   string   `json:"fetch_reason"`
+	IsInboxIAEnabled              any      `json:"is_inbox_ia_enabled"`
+	ThreadLimit                   int      `json:"thread_limit"`
+	CustomFolderID                any      `json:"custom_folder_id_str"`
+	EBDeviceID                    any      `json:"eb_device_id"`
+	CursorTimestampSeconds        string   `json:"cursor_timestamp_seconds_str"`
+	IncludeOldMRs                 bool     `json:"include_old_mrs"`
+	MessageRequestSelectedFilters []string `json:"message_request_selected_filters"`
+	CursorThreadV2ID              string   `json:"cursor_thread_v2_id_str"`
+	SelectedFilterJSON            any      `json:"selected_filter_json"`
+	IGInboxFolder                 any      `json:"ig_inbox_folder"`
+	UnseenVisualMessageLimit      any      `json:"unseen_visual_message_limit"`
+	SelectedFilter                any      `json:"selected_filter"`
+	CursorRelevancyScore          int64    `json:"cursor_relevancy_score"`
+}
+
+func (c *Client) FetchNativeInboxPage(
+	ctx context.Context, cursor string, viewerFBID int64,
+) (slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]], error) {
+	var list slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]
+	session := c.GetInstagramNativeSession()
+	if session == nil || session.Authorization == "" {
+		return list, ErrNativeSessionMissing
+	}
+	viewerPK, err := strconv.ParseInt(session.UserID, 10, 64)
+	if err != nil {
+		return list, fmt.Errorf("invalid native session user ID: %w", err)
+	}
+	var parsed struct {
+		ThreadV2ID       json.Number `json:"cursor_thread_v2_id"`
+		TimestampSeconds int64       `json:"cursor_timestamp_seconds"`
+		RelevancyScore   int64       `json:"cursor_relevancy_score"`
+	}
+	if err = json.Unmarshal([]byte(strings.TrimPrefix(cursor, NativeCursorPrefix)), &parsed); err != nil {
+		return list, fmt.Errorf("failed to parse inbox cursor: %w", err)
+	} else if _, err = strconv.ParseUint(parsed.ThreadV2ID.String(), 10, 64); err != nil {
+		return list, fmt.Errorf("invalid thread ID in inbox cursor: %w", err)
+	} else if parsed.TimestampSeconds == 0 {
+		return list, errors.New("inbox cursor is missing the timestamp")
+	}
+	body, err := c.makeIGraphQLRequest(ctx, "IGDirectGetInboxQuery", "ig_direct_get_inbox", &inboxPageVariables{
+		Folder: "INBOX",
+		ClientInputParams: inboxClientInputParams{
+			IGDRequestLogTrackingID:       uuid.NewString(),
+			ThreadMessageLimit:            5,
+			FetchReason:                   "page_scroll",
+			ThreadLimit:                   15,
+			CursorTimestampSeconds:        strconv.FormatInt(parsed.TimestampSeconds, 10),
+			MessageRequestSelectedFilters: []string{},
+			CursorThreadV2ID:              parsed.ThreadV2ID.String(),
+			CursorRelevancyScore:          parsed.RelevancyScore,
+		},
+	})
+	if err != nil {
+		return list, fmt.Errorf("failed to fetch inbox page: %w", err)
+	}
+	var resp graphql.Response[struct {
+		Inbox *directtypes.PandoInbox `json:"ig_direct_get_inbox"`
+	}]
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return list, fmt.Errorf("failed to parse inbox page: %w", err)
+	} else if err = resp.AsError(); err != nil {
+		return list, err
+	} else if resp.Data.Inbox == nil {
+		return list, errors.New("inbox missing from response")
+	}
+	threads, olderCursor, err := resp.Data.Inbox.Parse()
+	if err != nil {
+		return list, err
+	}
+	return nativeThreadList(threads, &directtypes.User{PK: viewerPK, InteropMessagingUserFBID: viewerFBID}, olderCursor), nil
 }

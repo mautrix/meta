@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"go.mau.fi/util/exerrors"
 	"maunium.net/go/mautrix/bridgev2"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
@@ -183,7 +185,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		defer release()
 	}
 
-	processThread := func(thread *slidetypes.ThreadInfo) error {
+	processThread := func(thread *slidetypes.ThreadInfo, native bool) error {
 		err := ic.saveThreadMappings(ctx, thread)
 		if err != nil {
 			return fmt.Errorf("failed to save thread mappings: %w", err)
@@ -192,14 +194,18 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		if !since.IsZero() {
 			source = "resnapshot"
 		}
-		res := ic.UserLogin.QueueRemoteEvent(ic.wrapChatResync(thread, false, source))
+		evt := ic.wrapChatResync(thread, false, source)
+		if native {
+			ic.useNativeChatInfo(evt, thread)
+		}
+		res := ic.UserLogin.QueueRemoteEvent(evt)
 		if !res.Success {
 			return res.Error
 		}
 		return nil
 	}
 	hasMore := true
-	processThreads := func(threads slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]) bool {
+	processThreads := func(threads slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]], native bool) bool {
 		cursor = threads.PageInfo.EndCursor
 		hasMore = threads.PageInfo.HasNextPage
 		for _, edge := range threads.Edges {
@@ -215,7 +221,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 				hasMore = false
 				return true
 			}
-			if err := processThread(edge.Node.AsIGDirectThread); err != nil {
+			if err := processThread(edge.Node.AsIGDirectThread, native); err != nil {
 				log.Err(err).Str("thread_igid", edge.Node.AsIGDirectThread.ID).Msg("Failed to process thread")
 				return false
 			}
@@ -231,18 +237,22 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		return true
 	}
 
-	batchCount := 0
-	if cursor == "" {
-		log.Info().Msg("No start cursor, loading from scratch")
+	loadFromScratch := func() bool {
 		resp, err := ic.Client.GetMailbox(ctx)
 		if err != nil {
 			log.Err(err).Msg("Failed to fetch initial inbox")
-			return
+			return false
 		} else if resp.Mailbox == nil {
 			log.Warn().Msg("Initial inbox response didn't contain a mailbox")
-			return
+			return false
 		}
-		if !processThreads(resp.Mailbox.ThreadsByFolder) {
+		return processThreads(resp.Mailbox.ThreadsByFolder, false)
+	}
+
+	batchCount := 0
+	if cursor == "" {
+		log.Info().Msg("No start cursor, loading from scratch")
+		if !loadFromScratch() {
 			return
 		}
 	} else {
@@ -254,6 +264,23 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		case <-time.After(ic.Main.Config.ThreadBackfill.BatchDelay):
 		case <-ctx.Done():
 			return
+		}
+		if strings.HasPrefix(cursor, instameow.NativeCursorPrefix) {
+			threads, err := ic.Client.FetchNativeInboxPage(ctx, cursor, viewerFBID)
+			if ctx.Err() != nil {
+				return
+			} else if err != nil {
+				log.Warn().Err(err).Msg("Failed to fetch native chat list page, restarting from the web inbox")
+				if !loadFromScratch() {
+					return
+				}
+				batchCount = 0
+			} else if !processThreads(threads, true) {
+				return
+			} else {
+				batchCount++
+			}
+			continue
 		}
 		resp, err := ic.Client.PaginateMailbox(ctx, slidetypes.MakePaginateMailboxRequest(viewerFBID, cursor, "INBOX", nil))
 		if err != nil && resp != nil && resp.Mailbox != nil {
@@ -267,7 +294,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 			log.Warn().Msg("Pagination response didn't contain a mailbox")
 			return
 		}
-		if !processThreads(resp.Mailbox.ThreadsByFolder) {
+		if !processThreads(resp.Mailbox.ThreadsByFolder, false) {
 			return
 		}
 		batchCount++
