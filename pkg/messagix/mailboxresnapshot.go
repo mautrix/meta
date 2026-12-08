@@ -18,6 +18,7 @@ import (
 const (
 	mailboxResnapshotDelay       = 3 * time.Second
 	mailboxResnapshotMinInterval = 30 * time.Second
+	mailboxResubscribeEchoWindow = 5 * time.Second
 )
 
 type mailboxResnapshotState struct {
@@ -25,6 +26,8 @@ type mailboxResnapshotState struct {
 	pending      bool
 	last         time.Time
 	lastActivity map[int64]int64
+	echoCursor   string
+	echoUntil    time.Time
 }
 
 func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenInsertThread) map[int64]struct{} {
@@ -47,6 +50,21 @@ func (st *mailboxResnapshotState) dumpActivity() map[int64]int64 {
 	st.Lock()
 	defer st.Unlock()
 	return maps.Clone(st.lastActivity)
+}
+
+func (st *mailboxResnapshotState) expectEcho(cursor string) {
+	st.Lock()
+	defer st.Unlock()
+	st.echoCursor = cursor
+	st.echoUntil = time.Now().Add(mailboxResubscribeEchoWindow)
+}
+
+func (st *mailboxResnapshotState) isEcho(tbl *table.LSTable) bool {
+	st.Lock()
+	defer st.Unlock()
+	isEcho := st.echoCursor != "" && tbl.GetLSExecuteFirstBlockForSyncTransactionV4()[0].CurrentCursor == st.echoCursor && time.Now().Before(st.echoUntil)
+	st.echoCursor = ""
+	return isEcho
 }
 
 func isSequenceOnlyMailboxTransaction(tbl *table.LSTable) bool {
@@ -141,6 +159,8 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 		tbl.LSExecuteFinallyBlockForSyncTransaction = nil
 		tbl.LSUpsertSyncGroupThreadsRange = nil
 		c.HandleEvent(ctx, tbl)
+	} else if block != nil {
+		c.mailboxResnapshot.expectEcho(block.NextCursor)
 	}
 	err = c.resubscribeMailbox(ctx, block)
 	if err != nil && ctx.Err() == nil {

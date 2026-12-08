@@ -161,7 +161,11 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
 		if c.configs.MessengerOpenWrite && isSequenceOnlyMailboxTransaction(tbl) {
-			c.scheduleMailboxResnapshot(ctx)
+			if c.mailboxResnapshot.isEcho(tbl) {
+				zerolog.Ctx(ctx).Debug().Msg("Ignoring mailbox sequence bump caused by resubscribing")
+			} else {
+				c.scheduleMailboxResnapshot(ctx)
+			}
 		}
 	}
 	return nil
