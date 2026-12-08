@@ -154,7 +154,7 @@ func loginWithCookies(
 		}
 		client.SetInstagramNativeSession(nativeSession)
 	}
-	user, mailbox, err := client.LoadIndex(ctx)
+	user, inbox, err := client.LoadIndex(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to load messages page for login")
 		if errors.Is(err, httpclient.ErrRateLimited) {
@@ -236,7 +236,7 @@ func loginWithCookies(
 	backgroundCtx := ul.Log.WithContext(conn.Bridge.BackgroundCtx)
 	ul.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 	go func() {
-		igClient.connectWithMailbox(backgroundCtx, backgroundCtx, user, mailbox)
+		igClient.connectWithInbox(backgroundCtx, backgroundCtx, user, inbox)
 		igClient.schedulePeriodicReconnect(backgroundCtx)
 		zerolog.Ctx(ctx).Debug().Msg("Processed mailbox after login, connecting to DGW")
 		go igClient.Client.Connect(backgroundCtx)

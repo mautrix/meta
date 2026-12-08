@@ -144,6 +144,11 @@ type AnimatedAttachment struct {
 	Unrecognized map[string]any `json:",unknown"`
 }
 
+const (
+	ContentTypeVideoCall = "IG_VIDEO_CALL_XMAT"
+	ContentTypeGroupPoll = "GROUP_POLL_XMAT"
+)
+
 type MessageContentAdminText struct {
 	IsReactionActionLog bool           `json:"is_reaction_action_log"`
 	TextFragments       []TextFragment `json:"text_fragments"`

@@ -17,6 +17,7 @@
 package instameow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ import (
 	"go.mau.fi/util/exhttp"
 	"go.mau.fi/util/exsync"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
@@ -94,7 +96,7 @@ type Client struct {
 
 	eventHandler EventHandler
 
-	seqID   int64
+	seqID   atomic.Int64
 	seqIDTS time.Time
 
 	failedDeltaSeqID int64
@@ -132,7 +134,6 @@ func NewClient(params ClientParams) *Client {
 	c := &Client{
 		cookies:       params.Cookies,
 		log:           &params.Log,
-		seqID:         params.SeqID,
 		seqIDTS:       params.SeqIDTS,
 		socketStopped: exsync.NewEvent(),
 		connected:     exsync.NewEvent(),
@@ -156,6 +157,7 @@ func NewClient(params ClientParams) *Client {
 		device := *params.MobileLoginDevice
 		c.mobileLoginDevice = &device
 	}
+	c.seqID.Store(params.SeqID)
 	c.SetInstagramNativeSession(params.NativeSession)
 	c.SetEventHandler(params.EventHandler)
 	c.configs = httpclient.NewConfigs(c)
@@ -253,7 +255,12 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetypes.Mailbox, error) {
+type InitialInbox struct {
+	Mailbox        *slidetypes.Mailbox
+	NativeSnapshot *directtypes.InboxSnapshot
+}
+
+func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *InitialInbox, error) {
 	if c == nil {
 		return nil, nil, ErrClientIsNil
 	}
@@ -273,15 +280,40 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 		}
 	}
 	c.makeNewSocket()
+	if c.HasNativeSession() {
+		snapshot, err := c.FetchNativeSnapshot(ctx)
+		if err == nil {
+			c.seqID.Store(snapshot.SeqID)
+			c.seqIDTS = cmp.Or(snapshot.SnapshotAt, time.Now())
+			return &c.configs.BrowserConfigTable.PolarisViewer, &InitialInbox{NativeSnapshot: snapshot}, nil
+		} else if isAccountError(err) {
+			return nil, nil, err
+		}
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch native inbox snapshot, falling back to web mailbox")
+	}
 	mailbox, err := c.GetMailbox(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get mailbox: %w", err)
 	} else if mailbox.GetMailbox() == nil {
 		return nil, nil, ErrMailboxMissing
 	}
-	c.seqID = mailbox.Mailbox.UQSeqID
+	c.seqID.Store(mailbox.Mailbox.UQSeqID)
 	c.seqIDTS = time.Now()
-	return &c.configs.BrowserConfigTable.PolarisViewer, mailbox.Mailbox, nil
+	return &c.configs.BrowserConfigTable.PolarisViewer, &InitialInbox{Mailbox: mailbox.Mailbox}, nil
+}
+
+func (c *Client) FetchNativeSnapshot(ctx context.Context) (*directtypes.InboxSnapshot, error) {
+	snapshot, err := c.FetchInbox(ctx)
+	if err != nil {
+		return nil, err
+	} else if snapshot.Viewer == nil || snapshot.Viewer.InteropMessagingUserFBID == 0 {
+		return nil, ErrInboxMissingViewer
+	} else if ownFBID := c.GetOwnFBID(); ownFBID != 0 && snapshot.Viewer.InteropMessagingUserFBID != ownFBID {
+		return nil, fmt.Errorf("native inbox viewer %d doesn't match the logged-in user %d", snapshot.Viewer.InteropMessagingUserFBID, ownFBID)
+	} else if snapshot.SeqID == 0 {
+		return nil, errors.New("native inbox snapshot has no seq ID")
+	}
+	return snapshot, nil
 }
 
 func (c *Client) GetOwnFBID() int64 {
@@ -362,13 +394,20 @@ func (c *Client) LoadState(state json.RawMessage) error {
 
 func (c *Client) SetSeqID(seqID int64, ts time.Time) {
 	if c != nil {
-		c.seqID = seqID
+		c.seqID.Store(seqID)
 		c.seqIDTS = ts
 	}
 }
 
+func (c *Client) GetSeqID() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.seqID.Load()
+}
+
 func (c *Client) HasSeqID() bool {
-	return c != nil && c.seqID != 0
+	return c != nil && c.seqID.Load() != 0
 }
 
 func (c *Client) DumpState() (json.RawMessage, error) {
@@ -381,12 +420,16 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 	})
 }
 
-func (c *Client) checkResponseError(err error) {
-	if errors.Is(err, httpclient.ErrChallengeRequired) ||
+func isAccountError(err error) bool {
+	return errors.Is(err, httpclient.ErrChallengeRequired) ||
 		errors.Is(err, httpclient.ErrCheckpointRequired) ||
 		errors.Is(err, httpclient.ErrAccountSuspended) ||
 		errors.Is(err, httpclient.ErrConsentRequired) ||
-		errors.Is(err, httpclient.ErrTokenInvalidated) {
+		errors.Is(err, httpclient.ErrTokenInvalidated)
+}
+
+func (c *Client) checkResponseError(err error) {
+	if isAccountError(err) {
 		_ = c.eventHandler(context.TODO(), &slidetypes.AuthError{Error: err})
 	}
 }

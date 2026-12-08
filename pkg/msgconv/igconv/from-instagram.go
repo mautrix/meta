@@ -174,6 +174,14 @@ func (mc *MessageConverter) ToMatrix(
 		zerolog.Ctx(ctx).Warn().Type("content_struct", content).Msg("Unrecognized content struct in message")
 		cm.Parts = append(cm.Parts, mc.wrapUnsupportedContent(content))
 	}
+	if msg.IGItemID != "" {
+		for _, part := range cm.Parts {
+			if part.DBMetadata == nil {
+				part.DBMetadata = &metaid.MessageMetadata{}
+			}
+			part.DBMetadata.(*metaid.MessageMetadata).IGItemID = msg.IGItemID
+		}
+	}
 	return cm
 }
 
@@ -199,11 +207,21 @@ func (mc *MessageConverter) wrapText(ctx context.Context, text string, mentions 
 	}
 }
 
-func (mc *MessageConverter) mutateWrappedAdminText(ctx context.Context, part *bridgev2.ConvertedMessagePart, msg *slidetypes.Message, content *slidetypes.MessageContentAdminText) {
+func IsHiddenAdminText(msg *slidetypes.Message) bool {
+	if _, ok := msg.Content.Content.(*slidetypes.MessageContentAdminText); !ok {
+		return false
+	}
 	switch msg.ContentType {
-	case "IG_VIDEO_CALL_XMAT", "GROUP_POLL_XMAT":
+	case slidetypes.ContentTypeVideoCall, slidetypes.ContentTypeGroupPoll:
 		// TODO include call metadata if possible
+		return false
 	default:
+		return true
+	}
+}
+
+func (mc *MessageConverter) mutateWrappedAdminText(ctx context.Context, part *bridgev2.ConvertedMessagePart, msg *slidetypes.Message, content *slidetypes.MessageContentAdminText) {
+	if IsHiddenAdminText(msg) {
 		part.DontBridge = true
 		zerolog.Ctx(ctx).Debug().
 			Str("content_type", msg.ContentType).

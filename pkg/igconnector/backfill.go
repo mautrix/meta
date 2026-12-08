@@ -18,6 +18,7 @@ package igconnector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,6 +28,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/metadb"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -47,8 +50,28 @@ func (ic *IGClient) FetchMessages(ctx context.Context, params bridgev2.FetchMess
 }
 
 func (ic *IGClient) fetchForwardBackfill(ctx context.Context, params bridgev2.FetchMessagesParams, meta *metaid.PortalMetadata) (*bridgev2.FetchMessagesResponse, error) {
-	thread, ok := params.BundledData.(*slidetypes.ThreadInfo)
-	if !ok {
+	var thread *slidetypes.ThreadInfo
+	native := false
+	switch bundle := params.BundledData.(type) {
+	case *nativeThreadBundle:
+		if ic.isNative() {
+			thread, native = bundle.Thread, true
+		}
+	case *slidetypes.ThreadInfo:
+		thread = bundle
+	}
+	resp, err := ic.fetchForwardBackfillFrom(ctx, params, meta, thread, native)
+	if native && err != nil && ctx.Err() == nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch native thread page for forward backfill, retrying through the web path")
+		resp, err = ic.fetchForwardBackfillFrom(ctx, params, meta, nil, false)
+	}
+	return resp, err
+}
+
+func (ic *IGClient) fetchForwardBackfillFrom(
+	ctx context.Context, params bridgev2.FetchMessagesParams, meta *metaid.PortalMetadata, thread *slidetypes.ThreadInfo, native bool,
+) (*bridgev2.FetchMessagesResponse, error) {
+	if thread == nil {
 		zerolog.Ctx(ctx).Debug().Msg("Fetching thread for forward backfill request...")
 		resp, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(meta.IGID))
 		if err != nil {
@@ -65,9 +88,8 @@ func (ic *IGClient) fetchForwardBackfill(ctx context.Context, params bridgev2.Fe
 		params.Portal.UpdateInfo(ctx, ic.wrapChatInfo(thread), ic.UserLogin, nil, time.Time{})
 	}
 	canBackwardsBackfill := params.AnchorMessage == nil && ic.Main.Bridge.Config.Backfill.Queue.AnyEnabled()
-	needsMore := len(thread.SlideMessages.Edges) < params.Count &&
-		thread.SlideMessages.PageInfo.HasNextPage && !canBackwardsBackfill
-	cursor := thread.SlideMessages.PageInfo.EndCursor
+	var cursor string
+	var hasMore bool
 	var anchorID string
 	var anchorTS time.Time
 	if params.AnchorMessage != nil {
@@ -93,15 +115,32 @@ func (ic *IGClient) fetchForwardBackfill(ctx context.Context, params bridgev2.Fe
 		}
 		messages = append(messages, t.Edges...)
 		cursor = t.PageInfo.EndCursor
-		needsMore = len(messages) < params.Count && t.PageInfo.HasNextPage
+		hasMore = t.PageInfo.HasNextPage
+	}
+	needsMore := func() bool {
+		if !hasMore || foundAnchor {
+			return false
+		} else if native && !slices.ContainsFunc(messages, isBridgeable) {
+			// Backward backfill needs a bridged message with an item ID as its anchor
+			return true
+		}
+		return len(messages) < params.Count && !canBackwardsBackfill
 	}
 	appendMessages(thread.SlideMessages)
-	for needsMore && !foundAnchor && !canBackwardsBackfill {
+	for needsMore() {
 		zerolog.Ctx(ctx).Debug().
 			Int("collected_count", len(messages)).
 			Int("limit", params.Count).
 			Str("cursor", cursor).
 			Msg("Fetching additional batch of messages for forward backfill")
+		if native {
+			page, err := ic.fetchNativeThreadPage(ctx, meta, cursor)
+			if err != nil {
+				return nil, err
+			}
+			appendMessages(page)
+			continue
+		}
 		resp, err := ic.Client.PaginateMessages(ctx, &slidetypes.PaginateMessagesRequest{
 			AfterCursor: &cursor,
 			ThreadID:    meta.IGID,
@@ -141,6 +180,23 @@ func (ic *IGClient) fetchForwardBackfill(ctx context.Context, params bridgev2.Fe
 const BackfillCursorPrefix = "ig:"
 
 func (ic *IGClient) fetchBackwardBackfill(ctx context.Context, params bridgev2.FetchMessagesParams, meta *metaid.PortalMetadata) (*bridgev2.FetchMessagesResponse, error) {
+	if beforeItemID := nativeBackfillCursor(params); beforeItemID != "" {
+		var err error
+		if !ic.isNative() {
+			err = instameow.ErrNativeSessionMissing
+		} else if resp, nativeErr := ic.fetchNativeBackwardBackfill(ctx, params, meta, beforeItemID); nativeErr != nil {
+			err = nativeErr
+		} else {
+			return resp, ctx.Err()
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		} else if params.AnchorMessage == nil {
+			return nil, fmt.Errorf("native backward backfill failed and there's no anchor for the web path: %w", err)
+		}
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Native backward backfill failed, falling back to the web path")
+		params.Cursor = ""
+	}
 	cursorVal, ok := strings.CutPrefix(string(params.Cursor), BackfillCursorPrefix)
 	var beforeMessageID *string
 	cursor := &cursorVal
@@ -247,4 +303,79 @@ func (ic *IGClient) wrapBackfillMessages(
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to store IG reaction mappings from backfill")
 	}
 	return out
+}
+
+var errNativePageNeedsWeb = errors.New("native thread page has messages from unknown users")
+
+func isBridgeable(msg slidetypes.Node[*slidetypes.Message]) bool {
+	return !igconv.IsHiddenAdminText(msg.Node)
+}
+
+func nativeBackfillCursor(params bridgev2.FetchMessagesParams) string {
+	if cursor, ok := strings.CutPrefix(string(params.Cursor), nativeCursorPrefix); ok {
+		return cursor
+	} else if params.Cursor != "" || params.AnchorMessage == nil {
+		return ""
+	} else if msgMeta, ok := params.AnchorMessage.Metadata.(*metaid.MessageMetadata); ok {
+		return msgMeta.IGItemID
+	}
+	return ""
+}
+
+func (ic *IGClient) fetchNativeBackwardBackfill(
+	ctx context.Context, params bridgev2.FetchMessagesParams, meta *metaid.PortalMetadata, cursor string,
+) (*bridgev2.FetchMessagesResponse, error) {
+	var messages []slidetypes.Node[*slidetypes.Message]
+	for cursor != "" && len(messages) < params.Count {
+		page, err := ic.fetchNativeThreadPage(ctx, meta, cursor)
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, page.Edges...)
+		cursor = page.PageInfo.EndCursor
+	}
+	resp := &bridgev2.FetchMessagesResponse{
+		Messages: ic.wrapBackfillMessages(ctx, params.Portal, messages),
+		HasMore:  cursor != "",
+	}
+	if resp.HasMore {
+		resp.Cursor = networkid.PaginationCursor(nativeCursorPrefix + cursor)
+	}
+	return resp, nil
+}
+
+func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.PortalMetadata, beforeItemID string) (*slidetypes.SlideMessages, error) {
+	seqID := ic.Client.GetSeqID()
+	if seqID == 0 {
+		return nil, errors.New("no seq ID for native thread page")
+	}
+	viewer, err := ic.nativeViewer()
+	if err != nil {
+		return nil, err
+	}
+	page, err := ic.Client.FetchThreadPage(ctx, meta.IGThreadID, seqID, beforeItemID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch thread page: %w", err)
+	}
+	fbids := map[int64]int64{viewer.PK: viewer.InteropMessagingUserFBID}
+	missing := ic.resolveIGUsers(ctx, fbids, directtypes.ItemUserPKs(page.Items))
+	out := &slidetypes.SlideMessages{}
+	for _, item := range page.Items {
+		if item.MessageID == "" {
+			continue
+		} else if fbids[item.UserID] == 0 {
+			zerolog.Ctx(ctx).Warn().
+				Int64("ig_user_id", item.UserID).
+				Str("message_id", item.MessageID).
+				Msg("Native thread page has a message from an unknown user")
+			return nil, errNativePageNeedsWeb
+		}
+		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: item.ToSlide(fbids)})
+	}
+	if len(missing) > 0 {
+		zerolog.Ctx(ctx).Warn().Ints64("unknown_user_ids", missing).Msg("Native thread page has reactions or replies from unknown users")
+	}
+	out.PageInfo.EndCursor = page.OlderCursor
+	out.PageInfo.HasNextPage = page.OlderCursor != ""
+	return out, nil
 }

@@ -98,6 +98,10 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 
 var _ bridgev2.NetworkAPI = (*IGClient)(nil)
 
+func (ic *IGClient) isNative() bool {
+	return ic.Client.HasNativeSession()
+}
+
 func (ic *IGClient) saveNativeSession(ctx context.Context, session *types.InstagramNativeSession) error {
 	ic.LoginMeta.InstagramNativeSession = session
 	return ic.UserLogin.Save(ctx)
@@ -270,13 +274,13 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 		return
 	}
 	var currentUser *types.PolarisViewer
-	var mailbox *slidetypes.Mailbox
+	var inbox *instameow.InitialInbox
 	var err error
 	if cli.HasSeqID() {
 		zerolog.Ctx(ctx).Debug().Msg("Seq ID already stored, only reloading index")
 		_, err = cli.ReloadIndex(ctx)
 	} else {
-		currentUser, mailbox, err = cli.LoadIndex(ctx)
+		currentUser, inbox, err = cli.LoadIndex(ctx)
 	}
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to load index")
@@ -336,8 +340,8 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 		return
 	}
 
-	if mailbox != nil {
-		ic.connectWithMailbox(ctx, retryCtx, currentUser, mailbox)
+	if inbox != nil {
+		ic.connectWithInbox(ctx, retryCtx, currentUser, inbox)
 	}
 	if retryCtx.Err() != nil {
 		zerolog.Ctx(ctx).Err(ctx.Err()).Msg("Connection cancelled")
@@ -348,7 +352,7 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 	go ic.Client.Connect(ctx)
 }
 
-func (ic *IGClient) connectWithMailbox(ctx, retryCtx context.Context, currentUser *types.PolarisViewer, mailbox *slidetypes.Mailbox) {
+func (ic *IGClient) connectWithInbox(ctx, retryCtx context.Context, currentUser *types.PolarisViewer, inbox *instameow.InitialInbox) {
 	var err error
 	ic.Ghost, err = ic.Main.Bridge.GetGhostByID(ctx, networkid.UserID(ic.UserLogin.ID))
 	if err != nil {
@@ -375,7 +379,7 @@ func (ic *IGClient) connectWithMailbox(ctx, retryCtx context.Context, currentUse
 	}
 
 	zerolog.Ctx(ctx).Debug().Msg("Processing inbox")
-	ic.processMailbox(ctx, retryCtx, mailbox)
+	ic.processInbox(ctx, retryCtx, inbox)
 }
 
 func (ic *IGClient) Disconnect() {

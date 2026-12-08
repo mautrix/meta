@@ -171,6 +171,19 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	return respBody, nil
 }
 
+func makePandoRequest[T any](ctx context.Context, c *Client, docName, rootFieldName string, variables any) (T, error) {
+	var resp graphql.Response[T]
+	body, err := c.makeIGraphQLRequest(ctx, docName, rootFieldName, variables)
+	if err != nil {
+		return resp.Data, fmt.Errorf("failed to send %s request: %w", docName, err)
+	} else if err = json.Unmarshal(body, &resp); err != nil {
+		return resp.Data, fmt.Errorf("failed to parse %s response: %w", docName, err)
+	} else if err = resp.AsError(); err != nil {
+		return resp.Data, fmt.Errorf("%s returned an error: %w", docName, err)
+	}
+	return resp.Data, nil
+}
+
 func orderedQuery(pairs ...string) string {
 	var buf strings.Builder
 	for i := 0; i+1 < len(pairs); i += 2 {
