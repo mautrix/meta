@@ -811,6 +811,18 @@ func (mc *MessageConverter) waArmadilloToMatrix(ctx context.Context, rawContent 
 		parts = append(parts, part)
 	case *waArmadilloApplication.Armadillo_Content_ImageGalleryMessage_:
 		return mc.waArmadilloGalleryToMatrix(ctx, content.ImageGalleryMessage), nil
+	case *waArmadilloApplication.Armadillo_Content_ScreenshotAction_:
+		body := "Took a screenshot"
+		if content.ScreenshotAction.GetScreenshotType() == waArmadilloApplication.Armadillo_Content_ScreenshotAction_SCREEN_RECORDING {
+			body = "Recorded the screen"
+		}
+		parts = append(parts, &bridgev2.ConvertedMessagePart{
+			Type: event.EventMessage,
+			Content: &event.MessageEventContent{
+				MsgType: event.MsgNotice,
+				Body:    body,
+			},
+		})
 	default:
 		zerolog.Ctx(ctx).Warn().Type("content_type", content).Msg("Unrecognized armadillo content type")
 		parts = append(parts, &bridgev2.ConvertedMessagePart{
