@@ -132,7 +132,19 @@ func (sm *SyncManager) recursivelySyncSocketData(
 	if db.LastAppliedCursor != nil {
 		prevCursor = *db.LastAppliedCursor
 	}
-	if db.SendSyncParams {
+	if databaseID == 1 && sm.client.Platform.IsMessenger() {
+		payload.SyncParams = captureAppSyncParams()
+		payload.LastAppliedCursor = db.LastAppliedCursor
+		t = 2
+		if db.LastAppliedCursor == nil {
+			t = 1
+		}
+		sm.client.Logger.Debug().
+			Str("variant", captureSyncParamsVariantName()).
+			Int("type", t).
+			Bool("has_cursor", db.LastAppliedCursor != nil).
+			Msg("Capture: sending app sync params for database 1")
+	} else if db.SendSyncParams {
 		t = 1
 		payload.SyncParams = sm.getSyncParams(databaseID, db.SyncChannel)
 	} else {
@@ -161,10 +173,14 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		if s != sm.client.socket {
 			return fmt.Errorf("socket changed during sync, expected %p, got %p", sm.client.socket, s)
 		}
+		frameHandler := sm.client.handleFrame
+		if databaseID == 1 {
+			frameHandler = sm.client.captureDB1Frame
+		}
 		stream, err = s.EstablishStream(ctx, dgw.StreamInit{
 			InitPayload:  req,
 			LogName:      fmt.Sprintf("db %d", databaseID),
-			FrameHandler: sm.client.handleFrame,
+			FrameHandler: frameHandler,
 		})
 		if err != nil {
 			return fmt.Errorf("failed to establish stream: %w", err)
@@ -199,6 +215,9 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		sm.client.Logger.Warn().
 			Any("sync_failures", tbl.LSHandleSyncFailure).
 			Msg("Sync failures found")
+		if databaseID == 1 && captureNextSyncParamsVariant() {
+			return fmt.Errorf("capture: database 1 rejected app sync params, switching to %s", captureSyncParamsVariantName())
+		}
 	}
 	firstBlocks := tbl.GetLSExecuteFirstBlockForSyncTransactionV4()
 	if len(firstBlocks) == 0 {
