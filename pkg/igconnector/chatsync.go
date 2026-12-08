@@ -58,7 +58,11 @@ func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slide
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to save thread mappings")
 		}
-		events = append(events, ic.wrapChatResync(node.Node.AsIGDirectThread, false, "mailbox"))
+		evt := ic.wrapChatResync(node.Node.AsIGDirectThread, false, "mailbox")
+		if mailbox.Native {
+			ic.useNativeChatInfo(evt, node.Node.AsIGDirectThread)
+		}
+		events = append(events, evt)
 	}
 	if retryCtx.Err() != nil {
 		done()
