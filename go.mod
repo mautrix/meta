@@ -26,7 +26,7 @@ require (
 	github.com/zyedidia/clipboard v1.0.4
 	go.mau.fi/libsignal v0.2.3
 	go.mau.fi/util v0.11.2-0.20261208005826-acd4f4cf73e2
-	go.mau.fi/whatsmeow v0.0.0-20261116172437-19d61352436f
+	go.mau.fi/whatsmeow v0.0.0-20261208180039-2e604102efac
 	golang.org/x/crypto v0.59.0
 	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1
 	golang.org/x/image v0.48.0
