@@ -270,8 +270,10 @@ func (m *MetaClient) wrapPollSnapshot(data *table.PollData) bridgev2.RemoteEvent
 				meta.PollUpdatedMS = covered
 			}
 			votes := meta.PollVotes
+			var previousVotes map[int64]metaid.PollVote
 			requestedMS := query.requestedMS.Load()
 			if !importing {
+				previousVotes = meta.PollVotes
 				votes = reconcilePollVotes(meta, data, requestedMS)
 				if edit == nil && (updated || len(votes) > 0) {
 					if err = m.Main.Bridge.DB.Message.Update(ctx, parent); err != nil {
@@ -295,13 +297,19 @@ func (m *MetaClient) wrapPollSnapshot(data *table.PollData) bridgev2.RemoteEvent
 				if _, ok := existingParts[partID]; ok {
 					continue
 				}
+				ts := parent.Timestamp
+				if len(vote.OptionIDs) > 0 && vote.TimestampMS > previousVotes[actor].TimestampMS {
+					ts = time.UnixMilli(vote.TimestampMS)
+				} else if requestedMS > 0 {
+					ts = time.UnixMilli(requestedMS)
+				}
 				result.SubEvents = append(result.SubEvents, &simplevent.Message[struct{}]{
 					EventMeta: simplevent.EventMeta{
 						Type:        bridgev2.RemoteEventMessageUpsert,
 						PortalKey:   portal.PortalKey,
 						Sender:      m.makeEventSender(actor),
-						Timestamp:   parent.Timestamp,
-						StreamOrder: parent.Timestamp.UnixMilli(),
+						Timestamp:   ts,
+						StreamOrder: ts.UnixMilli(),
 					},
 					ID: parent.ID,
 					HandleExistingFunc: func(
