@@ -40,13 +40,84 @@ type Item struct {
 	RepliedToMessage  *Item              `json:"replied_to_message"`
 	Media             *Media             `json:"media"`
 	VisualMedia       *VisualMedia       `json:"visual_media"`
-	Reactions         *struct {
+	AuxiliaryText     string             `json:"auxiliary_text"`
+	OriginalMediaIGID int64              `json:"original_media_igid"`
+	Link              *struct {
+		Text        string `json:"text"`
+		LinkContext *struct {
+			LinkURL      string `json:"link_url"`
+			LinkTitle    string `json:"link_title"`
+			LinkSummary  string `json:"link_summary"`
+			LinkImageURL string `json:"link_image_url"`
+		} `json:"link_context"`
+	} `json:"link"`
+	VoiceMedia *struct {
+		Media *struct {
+			Audio *struct {
+				AudioSrc   string `json:"audio_src"`
+				DurationMS int    `json:"duration"`
+			} `json:"audio"`
+		} `json:"media"`
+	} `json:"voice_media"`
+	AnimatedMedia *struct {
+		Images map[string]*struct {
+			URL    string `json:"url"`
+			MP4    string `json:"mp4"`
+			WebP   string `json:"webp"`
+			Width  string `json:"width"`
+			Height string `json:"height"`
+		} `json:"images"`
+		IsSticker bool   `json:"is_sticker"`
+		AltText   string `json:"alt_text"`
+	} `json:"animated_media"`
+	ActionLog       *ActionLog `json:"action_log"`
+	VideoCallEvent  *ActionLog `json:"video_call_event"`
+	DirectGroupPoll []*struct {
+		ActionLog *ActionLog `json:"action_log"`
+	} `json:"direct_group_poll_v1"`
+	Placeholder *struct {
+		Title   string `json:"title"`
+		Message string `json:"message"`
+	} `json:"placeholder"`
+	AvatarSticker []*XMA `json:"avatar_sticker"`
+	XMAMediaShare []*XMA `json:"xma_media_share"`
+	XMAClip       []*XMA `json:"xma_clip"`
+	XMAStoryShare []*XMA `json:"xma_story_share"`
+	XMAReelShare  []*XMA `json:"xma_reel_share"`
+	XMAProfile    []*XMA `json:"xma_profile"`
+	XMALink       []*XMA `json:"xma_link"`
+	GenericXMA    []*XMA `json:"generic_xma"`
+	Reactions     *struct {
 		Emojis []*struct {
 			Timestamp jsontime.UnixMicro `json:"timestamp"`
 			SenderID  int64              `json:"sender_id"`
 			Emoji     string             `json:"emoji"`
 		} `json:"emojis"`
 	} `json:"reactions"`
+}
+
+type ActionLog struct {
+	Description string `json:"description"`
+}
+
+type XMA struct {
+	XMALayoutType   int    `json:"xma_layout_type"`
+	TargetURL       string `json:"target_url"`
+	TitleText       string `json:"title_text"`
+	SubtitleText    string `json:"subtitle_text"`
+	CaptionBodyText string `json:"caption_body_text"`
+	PreviewURL      string `json:"preview_url"`
+	PreviewWidth    int    `json:"preview_width"`
+	PreviewHeight   int    `json:"preview_height"`
+	PreviewURLInfo  *struct {
+		URL    string `json:"url"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	} `json:"preview_url_info"`
+	PlayableURLInfo *Version `json:"playable_url_info"`
+	ImageVersions2  *struct {
+		Candidates []*Version `json:"candidates"`
+	} `json:"image_versions2"`
 }
 
 type MentionedEntity struct {
@@ -131,7 +202,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64) *slidetypes.Message {
 		TimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(item.Timestamp.UnixMilli())},
 		IGItemID:    item.ItemID,
 	}
-	msg.Content.Content = item.slideContent()
+	msg.Content.Content = item.slideContent(msg)
 	if msg.Content.Content == nil {
 		return nil
 	}
@@ -165,7 +236,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64) *slidetypes.Message {
 	return msg
 }
 
-func (item *Item) slideContent() slidetypes.MessageContent {
+func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageContent {
 	switch item.ItemType {
 	case "text":
 		return &slidetypes.MessageContentText{TextBody: item.Text}
@@ -189,6 +260,95 @@ func (item *Item) slideContent() slidetypes.MessageContent {
 			return ptr.Ptr(slidetypes.MessageContentRavenVideo(raven))
 		}
 		return &raven
+	case "link":
+		if item.Link == nil {
+			break
+		} else if lc := item.Link.LinkContext; lc == nil || lc.LinkURL == "" {
+			return &slidetypes.MessageContentText{TextBody: item.Link.Text}
+		} else {
+			return &slidetypes.MessageContentXMA{
+				XMATextBody: item.Link.Text,
+				XMA: &slidetypes.XMAContent{
+					TargetURL:    lc.LinkURL,
+					TitleText:    lc.LinkTitle,
+					SubtitleText: lc.LinkSummary,
+					PreviewImage: previewImage(lc.LinkImageURL, 0, 0),
+				},
+			}
+		}
+	case "voice_media":
+		if item.VoiceMedia == nil || item.VoiceMedia.Media == nil || item.VoiceMedia.Media.Audio == nil {
+			break
+		}
+		audio := item.VoiceMedia.Media.Audio
+		return &slidetypes.MessageContentAudio{AudioAttachments: []*slidetypes.AudioAttachment{{
+			AttachmentCDNURL:   audio.AudioSrc,
+			PlayableDurationMS: audio.DurationMS,
+		}}}
+	case "animated_media":
+		if item.AnimatedMedia == nil || item.AnimatedMedia.Images["fixed_height"] == nil {
+			break
+		}
+		img := item.AnimatedMedia.Images["fixed_height"]
+		width, _ := strconv.Atoi(img.Width)
+		height, _ := strconv.Atoi(img.Height)
+		return &slidetypes.MessageContentAnimatedMedia{AnimatedMedia: []*slidetypes.AnimatedAttachment{{
+			PreviewCDNURL:     img.URL,
+			AttachmentWebpURL: img.WebP,
+			AttachmentMP4URL:  img.MP4,
+			PreviewWidth:      width,
+			PreviewHeight:     height,
+			IsSticker:         item.AnimatedMedia.IsSticker,
+			AltText:           item.AnimatedMedia.AltText,
+		}}}
+	case "action_log":
+		if item.ActionLog != nil {
+			msg.IGDSnippet = item.ActionLog.Description
+			return &slidetypes.MessageContentAdminText{}
+		}
+	case "video_call_event":
+		if item.VideoCallEvent != nil {
+			msg.ContentType = "IG_VIDEO_CALL_XMAT"
+			msg.IGDSnippet = item.VideoCallEvent.Description
+			return &slidetypes.MessageContentAdminText{}
+		}
+	case "direct_group_poll_v1":
+		if len(item.DirectGroupPoll) > 0 && item.DirectGroupPoll[0] != nil && item.DirectGroupPoll[0].ActionLog != nil {
+			msg.ContentType = "GROUP_POLL_XMAT"
+			msg.IGDSnippet = item.DirectGroupPoll[0].ActionLog.Description
+			return &slidetypes.MessageContentAdminText{}
+		}
+	case "placeholder":
+		if item.Placeholder != nil {
+			return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
+				TitleText:       item.Placeholder.Title,
+				CaptionBodyText: item.Placeholder.Message,
+			}}
+		}
+	case "avatar_sticker":
+		if len(item.AvatarSticker) > 0 && item.AvatarSticker[0] != nil {
+			if img := item.AvatarSticker[0].previewImage(); img != nil {
+				return &slidetypes.MessageContentSticker{PreviewURL: img.URL, PreviewWidth: img.Width, PreviewHeight: img.Height}
+			}
+		}
+	case "generic_xma":
+		if len(item.GenericXMA) > 0 && item.GenericXMA[0] != nil && item.GenericXMA[0].XMALayoutType == 9 {
+			content := &slidetypes.MessageContentMultiMedia{}
+			for _, xma := range item.GenericXMA {
+				if att := xma.attachment(); att != nil {
+					content.Attachments = append(content.Attachments, att)
+				}
+			}
+			if len(content.Attachments) > 0 {
+				return content
+			}
+			break
+		}
+		fallthrough
+	default:
+		if xmas := item.xmaList(); len(xmas) > 0 && xmas[0] != nil {
+			return &slidetypes.MessageContentXMA{XMA: xmas[0].toSlide(item), XMATextBody: item.Text}
+		}
 	}
 	return nil
 }
@@ -214,14 +374,82 @@ func (media *Media) attachment() *slidetypes.Attachment {
 	if len(versions) == 0 && media.ImageVersions2 != nil {
 		versions = media.ImageVersions2.Candidates
 	}
+	return bestVersion(versions).attachment()
+}
+
+func bestVersion(versions []*Version) *Version {
 	var best *Version
 	for _, v := range versions {
 		if v != nil && v.URL != "" && (best == nil || v.Width*v.Height > best.Width*best.Height) {
 			best = v
 		}
 	}
-	if best == nil {
+	return best
+}
+
+func (v *Version) attachment() *slidetypes.Attachment {
+	if v == nil || v.URL == "" {
 		return nil
 	}
-	return &slidetypes.Attachment{AttachmentCDNURL: best.URL, PreviewWidth: best.Width, PreviewHeight: best.Height}
+	return &slidetypes.Attachment{AttachmentCDNURL: v.URL, PreviewWidth: v.Width, PreviewHeight: v.Height}
+}
+
+func (item *Item) xmaList() []*XMA {
+	for _, xmas := range [][]*XMA{
+		item.XMAMediaShare, item.XMAClip, item.XMAStoryShare, item.XMAReelShare, item.XMAProfile, item.XMALink, item.GenericXMA,
+	} {
+		if len(xmas) > 0 {
+			return xmas
+		}
+	}
+	return nil
+}
+
+func (xma *XMA) attachment() *slidetypes.Attachment {
+	if xma == nil {
+		return nil
+	} else if att := xma.PlayableURLInfo.attachment(); att != nil {
+		return att
+	} else if xma.ImageVersions2 != nil {
+		if att = bestVersion(xma.ImageVersions2.Candidates).attachment(); att != nil {
+			return att
+		}
+	}
+	if img := xma.previewImage(); img != nil {
+		return &slidetypes.Attachment{AttachmentCDNURL: img.URL, PreviewWidth: img.Width, PreviewHeight: img.Height}
+	}
+	return nil
+}
+
+func (xma *XMA) previewImage() *slidetypes.XMAPreviewImage {
+	if info := xma.PreviewURLInfo; info != nil && info.URL != "" {
+		return previewImage(info.URL, info.Width, info.Height)
+	}
+	return previewImage(xma.PreviewURL, xma.PreviewWidth, xma.PreviewHeight)
+}
+
+func (xma *XMA) toSlide(item *Item) *slidetypes.XMAContent {
+	content := &slidetypes.XMAContent{
+		TargetURL:       xma.TargetURL,
+		TitleText:       xma.TitleText,
+		SubtitleText:    xma.SubtitleText,
+		CaptionBodyText: xma.CaptionBodyText,
+		PreviewImage:    xma.previewImage(),
+	}
+	switch item.ItemType {
+	case "xma_story_share":
+		content.EyebrowText = item.AuxiliaryText
+	case "xma_clip", "xma_media_share":
+		if item.OriginalMediaIGID != 0 {
+			content.TargetID = strconv.FormatInt(item.OriginalMediaIGID, 10)
+		}
+	}
+	return content
+}
+
+func previewImage(url string, width, height int) *slidetypes.XMAPreviewImage {
+	if url == "" {
+		return nil
+	}
+	return &slidetypes.XMAPreviewImage{URL: url, Width: width, Height: height}
 }
