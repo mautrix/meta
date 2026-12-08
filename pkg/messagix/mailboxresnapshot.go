@@ -124,10 +124,7 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to resnapshot mailbox")
 		return
 	}
-	err = c.resubscribeMailbox(ctx, tbl)
-	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to resubscribe to mailbox after resnapshot")
-	}
+	block := mailboxSyncBlock(tbl)
 	changed := c.mailboxResnapshot.updateActivity(tbl.LSDeleteThenInsertThread)
 	changedKeys := make([]int64, 0, len(changed))
 	for key := range changed {
@@ -137,24 +134,30 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 		Int("thread_count", len(tbl.LSDeleteThenInsertThread)).
 		Ints64("changed_threads", changedKeys).
 		Msg("Resnapshotted mailbox")
-	if len(changed) == 0 {
-		return
+	if len(changed) > 0 {
+		filterTableThreads(tbl, changed)
+		tbl.LSExecuteFirstBlockForSyncTransactionV4 = nil
+		tbl.LSExecuteFirstBlockForSyncTransaction = nil
+		tbl.LSExecuteFinallyBlockForSyncTransaction = nil
+		tbl.LSUpsertSyncGroupThreadsRange = nil
+		c.HandleEvent(ctx, tbl)
 	}
-	filterTableThreads(tbl, changed)
-	tbl.LSExecuteFirstBlockForSyncTransactionV4 = nil
-	tbl.LSExecuteFirstBlockForSyncTransaction = nil
-	tbl.LSExecuteFinallyBlockForSyncTransaction = nil
-	tbl.LSUpsertSyncGroupThreadsRange = nil
-	c.HandleEvent(ctx, tbl)
+	err = c.resubscribeMailbox(ctx, block)
+	if err != nil && ctx.Err() == nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to resubscribe to mailbox after resnapshot")
+	}
 }
 
-func (c *Client) resubscribeMailbox(ctx context.Context, tbl *table.LSTable) error {
-	var block *table.LSExecuteFirstBlockForSyncTransactionV4
-	for _, b := range tbl.GetLSExecuteFirstBlockForSyncTransactionV4() {
-		if b.DatabaseID == 1 {
-			block = b
+func mailboxSyncBlock(tbl *table.LSTable) *table.LSExecuteFirstBlockForSyncTransactionV4 {
+	for _, block := range tbl.GetLSExecuteFirstBlockForSyncTransactionV4() {
+		if block.DatabaseID == 1 {
+			return block
 		}
 	}
+	return nil
+}
+
+func (c *Client) resubscribeMailbox(ctx context.Context, block *table.LSExecuteFirstBlockForSyncTransactionV4) error {
 	if block == nil || block.NextCursor == "" {
 		return fmt.Errorf("snapshot didn't include a mailbox cursor")
 	}
