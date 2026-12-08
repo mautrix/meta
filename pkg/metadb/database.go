@@ -438,7 +438,7 @@ func (db *MetaDB) GetFBIDForIGUser(ctx context.Context, igid string) (fbid int64
 	if errors.Is(err, sql.ErrNoRows) {
 		// return 0 if not cached
 		err = nil
-	} else {
+	} else if err == nil {
 		db.igUserMap.Set(igid, fbid)
 	}
 	return
