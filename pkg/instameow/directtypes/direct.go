@@ -17,6 +17,7 @@
 package directtypes
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/exslices"
 	"go.mau.fi/util/jsontime"
 
@@ -75,7 +77,7 @@ type User struct {
 	} `json:"friendship_status"`
 }
 
-func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
+func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.ThreadInfo {
 	info := &slidetypes.ThreadInfo{
 		ID:             thread.ThreadV2ID,
 		ThreadFBID:     thread.ThreadV2ID,
@@ -122,6 +124,12 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 	for _, item := range thread.Items {
 		msg := item.ToSlide(fbids, viewer.InteropMessagingUserFBID)
 		if msg == nil || msg.SenderFBID == 0 {
+			zerolog.Ctx(ctx).Warn().
+				Str("thread_id", thread.ThreadID).
+				Str("item_type", item.ItemType).
+				Str("message_id", item.MessageID).
+				Int64("ig_user_id", item.UserID).
+				Msg("Native thread preview has an unsupported item or an unknown sender, leaving its messages to the web path")
 			return info
 		}
 		messages.Edges = append(messages.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
