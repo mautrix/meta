@@ -153,17 +153,18 @@ func (pi *PandoInbox) Parse() (threads []*Thread, olderCursor string, err error)
 	threads = make([]*Thread, 0, len(pi.Threads.Edges))
 	for _, edge := range pi.Threads.Edges {
 		if edge.Node.FullJSONThreadDict == "" {
-			return nil, "", errors.New("empty thread dict")
+			continue
 		}
 		var thread Thread
 		if err = json.Unmarshal([]byte(edge.Node.FullJSONThreadDict), &thread); err != nil {
 			return nil, "", fmt.Errorf("failed to parse thread: %w", err)
 		}
 		if list := edge.Node.PaginatedMessageList; list != nil && len(list.Edges) > 0 {
-			if thread.Items, thread.OldestCursor, err = list.Parse(); err != nil {
+			if items, oldestCursor, err := list.Parse(); err == nil {
+				thread.Items, thread.OldestCursor, thread.HasOlder = items, oldestCursor, oldestCursor != ""
+			} else if !errors.Is(err, ErrEmptyItemDict) {
 				return nil, "", err
 			}
-			thread.HasOlder = thread.OldestCursor != ""
 		}
 		threads = append(threads, &thread)
 	}

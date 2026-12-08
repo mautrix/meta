@@ -149,6 +149,8 @@ type VisualMedia struct {
 
 const EndCursor = "MINCURSOR"
 
+var ErrEmptyItemDict = errors.New("empty item dict")
+
 type PandoMessageList struct {
 	Edges []struct {
 		Node struct {
@@ -165,7 +167,7 @@ func (list *PandoMessageList) Parse() (items []*Item, olderCursor string, err er
 	items = make([]*Item, 0, len(list.Edges))
 	for _, edge := range list.Edges {
 		if edge.Node.FullItemDict == "" {
-			return nil, "", errors.New("empty item dict")
+			return nil, "", ErrEmptyItemDict
 		}
 		var item Item
 		if err = json.Unmarshal([]byte(edge.Node.FullItemDict), &item); err != nil {
