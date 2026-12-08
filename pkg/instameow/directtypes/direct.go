@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.mau.fi/util/exslices"
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
@@ -77,9 +78,8 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 		Viewer:      viewer.toSlide(),
 		IsMuted:     thread.Muted,
 		IsPin:       thread.IsPin,
-	}
-	if !thread.LastActivityAt.IsZero() {
-		info.LastActivityTimestampMS = jsontime.UnixMilliString{Time: time.UnixMilli(thread.LastActivityAt.UnixMilli())}
+
+		LastActivityTimestampMS: jsontime.UnixMilliString{Time: thread.LastActivityAt.Truncate(time.Millisecond)},
 	}
 	if thread.Spam {
 		info.SystemFolder = "SPAM"
@@ -93,10 +93,7 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 		}
 	}
 	if thread.IsGroup && thread.AdminUserIDs != nil {
-		info.AdminUserIDs = make([]string, len(thread.AdminUserIDs))
-		for i, pk := range thread.AdminUserIDs {
-			info.AdminUserIDs[i] = pk.String()
-		}
+		info.AdminUserIDs = exslices.CastFunc(thread.AdminUserIDs, json.Number.String)
 	}
 	return info
 }
