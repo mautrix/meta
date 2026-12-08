@@ -132,6 +132,18 @@ type InstagramLoginDevice struct {
 	USDIDPrivateKey string `json:"usdid_private_key,omitempty"`
 }
 
+type InstagramWebDevice struct {
+	MachineID string
+	DeviceID  string
+	Datr      string
+}
+
+type InstagramVettedDeviceNonces struct {
+	FirstFactorNonce  string `json:"vetted_device_first_factor_nonce,omitempty"`
+	SecondFactorNonce string `json:"vetted_device_second_factor_nonce,omitempty"`
+	Timestamp         int64  `json:"timestamp,omitempty"`
+}
+
 type XIGSharedData struct {
 	ConfigData *XIGConfigData
 	Raw        string `json:"raw,omitempty"`
@@ -278,6 +290,16 @@ type SchedulerJSDefineConfig struct {
 	RelayAPIConfigDefaults        RelayAPIConfigDefaults
 	PolarisViewer                 PolarisViewer
 	DGWWebConfig                  DGWWebConfig
+	WmiIgnitionDeviceID           WmiIgnitionDeviceID
+	ServerAppID                   ServerAppID
+}
+
+type WmiIgnitionDeviceID struct {
+	OpenDeviceID string `json:"openDeviceID,omitempty"`
+}
+
+type ServerAppID struct {
+	AppID string `json:"app_id,omitempty"`
 }
 
 type MqttWebConfig struct {

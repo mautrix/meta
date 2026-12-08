@@ -65,6 +65,10 @@ type Client struct {
 
 	receiverFetch receiverFetchState
 
+	openIgnitionSocket   atomic.Pointer[dgw.Socket]
+	openIgnitionSeqID    atomic.Int64
+	openIgnitionFailures atomic.Int64
+
 	stopCurrentConnections atomic.Pointer[context.CancelFunc]
 	connectionLoopStopped  *exsync.Event
 	canSendMessages        *exsync.Event
@@ -91,20 +95,24 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 	cli.connectionLoopStopped.Set()
 
 	cli.configurePlatformClient()
-	cli.socket = dgw.NewSocket(dgw.SocketOptions{
+	cli.socket = cli.newDGWSocket("main", cli.onSocketConnect)
+
+	return cli
+}
+
+func (c *Client) newDGWSocket(name string, onConnect func(context.Context, *dgw.Socket, func(error)) error) *dgw.Socket {
+	return dgw.NewSocket(dgw.SocketOptions{
 		GetCookies: func() string {
-			return cli.GetCookies().String()
+			return c.GetCookies().String()
 		},
-		OnConnect: cli.onSocketConnect,
-		Origin:    cli.GetEndpoint("base_url"),
-		WSURL:     cli.GetEndpoint("dgw_lightspeed"),
-		DialOpts:  *cli.http.GetWebsocketDialer(),
-		Log:       logger.With().Str("socket", "main").Logger(),
+		OnConnect: onConnect,
+		Origin:    c.GetEndpoint("base_url"),
+		WSURL:     c.GetEndpoint("dgw_lightspeed"),
+		DialOpts:  *c.http.GetWebsocketDialer(),
+		Log:       c.Logger.With().Str("socket", name).Logger(),
 		Facebook:  true,
 		LoggingID: true,
 	})
-
-	return cli
 }
 
 func (c *Client) GetCookies() *cookies.Cookies {
@@ -130,11 +138,14 @@ func (c *Client) GetSecureHistoryClient() *securehistory.Client {
 }
 
 type dumpedState struct {
+	Version     int
 	Configs     *httpclient.Configs
 	SyncStore   map[int64]*socket.QueryMetadata
 	PacketsSent uint16
 	SessionID   int64
 	Timestamp   time.Time
+
+	OpenIgnitionSeqID int64 `json:",omitempty"`
 }
 
 func (c *Client) DumpState() (json.RawMessage, error) {
@@ -142,16 +153,22 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 		return nil, nil
 	}
 	return json.Marshal(&dumpedState{
+		Version:     dumpedStateVersion,
 		Configs:     c.configs,
 		SyncStore:   c.syncManager.store,
 		PacketsSent: uint16(c.packetsSent.Load()),
 		Timestamp:   time.Now(),
+
+		OpenIgnitionSeqID: c.openIgnitionSeqID.Load(),
 	})
 }
 
 const MaxCachedStateAge = 24 * time.Hour
 
+const dumpedStateVersion = 2
+
 var ErrCachedStateTooOld = errors.New("cached state is too old")
+var ErrCachedStateOutdated = errors.New("cached state is from an older version")
 
 func (c *Client) LoadState(state json.RawMessage) error {
 	if c == nil {
@@ -162,6 +179,8 @@ func (c *Client) LoadState(state json.RawMessage) error {
 		return err
 	} else if !dumped.Timestamp.IsZero() && time.Since(dumped.Timestamp) > MaxCachedStateAge {
 		return fmt.Errorf("%w (created at %s)", ErrCachedStateTooOld, dumped.Timestamp)
+	} else if dumped.Version != dumpedStateVersion {
+		return fmt.Errorf("%w (version %d)", ErrCachedStateOutdated, dumped.Version)
 	}
 
 	c.configs = dumped.Configs
@@ -172,7 +191,8 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	c.updateSocketIDs()
 	c.packetsSent.Store(uint32(dumped.PacketsSent))
 	c.socketWasSynced.Store(true)
-	c.Logger.Info().Msg("Loaded state")
+	c.openIgnitionSeqID.Store(dumped.OpenIgnitionSeqID)
+	c.Logger.Info().Int64("open_ignition_seq_id", dumped.OpenIgnitionSeqID).Msg("Loaded state")
 	return nil
 }
 
@@ -257,6 +277,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		(*oldCancel)()
 	}
 	c.connectionLoopStopped.Clear()
+	if c.IsOpenIgnitionEnabled() {
+		go c.runOpenIgnition(ctx)
+	}
 	go func() {
 		defer func() {
 			if c.stopCurrentConnections.Load() == &cancel {
@@ -329,6 +352,9 @@ func (c *Client) Disconnect() {
 		(*fn)()
 	}
 	c.socket.Disconnect()
+	if openSocket := c.openIgnitionSocket.Load(); openSocket != nil {
+		openSocket.Disconnect()
+	}
 	if !c.connectionLoopStopped.WaitTimeout(5 * time.Second) {
 		c.Logger.Warn().Msg("Connection loop didn't stop in time")
 	}

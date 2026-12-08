@@ -503,7 +503,13 @@ func (m *MetaNativeLogin) completePhoneCookieLogin(ctx context.Context, strCooki
 		case errors.Is(err, httpclient.ErrChallengeRequired):
 			return nil, loginerrors.Challenge
 		case errors.Is(err, httpclient.ErrCheckpointRequired):
-			return nil, loginerrors.Checkpoint
+			log.Warn().Msg("Continuing Messenger Lite login on facebook.com after native session checkpoint")
+			m.phoneCookieFallback = false
+			step, err := m.submitWebCookies(ctx, m.Main, m.User, types.Facebook, strCookies)
+			if err != nil {
+				return m.handleLoginError(ctx, err)
+			}
+			return step, nil
 		case errors.Is(err, httpclient.ErrTokenInvalidated):
 			return nil, loginerrors.TokenInvalidated
 		case errors.Is(err, httpclient.ErrRateLimited):

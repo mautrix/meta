@@ -75,11 +75,16 @@ func getInstaNativeClient(
 	transport http.RoundTripper,
 ) (*instameow.Client, error) {
 	var loginDevice *types.InstagramLoginDevice
+	var vettedDeviceNonces map[string]types.InstagramVettedDeviceNonces
 	if conn.DB != nil {
 		var err error
 		loginDevice, err = conn.DB.GetInstagramLoginDevice(ctx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load Instagram app installation identity: %w", err)
+		}
+		vettedDeviceNonces, err = conn.DB.GetInstagramVettedDeviceNonces(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load Instagram vetted device nonces: %w", err)
 		}
 	}
 	client := instameow.NewClient(instameow.ClientParams{
@@ -94,6 +99,19 @@ func getInstaNativeClient(
 				return nil
 			}
 			return conn.DB.PutInstagramLoginDevice(ctx, userID, device)
+		},
+		VettedDeviceNonces: vettedDeviceNonces,
+		SaveVettedDeviceNonces: func(ctx context.Context, igUserID string, nonces types.InstagramVettedDeviceNonces) error {
+			if conn.DB == nil {
+				return nil
+			}
+			return conn.DB.PutInstagramVettedDeviceNonces(ctx, userID, igUserID, nonces)
+		},
+		DeleteVettedDeviceNonces: func(ctx context.Context, igUserID string) error {
+			if conn.DB == nil {
+				return nil
+			}
+			return conn.DB.DeleteInstagramVettedDeviceNonces(ctx, userID, igUserID)
 		},
 	})
 	if transport != nil {
@@ -177,8 +195,6 @@ func (m *MetaNativeLogin) start(ctx context.Context, instructions l10n.Message) 
 	if m.User == nil || m.Main == nil {
 		return nil, errors.New("instagram login is not initialized")
 	}
-	loginCookies := &cookies.Cookies{Platform: types.Instagram}
-	loginCookies.UpdateValues(nil)
 	log := m.User.Log.With().Str("component", "instagram_login").Logger()
 	log.Debug().
 		Bool("client_http", m.transport != nil).
@@ -196,6 +212,20 @@ func (m *MetaNativeLogin) start(ctx context.Context, instructions l10n.Message) 
 		userID = m.User.MXID
 	} else if m.Main.DB != nil {
 		return nil, errors.New("instagram login user is missing database state")
+	}
+	loginCookies := &cookies.Cookies{Platform: types.Instagram}
+	loginCookies.UpdateValues(nil)
+	if !m.nativeLogin && m.Main.DB != nil {
+		webDevice, err := m.Main.DB.GetInstagramWebDevice(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load Instagram web device: %w", err)
+		} else if webDevice != nil {
+			loginCookies.Set(cookies.IGCookieMachineID, webDevice.MachineID)
+			loginCookies.Set(cookies.IGCookieDeviceID, webDevice.DeviceID)
+			if webDevice.Datr != "" {
+				loginCookies.Set(cookies.MetaCookieDatr, webDevice.Datr)
+			}
+		}
 	}
 	client, err := getInstaNativeClient(
 		ctx,
@@ -325,6 +355,7 @@ func (m *MetaNativeLogin) submitWebCredentials(
 	if errors.Is(err, instameow.ErrInstagramWebCookieConsentRequired) {
 		challenge, err = m.client.ContinueInstagramWebSessionAfterCookieConsent(ctx, identifier, password)
 	}
+	m.Main.saveInstagramWebDevice(ctx, m.User, m.client.GetCookies())
 	if err != nil {
 		if httpclient.IsClientHTTPError(err) || errors.Is(err, instameow.ErrInstagramWebCheckpointRequestFailed) {
 			m.User.Log.Warn().Err(err).Msg("Instagram web login request failed on the client")
@@ -337,15 +368,16 @@ func (m *MetaNativeLogin) submitWebCredentials(
 			return nil, errInstagramWebCheckpointCAPTCHA
 		} else if errors.Is(err, instameow.ErrInstagramWebLoginRejected) {
 			m.clearCAAFallback()
-			if step, err := m.tryNativeLogin(ctx); step != nil || err != nil {
-				return step, err
+			step, instructions, nativeErr := m.tryNativeLogin(ctx)
+			if step != nil || nativeErr != nil {
+				return step, nativeErr
 			}
 			m.webLoginRejections++
 			if m.webLoginRejections > 1 {
 				m.User.Log.Info().Err(err).Msg("Instagram rejected web login again, handing login to client webview")
 				return m.instagramWebLoginStep(), nil
 			}
-			return instagramCredentialsStep(msgStepCredentialsLoginRejectedInstructions.Message()), nil
+			return instagramCredentialsStep(instructions), nil
 		} else if errors.Is(err, instameow.ErrInstagramWebCredentialsRejected) {
 			m.clearCAAFallback()
 			return instagramCredentialsStep(
@@ -471,12 +503,19 @@ func (m *MetaNativeLogin) instagramWebviewSessionCookies() []bridgev2.LoginCooki
 	if loginCookies == nil || loginCookies.Get(cookies.IGCookieSessionID) == "" {
 		return nil
 	}
-	names := loginCookies.GetNames()
+	return instagramWebviewCookies(loginCookies, loginCookies.GetNames()...)
+}
+
+func instagramWebviewCookies(loginCookies *cookies.Cookies, names ...string) []bridgev2.LoginCookie {
 	initialCookies := make([]bridgev2.LoginCookie, 0, len(names))
 	for _, name := range names {
+		value := loginCookies.Get(cookies.MetaCookieName(name))
+		if value == "" {
+			continue
+		}
 		initialCookies = append(initialCookies, bridgev2.LoginCookie{
 			Name:     name,
-			Value:    loginCookies.Get(cookies.MetaCookieName(name)),
+			Value:    value,
 			Domain:   ".instagram.com",
 			Secure:   true,
 			HTTPOnly: name == string(cookies.IGCookieSessionID),
@@ -488,6 +527,14 @@ func (m *MetaNativeLogin) instagramWebviewSessionCookies() []bridgev2.LoginCooki
 func (m *MetaNativeLogin) instagramWebLoginStep() *bridgev2.LoginStep {
 	loginStep := m.instagramWebviewStep("https://www.instagram.com/accounts/login/")
 	loginStep.Instructions = msgStepWebLoginInstructions.Message()
+	if loginCookies := m.client.GetCookies(); loginCookies != nil {
+		loginStep.CookiesParams.InitialCookies = instagramWebviewCookies(
+			loginCookies,
+			string(cookies.IGCookieMachineID),
+			string(cookies.IGCookieDeviceID),
+			string(cookies.MetaCookieDatr),
+		)
+	}
 	return loginStep
 }
 
@@ -517,8 +564,9 @@ func (m *MetaNativeLogin) handleWebAuthPlatformResult(ctx context.Context, step 
 	} else if errors.Is(err, instameow.ErrInstagramWebLoginRejected) {
 		m.clearCAAFallback()
 		m.webTwoFactor = nil
-		if step, err := m.tryNativeLogin(ctx); step != nil || err != nil {
-			return step, err
+		nativeStep, instructions, nativeErr := m.tryNativeLogin(ctx)
+		if nativeStep != nil || nativeErr != nil {
+			return nativeStep, nativeErr
 		}
 		m.webLoginRejections++
 		if m.webLoginRejections > 1 {
@@ -526,7 +574,7 @@ func (m *MetaNativeLogin) handleWebAuthPlatformResult(ctx context.Context, step 
 			return m.instagramWebLoginStep(), nil
 		}
 		m.User.Log.Info().Err(err).Msg("Instagram rejected web login after AuthPlatform, asking for credentials again")
-		return instagramCredentialsStep(msgStepCredentialsLoginRejectedInstructions.Message()), nil
+		return instagramCredentialsStep(instructions), nil
 	} else if errors.Is(err, instameow.ErrInstagramPasskeyRequired) {
 		return nil, errInstagramPasskeyRequired
 	} else if errors.Is(err, instameow.ErrInstagramWebCheckpointCAPTCHA) {
@@ -550,11 +598,11 @@ func (m *MetaNativeLogin) handleWebAuthPlatformResult(ctx context.Context, step 
 	return m.continueWebAccountManager(ctx, nil)
 }
 
-func (m *MetaNativeLogin) tryNativeLogin(ctx context.Context) (*bridgev2.LoginStep, error) {
+func (m *MetaNativeLogin) tryNativeLogin(ctx context.Context) (*bridgev2.LoginStep, l10n.Message, error) {
 	identifier, password := m.webIdentifier, m.webPassword
 	webClient := m.client
 	if m.webLoginRejections > 0 || webClient == nil || identifier == "" || password == "" {
-		return nil, nil
+		return nil, msgStepCredentialsLoginRejectedInstructions.Message(), nil
 	}
 	m.nativeLogin = true
 	_, err := m.start(ctx, l10n.Message{})
@@ -568,10 +616,10 @@ func (m *MetaNativeLogin) tryNativeLogin(ctx context.Context) (*bridgev2.LoginSt
 	if err == nil && (step == nil || (step.StepID != loginStepIDCAAPassword && step.StepID != loginStepIDCAADialog)) {
 		m.User.Log.Info().Msg("Instagram rejected web login, continuing with native login")
 		m.caaIdentifier = identifier
-		if step != nil {
-			return step, nil
+		if step == nil {
+			step, err = m.continueCAAFallback(ctx, nil)
 		}
-		return m.continueCAAFallback(ctx, nil)
+		return step, l10n.Message{}, err
 	}
 	m.nativeLogin = false
 	m.client = webClient
@@ -579,16 +627,19 @@ func (m *MetaNativeLogin) tryNativeLogin(ctx context.Context) (*bridgev2.LoginSt
 		m.transport.SetFingerprint("chrome")
 	}
 	if errors.Is(err, bridgev2.ErrLoginStepCancelled) {
-		return nil, bridgev2.ErrLoginStepCancelled
+		return nil, l10n.Message{}, bridgev2.ErrLoginStepCancelled
 	} else if ctx.Err() != nil {
-		return nil, wrapInstagramRespError(ctx.Err())
+		return nil, l10n.Message{}, wrapInstagramRespError(ctx.Err())
 	}
 	stepID := ""
 	if step != nil {
 		stepID = step.StepID
 	}
 	m.User.Log.Info().Err(err).Str("step_id", stepID).Msg("Instagram rejected native login too, continuing with web login")
-	return nil, nil
+	if stepID == loginStepIDCAADialog && !step.Instructions.IsLocalizable() {
+		return nil, step.Instructions, nil
+	}
+	return nil, msgStepCredentialsLoginRejectedInstructions.Message(), nil
 }
 
 func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {

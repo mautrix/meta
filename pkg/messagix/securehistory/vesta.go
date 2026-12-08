@@ -103,7 +103,7 @@ func (c *Client) GetBackup(ctx context.Context) (*Backup, error) {
 	return backup, nil
 }
 
-func (c *Client) RecoverPIN(ctx context.Context, backup *Backup, pin []byte) (*Recovery, error) {
+func (c *Client) RecoverPIN(ctx context.Context, backup *Backup, pin string) (*Recovery, error) {
 	if backup == nil || backup.vestaID() == "" {
 		return nil, ErrNoPINBackup
 	}

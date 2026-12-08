@@ -13,6 +13,7 @@ type GraphQLDoc struct {
 }
 
 const IGDSlideDeltaProcessorQuery = "27931342966497053"
+const FBMessengerOpenUQPPDeltasQuery = "29442516652055950"
 const IGDTypingIndicatorClientSubscription = "27563068933278040"
 
 var GraphQLDocs = map[string]GraphQLDoc{
@@ -69,6 +70,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "LSPlatformGraphQLLightspeedRequestForIGDQuery",
 		SlowQuery:    true,
 	},
+	"FBMessengerOpenMailboxQuery": {
+		DocID:        "27131407876551703",
+		FriendlyName: "FBMessengerOpenMailboxQuery",
+	},
 	"MAWCatQuery": {
 		DocID:        "29559957360285299",
 		FriendlyName: "MAWCatQuery",
@@ -91,6 +96,22 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		CallerClass:  "DeidentifiedRelayEnvironment",
 		FriendlyName: "MSGRMediaReceiverFetchDeidentifiedQuery",
 	},
+	"CometStickerPickerCardQuery": {
+		DocID:        "28475074195489368",
+		FriendlyName: "CometStickerPickerCardQuery",
+	},
+	"useCometStickerPickerTrayPacksPaginationQuery": {
+		DocID:        "28388851920775024",
+		FriendlyName: "useCometStickerPickerTrayPacksPaginationQuery",
+	},
+	"CometStickerPickerPackContentRootQuery": {
+		DocID:        "25236323532672635",
+		FriendlyName: "CometStickerPickerPackContentRootQuery",
+	},
+	"CometStickerPickerPackContentPaginationQuery": {
+		DocID:        "32176334508681942",
+		FriendlyName: "CometStickerPickerPackContentPaginationQuery",
+	},
 	"IGDEditThreadNameDialogOffMsysMutation": {
 		DocID:        "26508340268868683",
 		FriendlyName: "IGDEditThreadNameDialogOffMsysMutation",
@@ -107,9 +128,17 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		ClientDocID:  "55765673517595645442718111522",
 		FriendlyName: "IGDirectUpdateThreadImageMutation",
 	},
+	"IGVettedDeviceNonces": {
+		ClientDocID:  "342079645311071320684241591031",
+		FriendlyName: "IGVettedDeviceNonces",
+	},
 	"IGDirectRemoveThreadImageMutation": {
 		ClientDocID:  "50027745113490480796280284264",
 		FriendlyName: "IGDirectRemoveThreadImageMutation",
+	},
+	"IGRealtimeRegionHintQuery": {
+		ClientDocID:  "52232106014967282544118369806",
+		FriendlyName: "IGRealtimeRegionHintQuery",
 	},
 	"PolarisDirectInboxQuery": {
 		DocID:        "27262915580045003",

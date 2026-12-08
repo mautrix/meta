@@ -38,11 +38,13 @@ type InterpBridge struct {
 	HasAppPermissions      func(permissions ...string) bool
 	GetSecureNonces        func() []string
 	GetSecureNoncesForUser func(userKey string) any
+	WriteSecureNonce       func(ctx context.Context, nonceType, userID, nonce string)
+	DeleteSecureNonce      func(ctx context.Context, nonceType, userID string)
 	DoPageRPC              func(ctx context.Context, name string, params map[string]string) (*BloksBundle, error)
 	DoActionRPC            func(ctx context.Context, name string, params map[string]string) (*BloksScriptNode, error)
 	DisplayNewScreen       func(context.Context, string, *BloksBundle) error
 	HandleLoginResponse    func(ctx context.Context, data string) error
-	StartTimer             func(name string, interval time.Duration, callback func() error) error
+	StartTimer             func(name string, interval time.Duration, callback func(context.Context) error) error
 	CancelTimer            func(name string) error
 	OpenURL                func(url string) error
 	OpenDialog             func(context.Context, *BloksDialog) error
@@ -204,7 +206,7 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 		}
 	}
 	if br.StartTimer == nil {
-		br.StartTimer = func(name string, interval time.Duration, callback func() error) error {
+		br.StartTimer = func(name string, interval time.Duration, callback func(context.Context) error) error {
 			return fmt.Errorf("unhandled timer %s", name)
 		}
 	}
@@ -296,6 +298,21 @@ type interpCtx string
 const (
 	interpCtxArgs interpCtx = "args"
 )
+
+func (i *Interpreter) evaluateSecureNonceArgs(ctx context.Context, call *BloksScriptFuncall, count int) ([]string, error) {
+	args := make([]string, count)
+	for idx := range args {
+		if idx >= len(call.Args) {
+			break
+		}
+		value, err := i.Evaluate(ctx, &call.Args[idx])
+		if err != nil {
+			return nil, err
+		}
+		args[idx], _ = value.Value().(string)
+	}
+	return args, nil
+}
 
 func evalAs[T any](ctx context.Context, i *Interpreter, form *BloksScriptNode, where string) (T, error) {
 	var zero T
@@ -1344,6 +1361,26 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			result = append(result, BloksLiteralOf(nonce))
 		}
 		return BloksLiteralOf(result), nil
+	case "bk.action.ig.protection.WriteSecureNonce":
+		args, err := i.evaluateSecureNonceArgs(ctx, call, 3)
+		if err != nil {
+			return nil, err
+		}
+		if i.Bridge.WriteSecureNonce != nil && args[0] != "" && args[1] != "" {
+			i.Bridge.WriteSecureNonce(ctx, args[1], args[2], args[0])
+		}
+		return BloksLiteralOf(nil), nil
+	case "bk.action.ig.protection.DeleteSecureNonce":
+		args, err := i.evaluateSecureNonceArgs(ctx, call, 2)
+		if err != nil {
+			return nil, err
+		}
+		if i.Bridge.DeleteSecureNonce != nil && args[0] != "" && args[1] != "" {
+			i.Bridge.DeleteSecureNonce(ctx, args[0], args[1])
+		}
+		return BloksLiteralOf(nil), nil
+	case "bk.action.ig.protection.FetchSecureNoncesFromServer":
+		return BloksLiteralOf(nil), nil
 	case "bk.action.ref.Make":
 		// Technically the way we are handling refs here is totally wrong, since they are
 		// supposed to be actual objects and not just transparent macro-like forms, but I
@@ -1757,7 +1794,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		err = i.Bridge.StartTimer(name, time.Duration(interval)*time.Millisecond, func() error {
+		err = i.Bridge.StartTimer(name, time.Duration(interval)*time.Millisecond, func(ctx context.Context) error {
 			_, err := i.Evaluate(ctx, &BloksScriptNode{
 				Content: &BloksScriptFuncall{
 					Function: "bk.action.core.Apply",

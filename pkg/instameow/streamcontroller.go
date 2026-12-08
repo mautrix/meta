@@ -51,7 +51,7 @@ func (c *Client) connectStreamController(ctx context.Context) {
 		} else if ctx.Err() != nil {
 			sock.Log.Debug().Err(err).Msg("Context canceled, stopping socket reconnect attempts")
 			return
-		} else if dgw.IsUnauthorized(err) {
+		} else if dgw.IsUnauthorized(err) || errors.Is(err, ErrNativeSessionMissing) {
 			sock.Log.Err(err).Msg("Unauthorized error, not reconnecting")
 			return
 		}
@@ -164,9 +164,12 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 	return options
 }
 
-func (c *Client) streamControllerNativeHeaders() http.Header {
+func (c *Client) streamControllerNativeHeaders() (http.Header, error) {
 	session := c.mobileSession.Load()
-	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc")
+	if session == nil {
+		return nil, ErrNativeSessionMissing
+	}
+	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", newStreamGroupTraceID(), ""), nil
 }
 
 var typingPathRegex = regexp.MustCompile(`^/direct_v2/threads/(\d+)/activity_indicator_id/.+$`)
