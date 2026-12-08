@@ -23,6 +23,7 @@ type mailboxResnapshotState struct {
 	pending      bool
 	last         time.Time
 	lastActivity map[int64]int64
+	baseline     int64
 }
 
 func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenInsertThread) map[int64]struct{} {
@@ -33,10 +34,14 @@ func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenIn
 	}
 	changed := make(map[int64]struct{})
 	for _, thread := range threads {
-		if thread.LastActivityTimestampMs > st.lastActivity[thread.ThreadKey] {
-			st.lastActivity[thread.ThreadKey] = thread.LastActivityTimestampMs
+		prev, ok := st.lastActivity[thread.ThreadKey]
+		if !ok {
+			prev = st.baseline
+		}
+		if thread.LastActivityTimestampMs > prev {
 			changed[thread.ThreadKey] = struct{}{}
 		}
+		st.lastActivity[thread.ThreadKey] = max(prev, thread.LastActivityTimestampMs)
 	}
 	return changed
 }
