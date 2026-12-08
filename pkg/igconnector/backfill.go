@@ -247,6 +247,9 @@ func (ic *IGClient) wrapBackfillMessages(
 		if ctx.Err() != nil {
 			return nil
 		}
+		if msg.Node.IGItemID != "" {
+			ic.recentNativeItems.Push(msg.Node.IGItemID, msg.Node.ID)
+		}
 		msgID := metaid.MakeFBMessageID(msg.Node.ID)
 		sender := ic.makeEventSender(msg.Node.SenderFBID)
 		intent, ok := portal.GetIntentFor(ctx, sender, ic.UserLogin, bridgev2.RemoteEventBackfill)

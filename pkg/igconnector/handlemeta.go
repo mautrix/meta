@@ -358,7 +358,8 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 		Msg("Handling delta")
 
 	if d.ParseErr != nil {
-		return d.ParseErr
+		log.Warn().Err(d.ParseErr).Msg("Ignoring unparseable native delta")
+		return nil
 	}
 	allowCreate := true
 	switch evt := d.Data.(type) {

@@ -50,6 +50,7 @@ type IGClient struct {
 	catchingUpTo int64
 
 	pendingGroupCreations *exsync.Set[string]
+	recentNativeItems     *exsync.RingBuffer[string, string]
 	missingThreads        *exsync.Set[string]
 	stopConnectAttempt    atomic.Pointer[context.CancelFunc]
 	vettedDeviceNonceLock sync.Mutex
@@ -88,6 +89,7 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 		caughtUp:  exsync.NewEvent(),
 
 		pendingGroupCreations: exsync.NewSet[string](),
+		recentNativeItems:     exsync.NewRingBuffer[string, string](128),
 		missingThreads:        exsync.NewSet[string](),
 		webPushCandidates:     exsync.NewSet[networkid.PortalID](),
 		stickerPacks:          exsync.NewMap[string, cachedStickerPack](),
