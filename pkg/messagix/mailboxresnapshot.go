@@ -159,8 +159,10 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 		tbl.LSExecuteFinallyBlockForSyncTransaction = nil
 		tbl.LSUpsertSyncGroupThreadsRange = nil
 		c.HandleEvent(ctx, tbl)
-	} else if block != nil {
+	} else if block != nil && block.NextCursor != "" {
 		c.mailboxResnapshot.expectEcho(block.NextCursor)
+	} else {
+		c.mailboxResnapshot.expectEcho(c.syncManager.GetCursor(1))
 	}
 	err = c.resubscribeMailbox(ctx, block)
 	if err != nil && ctx.Err() == nil {
@@ -178,21 +180,22 @@ func mailboxSyncBlock(tbl *table.LSTable) *table.LSExecuteFirstBlockForSyncTrans
 }
 
 func (c *Client) resubscribeMailbox(ctx context.Context, block *table.LSExecuteFirstBlockForSyncTransactionV4) error {
-	if block == nil || block.NextCursor == "" {
-		return fmt.Errorf("snapshot didn't include a mailbox cursor")
-	}
 	stream, ok := c.syncManager.streams.Get(1)
 	if !ok {
 		return fmt.Errorf("mailbox stream isn't open")
 	}
-	err := c.syncManager.SyncTransactions([]*table.LSExecuteFirstBlockForSyncTransactionV4{block})
-	if err != nil {
-		return err
+	if block != nil && block.NextCursor != "" {
+		err := c.syncManager.SyncTransactions([]*table.LSExecuteFirstBlockForSyncTransactionV4{block})
+		if err != nil {
+			return err
+		}
+	} else {
+		zerolog.Ctx(ctx).Warn().Msg("Mailbox snapshot didn't include a cursor, resubscribing from the last known one")
 	}
-	zerolog.Ctx(ctx).Debug().Str("cursor", block.NextCursor).Msg("Resubscribing to mailbox after resnapshot")
-	return c.syncManager.recursivelySyncSocketData(ctx, 1, &socket.QueryMetadata{
-		LastAppliedCursor: &block.NextCursor,
-		SendSyncParams:    block.SendSyncParams,
-		SyncChannel:       socket.SyncChannel(block.SyncChannel),
-	}, stream, c.socket)
+	mailbox := *c.syncManager.store[1]
+	if mailbox.LastAppliedCursor == nil || *mailbox.LastAppliedCursor == "" {
+		return fmt.Errorf("no mailbox cursor to resubscribe from")
+	}
+	zerolog.Ctx(ctx).Debug().Str("cursor", *mailbox.LastAppliedCursor).Msg("Resubscribing to mailbox after resnapshot")
+	return c.syncManager.recursivelySyncSocketData(ctx, 1, &mailbox, stream, c.socket)
 }
