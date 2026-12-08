@@ -283,7 +283,7 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 			}
 		}
 	case "voice_media":
-		if item.VoiceMedia == nil || item.VoiceMedia.Media == nil || item.VoiceMedia.Media.Audio == nil {
+		if item.VoiceMedia == nil || item.VoiceMedia.Media == nil || item.VoiceMedia.Media.Audio == nil || item.VoiceMedia.Media.Audio.AudioSrc == "" {
 			break
 		}
 		audio := item.VoiceMedia.Media.Audio
