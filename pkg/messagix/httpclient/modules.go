@@ -160,10 +160,6 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 			m.log.Debug().Int64("ls_version", m.configs.VersionID).Msg("Found LSVersion in SSJS")
 			break
 		}
-	case "HasteSupportData":
-		if len(data.Data) >= 3 {
-			m.handleHasteSupportData(data.Data[2])
-		}
 	case "RelayPrefetchedStreamCache":
 		if len(data.Data) < 3 {
 			return nil
@@ -177,40 +173,6 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 		return m.handleLightSpeedQLRequest(rpsc.BBox.BBox.Result, m.parseGraphMethodName(rpsc.PreloadID))
 	}
 	return nil
-}
-
-var (
-	messengerOpenWriteQEX = []string{"2933", "2960", "848"}
-	messengerOpenWriteGKX = []string{"9575"}
-)
-
-type hasteSupportData struct {
-	QEXData map[string]struct {
-		Result json.RawMessage `json:"r"`
-	} `json:"qexData"`
-	GKXData map[string]struct {
-		Result bool `json:"result"`
-	} `json:"gkxData"`
-}
-
-func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
-	var entries []hasteSupportData
-	if err := json.Unmarshal(data, &entries); err != nil {
-		m.log.Warn().Err(err).Msg("Failed to parse haste support data")
-		return
-	}
-	for _, entry := range entries {
-		for _, id := range messengerOpenWriteQEX {
-			if string(entry.QEXData[id].Result) == "true" {
-				m.configs.MessengerOpenWrite = true
-			}
-		}
-		for _, id := range messengerOpenWriteGKX {
-			if entry.GKXData[id].Result {
-				m.configs.MessengerOpenWrite = true
-			}
-		}
-	}
 }
 
 func (m *ModuleParser) handleLightSpeedQLRequest(data json.RawMessage, parserFunc string) error {

@@ -148,8 +148,6 @@ type ThreadCapabilities struct {
 type ReadReceipt struct {
 	ParticipantFBID      int64                    `json:"participant_fbid,string"`
 	WatermarkTimestampMS jsontime.UnixMilliString `json:"watermark_timestamp_ms"`
-
-	ReadActionTimestampMS jsontime.UnixMilliString `json:"read_action_timestamp_ms"`
 }
 
 type IDOnlyUser struct {

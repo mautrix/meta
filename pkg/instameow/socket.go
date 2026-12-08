@@ -223,9 +223,28 @@ func (c *Client) getSocketOptions() dgw.SocketOptions {
 	return options
 }
 
+type connectPayload struct {
+	AppID     string `json:"app_id"`
+	DeviceID  string `json:"device_id"`
+	Payload   string `json:"payload"`
+	RequestID int    `json:"request_id"`
+	Type      int    `json:"type"`
+}
+
+type syncParams struct {
+	UserAgent                string             `json:"user_agent"`
+	SnapshotAtMS             jsontime.UnixMilli `json:"snapshot_at_ms"`
+	SnapshotAppVersion       string             `json:"snapshot_app_version,omitempty"`
+	PrevalidatedGraphQLDocID string             `json:"prevalidated_graphql_doc_id"`
+}
+
+type seqIDCursor struct {
+	SeqID int64 `json:"seq_id"`
+}
+
 func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.RawMessage, error) {
 	native := c.mobileSession.Load() != nil
-	params := socket.IrisSyncParams{
+	params := syncParams{
 		UserAgent:                useragent.IGDUserAgent,
 		SnapshotAtMS:             jsontime.UM(c.seqIDTS),
 		PrevalidatedGraphQLDocID: graphql.IGDSlideDeltaProcessorQuery,
@@ -238,7 +257,7 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.Ra
 	if err != nil {
 		return nil, nil, err
 	}
-	marshaledCursor, err := json.Marshal(socket.IrisCursor{
+	marshaledCursor, err := json.Marshal(seqIDCursor{
 		SeqID: c.seqID,
 	})
 	if err != nil {
@@ -258,7 +277,7 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.Ra
 	if err != nil {
 		return nil, nil, err
 	}
-	payload, err := json.Marshal(&socket.IrisConnectPayload{
+	payload, err := json.Marshal(&connectPayload{
 		AppID:     c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		DeviceID:  c.socket.Load().DeviceID,
 		Payload:   string(marshaledDatabaseQuery),
@@ -269,17 +288,8 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.Ra
 }
 
 type IGFrame struct {
-	RequestID    *int   `json:"request_id"`
-	ErrorCode    int    `json:"error_code"`
-	ErrorMessage string `json:"error_message"`
-	Payload      []byte `json:"payload"`
-}
-
-func (f *IGFrame) Error() error {
-	if f.ErrorCode == 0 {
-		return nil
-	}
-	return fmt.Errorf("lightspeed error %d: %s", f.ErrorCode, f.ErrorMessage)
+	RequestID *int   `json:"request_id"`
+	Payload   []byte `json:"payload"`
 }
 
 func (c *Client) handleDataFrame(ctx context.Context, frame []byte) error {
@@ -292,8 +302,6 @@ func (c *Client) handleDataFrame(ctx context.Context, frame []byte) error {
 	}
 	if err != nil {
 		return fmt.Errorf("failed to unmarshal response envelope: %w", err)
-	} else if err = igFrame.Error(); err != nil {
-		return err
 	}
 	var lsResponse mdCoreSync.LSResponse
 	err = proto.Unmarshal(igFrame.Payload, &lsResponse)
