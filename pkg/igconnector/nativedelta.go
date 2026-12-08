@@ -254,7 +254,7 @@ func (ic *IGClient) handleNativeItem(
 			Str("item_type", item.ItemType).
 			Int64("ig_user_id", item.UserID).
 			Msg("Failed to convert native item, resyncing thread")
-	} else if slices.ContainsFunc(evt.Ops, isNativeThreadReplace) {
+	} else if slices.ContainsFunc(evt.Ops, isNativeThreadReplace) || slices.ContainsFunc(evt.Ops, isNativeReactionOp) {
 		return bridgev2.EventHandlingResultIgnored, nil
 	}
 	return ic.resyncNativeThread(ctx, thread)
@@ -275,6 +275,10 @@ func (ic *IGClient) resyncNativeThread(ctx context.Context, thread nativeThread)
 func isNativeThreadReplace(op slidetypes.NativePatchOp) bool {
 	id, ok := strings.CutPrefix(op.Path, "/direct_v2/inbox/threads/")
 	return ok && op.Op == "replace" && !strings.Contains(id, "/")
+}
+
+func isNativeReactionOp(op slidetypes.NativePatchOp) bool {
+	return strings.HasPrefix(op.Path, "/direct_v2/threads/") && strings.Contains(op.Path, "/reactions/")
 }
 
 func (ic *IGClient) findNativeItemMessageID(ctx context.Context, portalKey networkid.PortalKey, itemID string) (string, error) {
