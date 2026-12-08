@@ -20,7 +20,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
-var errEncryptedHistoryUnavailable = bridgev2.RespError(mautrix.MUnrecognized.WithMessage("Encrypted history backfill not set up"))
+var errEncryptedHistoryUnavailable = bridgev2.RespError(mautrix.MNotFound.WithMessage("Encrypted history backfill not set up"))
 
 type historyReadState struct {
 	readWatermark int64
