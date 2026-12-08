@@ -42,16 +42,16 @@ func (*MessageContentAISearchResponse) isMessageContent() {}
 func (MessageContentUnknown) isMessageContent()           {}
 
 type MessageContentPoll struct {
-	PollID        int64
-	Question      string
-	Options       []PollOption
-	UnknownVoters bool
+	PollID   int64
+	Question string
+	Options  []PollOption
 }
 
 type PollOption struct {
 	ID         int64
 	Text       string
 	VoterFBIDs []int64
+	Truncated  bool
 }
 
 type MessageContentText struct {

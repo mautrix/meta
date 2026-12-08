@@ -242,16 +242,11 @@ func (gp *GroupPoll) toSlide(userFBIDs map[int64]int64) *slidetypes.MessageConte
 	poll := &slidetypes.MessageContentPoll{PollID: pollID, Question: gp.Question}
 	for _, option := range gp.Options {
 		optionID, _ := option.ID.Int64()
-		converted := slidetypes.PollOption{ID: optionID, Text: option.Title}
-		if option.VoteCount > len(option.VoterIGIDs) {
-			poll.UnknownVoters = true
-		}
+		converted := slidetypes.PollOption{ID: optionID, Text: option.Title, Truncated: option.VoteCount > len(option.VoterIGIDs)}
 		for _, voter := range option.VoterIGIDs {
 			pk, _ := voter.Int64()
 			if fbid := userFBIDs[pk]; fbid != 0 {
 				converted.VoterFBIDs = append(converted.VoterFBIDs, fbid)
-			} else {
-				poll.UnknownVoters = true
 			}
 		}
 		poll.Options = append(poll.Options, converted)

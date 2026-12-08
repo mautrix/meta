@@ -88,9 +88,14 @@ func (ic *IGClient) reconcileNativePoll(
 	}
 	data := igconv.PollSnapshot(poll, timestampMS)
 	data.Options = stablePollOptions(stored.PollAnswers, data.Options)
-	if poll.UnknownVoters {
-		for actor, previous := range stored.PollVotes {
-			selection := slices.Concat(data.Votes[actor], previous.OptionIDs)
+	for actor, previous := range stored.PollVotes {
+		selection := slices.Clone(data.Votes[actor])
+		for _, optionID := range previous.OptionIDs {
+			if slices.ContainsFunc(poll.Options, func(option slidetypes.PollOption) bool { return option.ID == optionID && option.Truncated }) {
+				selection = append(selection, optionID)
+			}
+		}
+		if len(selection) > len(data.Votes[actor]) {
 			slices.Sort(selection)
 			data.Votes[actor] = slices.Compact(selection)
 		}
