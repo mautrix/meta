@@ -232,8 +232,11 @@ func (ic *IGClient) useNativeChatInfo(evt *simplevent.ChatResync, thread *slidet
 			return nativeInfo, nil
 		}
 		resp, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(thread.ID))
-		if err != nil || resp.ThreadInfo.AsIGDirectThread == nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch web thread info for new native room")
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch thread info for new room")
+			return nativeInfo, nil
+		} else if resp.ThreadInfo.AsIGDirectThread == nil {
+			zerolog.Ctx(ctx).Warn().Msg("No thread info received for new room")
 			return nativeInfo, nil
 		}
 		evt.BundledBackfillData = resp.ThreadInfo.AsIGDirectThread

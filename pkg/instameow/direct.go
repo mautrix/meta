@@ -32,11 +32,6 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
-func (c *Client) HasNativeSession() bool {
-	session := c.GetInstagramNativeSession()
-	return session != nil && session.Authorization != ""
-}
-
 func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
 	path := "direct_v2/inbox/"
 	query := orderedQuery(
