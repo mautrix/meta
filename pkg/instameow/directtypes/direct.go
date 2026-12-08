@@ -18,11 +18,13 @@ package directtypes
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"time"
 
+	"go.mau.fi/util/exslices"
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
@@ -85,9 +87,8 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 		IsMuted:        thread.Muted,
 		IsPin:          thread.IsPin,
 		MarkedAsUnread: thread.MarkedAsUnread,
-	}
-	if !thread.LastActivityAt.IsZero() {
-		info.LastActivityTimestampMS = jsontime.UnixMilliString{Time: time.UnixMilli(thread.LastActivityAt.UnixMilli())}
+
+		LastActivityTimestampMS: jsontime.UnixMilliString{Time: thread.LastActivityAt.Truncate(time.Millisecond)},
 	}
 	if thread.Spam {
 		info.SystemFolder = "SPAM"
@@ -103,17 +104,14 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 		}
 	}
 	if thread.IsGroup && thread.AdminUserIDs != nil {
-		info.AdminUserIDs = make([]string, len(thread.AdminUserIDs))
-		for i, pk := range thread.AdminUserIDs {
-			info.AdminUserIDs[i] = pk.String()
-		}
+		info.AdminUserIDs = exslices.CastFunc(thread.AdminUserIDs, json.Number.String)
 	}
 	for pk, seen := range thread.LastSeenAt {
 		userPK, _ := strconv.ParseInt(pk, 10, 64)
 		if fbid := fbids[userPK]; fbid != 0 && seen != nil {
 			info.SlideReadReceipts = append(info.SlideReadReceipts, slidetypes.ReadReceipt{
 				ParticipantFBID:      fbid,
-				WatermarkTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(seen.CreatedAt.UnixMilli())},
+				WatermarkTimestampMS: jsontime.UnixMilliString{Time: seen.CreatedAt.Truncate(time.Millisecond)},
 			})
 		}
 	}
@@ -128,7 +126,7 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 		}
 		messages.Edges = append(messages.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
 	}
-	if thread.HasOlder && thread.OldestCursor != "MINCURSOR" {
+	if thread.HasOlder && thread.OldestCursor != EndCursor {
 		messages.PageInfo.EndCursor = thread.OldestCursor
 		messages.PageInfo.HasNextPage = thread.OldestCursor != ""
 	}
@@ -155,7 +153,7 @@ func (pi *PandoInbox) Parse() (threads []*Thread, olderCursor string, err error)
 	threads = make([]*Thread, 0, len(pi.Threads.Edges))
 	for _, edge := range pi.Threads.Edges {
 		if edge.Node.FullJSONThreadDict == "" {
-			continue
+			return nil, "", errors.New("empty thread dict")
 		}
 		var thread Thread
 		if err = json.Unmarshal([]byte(edge.Node.FullJSONThreadDict), &thread); err != nil {

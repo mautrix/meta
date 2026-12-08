@@ -18,13 +18,13 @@ package directtypes
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"time"
 
 	"go.mau.fi/util/jsontime"
-	"go.mau.fi/util/ptr"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 )
@@ -147,6 +147,8 @@ type VisualMedia struct {
 	ViewMode string `json:"view_mode"`
 }
 
+const EndCursor = "MINCURSOR"
+
 type PandoMessageList struct {
 	Edges []struct {
 		Node struct {
@@ -162,16 +164,17 @@ type PandoMessageList struct {
 func (list *PandoMessageList) Parse() (items []*Item, olderCursor string, err error) {
 	items = make([]*Item, 0, len(list.Edges))
 	for _, edge := range list.Edges {
+		if edge.Node.FullItemDict == "" {
+			return nil, "", errors.New("empty item dict")
+		}
 		var item Item
-		if edge.Node.FullItemDict != "" {
-			if err = json.Unmarshal([]byte(edge.Node.FullItemDict), &item); err != nil {
-				return nil, "", fmt.Errorf("failed to parse item: %w", err)
-			}
+		if err = json.Unmarshal([]byte(edge.Node.FullItemDict), &item); err != nil {
+			return nil, "", fmt.Errorf("failed to parse item: %w", err)
 		}
 		items = append(items, &item)
 	}
 	slices.Reverse(items)
-	if list.PageInfo.HasPreviousPage && list.PageInfo.StartCursor != "MINCURSOR" {
+	if list.PageInfo.HasPreviousPage && list.PageInfo.StartCursor != EndCursor {
 		olderCursor = list.PageInfo.StartCursor
 	}
 	return items, olderCursor, nil
@@ -202,7 +205,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 	msg := &slidetypes.Message{
 		ID:          item.MessageID,
 		SenderFBID:  userFBIDs[item.UserID],
-		TimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(item.Timestamp.UnixMilli())},
+		TimestampMS: jsontime.UnixMilliString{Time: item.Timestamp.Truncate(time.Millisecond)},
 		IGItemID:    item.ItemID,
 	}
 	if item.IsSentByViewer {
@@ -233,7 +236,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 			if fbid := userFBIDs[react.SenderID]; fbid != 0 {
 				msg.Reactions = append(msg.Reactions, &slidetypes.Reaction{
 					Reaction:            react.Emoji,
-					ReactionTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(react.Timestamp.UnixMilli())},
+					ReactionTimestampMS: jsontime.UnixMilliString{Time: react.Timestamp.Truncate(time.Millisecond)},
 					SenderFBID:          fbid,
 				})
 			}
@@ -247,13 +250,13 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 	case "text":
 		return &slidetypes.MessageContentText{TextBody: item.Text}
 	case "media":
-		if att := item.Media.attachment(); att == nil {
+		att := item.Media.attachment()
+		if att == nil {
 			return nil
 		} else if item.Media.MediaType == 2 {
 			return &slidetypes.MessageContentVideo{Videos: []*slidetypes.Attachment{att}}
-		} else {
-			return &slidetypes.MessageContentImage{Attachments: []*slidetypes.Attachment{att}}
 		}
+		return &slidetypes.MessageContentImage{Attachments: []*slidetypes.Attachment{att}}
 	case "raven_media":
 		if item.VisualMedia == nil {
 			return nil
@@ -263,7 +266,7 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 			Attachment: item.VisualMedia.Media.attachment(),
 		}
 		if item.VisualMedia.Media != nil && item.VisualMedia.Media.MediaType == 2 {
-			return ptr.Ptr(slidetypes.MessageContentRavenVideo(raven))
+			return new(slidetypes.MessageContentRavenVideo(raven))
 		}
 		return &raven
 	case "link":

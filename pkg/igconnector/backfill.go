@@ -359,12 +359,7 @@ func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.Port
 	for _, item := range items {
 		msg := item.ToSlide(fbids, viewerFBID)
 		if msg == nil || msg.SenderFBID == 0 {
-			zerolog.Ctx(ctx).Warn().
-				Str("item_type", item.ItemType).
-				Int64("ig_user_id", item.UserID).
-				Str("message_id", item.MessageID).
-				Msg("Native thread page has an unsupported item or an unknown sender")
-			return nil, errNativePageNeedsWeb
+			return nil, fmt.Errorf("%w (%s item %s from %d)", errNativePageNeedsWeb, item.ItemType, item.MessageID, item.UserID)
 		}
 		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
 	}
