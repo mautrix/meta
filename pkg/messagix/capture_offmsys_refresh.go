@@ -13,7 +13,7 @@ import (
 )
 
 // Capture experiment for PLAT-41551 (not for merge): when database 1 gets a
-// transaction that only bumps the sequence ID, try five ways of getting the
+// transaction that only bumps the sequence ID, try two ways of getting the
 // missing content and log what each one returns.
 
 const (
@@ -22,11 +22,8 @@ const (
 )
 
 var captureRefreshVariants = []string{
-	"fetch_threads_no_cursor",
 	"graphql_db1_snapshot",
-	"fetch_threads_pre_bump_cursor",
-	"resync_db1_from_pre_bump_cursor",
-	"fetch_threads_current_cursor",
+	"graphql_db1_from_pre_bump_cursor",
 }
 
 type captureRefreshState struct {
@@ -169,10 +166,14 @@ func (c *Client) runCaptureRefresh(ctx context.Context) {
 		fetchThreads(preCursor)
 	case "fetch_threads_current_cursor":
 		fetchThreads(currentCursor)
-	case "graphql_db1_snapshot":
+	case "graphql_db1_snapshot", "graphql_db1_from_pre_bump_cursor":
+		var cursor any
+		if variant == "graphql_db1_from_pre_bump_cursor" && preCursor != "" {
+			cursor = preCursor
+		}
 		tbl, err := c.http.MakeLSRequest(ctx, &graphql.LSPlatformGraphQLLightspeedVariables{
 			Database:          1,
-			LastAppliedCursor: nil,
+			LastAppliedCursor: cursor,
 			SyncParams:        c.syncManager.getSyncParams(1, socket.MailBox),
 			Version:           c.configs.VersionID,
 		}, 1)
