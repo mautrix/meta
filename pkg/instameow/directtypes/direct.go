@@ -44,6 +44,11 @@ type InboxResponse struct {
 	Status       string             `json:"status"`
 }
 
+type ThreadResponse struct {
+	Thread *Thread `json:"thread"`
+	Status string  `json:"status"`
+}
+
 type Thread struct {
 	ThreadID           string             `json:"thread_id"`
 	ThreadV2ID         string             `json:"thread_v2_id"`

@@ -32,10 +32,12 @@ import (
 type Item struct {
 	ItemID            string             `json:"item_id"`
 	MessageID         string             `json:"message_id"`
+	ClientContext     string             `json:"client_context"`
 	UserID            int64              `json:"user_id"`
 	Timestamp         jsontime.UnixMicro `json:"timestamp"`
 	ItemType          string             `json:"item_type"`
 	IsSentByViewer    bool               `json:"is_sent_by_viewer"`
+	EditCount         int                `json:"edit_count"`
 	Text              string             `json:"text"`
 	MentionedEntities []*MentionedEntity `json:"mentioned_entities"`
 	RepliedToMessage  *Item              `json:"replied_to_message"`

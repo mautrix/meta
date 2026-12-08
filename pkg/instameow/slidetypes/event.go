@@ -187,7 +187,8 @@ type IgnoredEvent map[string]any
 
 type DeltaWrapper struct {
 	Data struct {
-		SlideDeltaProcessor []*Delta `json:"slide_delta_processor"`
+		SlideDeltaProcessor         []*Delta `json:"slide_delta_processor"`
+		MIRealtimeMessagingPayloads []*Delta `json:"mi_realtime_messaging_payloads"`
 	} `json:"data"`
 }
 
@@ -197,6 +198,70 @@ type Delta struct {
 	ThreadIGID string          `json:"thread_fbid"`
 	Data       DeltaEvent      `json:"-"`
 	Raw        json.RawMessage `json:"-"`
+
+	IrisDeltaType string `json:"iris_delta_type"`
+	ParseErr      error  `json:"-"`
+}
+
+const (
+	NativeDeltaMarkThreadUnread = "deltaIGMarkThreadUnread"
+	NativeDeltaThreadName       = "deltaThreadName"
+	NativeDeltaThreadMute       = "deltaThreadMuteSettings"
+	NativeDeltaNonPersisted     = "deltaNonPersistedPayload"
+	NativeDeltaNoOp             = "deltaNoOp"
+	NativePatchDeltaNewMessage  = "deltaNewMessage"
+)
+
+type NativePatchEvent struct {
+	DeltaType      string
+	PatchDeltaType string
+	Event          string
+	Ops            []NativePatchOp
+}
+
+type NativePatchOp struct {
+	Op    string          `json:"op"`
+	Path  string          `json:"path"`
+	Value json.RawMessage `json:"value"`
+}
+
+func (*NativePatchEvent) isDeltaEvent() {}
+
+func unwrapJSONString(data json.RawMessage) json.RawMessage {
+	var str string
+	if len(data) > 0 && data[0] == '"' && json.Unmarshal(data, &str) == nil {
+		return json.RawMessage(str)
+	}
+	return data
+}
+
+func parseNativePatch(deltaType string, data []byte) (DeltaEvent, error) {
+	var wrapper struct {
+		LegacyRestPostProcessor json.RawMessage `json:"legacy_rest_post_processor"`
+	}
+	var patch struct {
+		Event     string          `json:"event"`
+		DeltaType string          `json:"delta_type"`
+		Data      json.RawMessage `json:"data"`
+	}
+	evt := &NativePatchEvent{DeltaType: deltaType}
+	if err := json.Unmarshal(data, &wrapper); err != nil {
+		return nil, err
+	} else if raw := unwrapJSONString(wrapper.LegacyRestPostProcessor); len(raw) == 0 || string(raw) == "null" {
+		return evt, nil
+	} else if err = json.Unmarshal(raw, &patch); err != nil {
+		return nil, err
+	}
+	evt.Event, evt.PatchDeltaType = patch.Event, patch.DeltaType
+	if evt.Event != "patch" {
+		return evt, nil
+	} else if err := json.Unmarshal(patch.Data, &evt.Ops); err != nil {
+		return nil, err
+	}
+	for i := range evt.Ops {
+		evt.Ops[i].Value = unwrapJSONString(evt.Ops[i].Value)
+	}
+	return evt, nil
 }
 
 type marshalableDelta Delta
@@ -207,6 +272,13 @@ func (d *Delta) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("failed to parse delta: %w", err)
 	}
 	d.Raw = bytes.Clone(data)
+	if d.IrisDeltaType != "" {
+		if d.Data, err = parseNativePatch(d.IrisDeltaType, data); err != nil {
+			d.Data = UnknownEvent{}
+			d.ParseErr = fmt.Errorf("failed to parse native delta: %w", err)
+		}
+		return nil
+	}
 	switch d.TypeName {
 	case "SlideUQPPCreateReaction":
 		d.Data = &CreateReactionEvent{}

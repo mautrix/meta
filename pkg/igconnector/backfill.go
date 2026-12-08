@@ -335,26 +335,11 @@ func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.Port
 	if err != nil {
 		return nil, err
 	}
-	fbids := map[int64]int64{}
+	fbids, missing, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs(items))
+	if err != nil {
+		return nil, err
+	}
 	viewerFBID := metaid.ParseUserLoginID(ic.UserLogin.ID)
-	if session := ic.Client.GetInstagramNativeSession(); session != nil {
-		if viewerPK, _ := strconv.ParseInt(session.UserID, 10, 64); viewerPK != 0 {
-			fbids[viewerPK] = viewerFBID
-		}
-	}
-	var missing []int64
-	for _, pk := range directtypes.ItemUserPKs(items) {
-		if _, ok := fbids[pk]; ok || pk == 0 {
-			continue
-		}
-		fbid, err := ic.Main.DB.GetFBIDForIGUser(ctx, strconv.FormatInt(pk, 10))
-		if err != nil {
-			return nil, fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
-		} else if fbid == 0 {
-			missing = append(missing, pk)
-		}
-		fbids[pk] = fbid
-	}
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
 		msg := item.ToSlide(fbids, viewerFBID)
@@ -371,4 +356,24 @@ func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.Port
 		out.PageInfo.HasNextPage = olderCursor != ""
 	}
 	return out, nil
+}
+
+func (ic *IGClient) resolveNativeUsers(ctx context.Context, pks []int64) (fbids map[int64]int64, missing []int64, err error) {
+	fbids = map[int64]int64{}
+	if viewerPK := ic.nativeViewerPK(); viewerPK != 0 {
+		fbids[viewerPK] = metaid.ParseUserLoginID(ic.UserLogin.ID)
+	}
+	for _, pk := range pks {
+		if _, ok := fbids[pk]; ok || pk == 0 {
+			continue
+		}
+		fbid, err := ic.Main.DB.GetFBIDForIGUser(ctx, strconv.FormatInt(pk, 10))
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
+		} else if fbid == 0 {
+			missing = append(missing, pk)
+		}
+		fbids[pk] = fbid
+	}
+	return fbids, missing, nil
 }

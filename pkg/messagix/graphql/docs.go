@@ -13,6 +13,7 @@ type GraphQLDoc struct {
 }
 
 const IGDSlideDeltaProcessorQuery = "27931342966497053"
+const IGDirectRealtimeDeltasQuery = "282349697915770536482741491576"
 const IGDTypingIndicatorClientSubscription = "27563068933278040"
 
 var GraphQLDocs = map[string]GraphQLDoc{
