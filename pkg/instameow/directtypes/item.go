@@ -80,6 +80,12 @@ type Item struct {
 		Title   string `json:"title"`
 		Message string `json:"message"`
 	} `json:"placeholder"`
+	StoreSticker *struct {
+		ImageURL    string `json:"image_url"`
+		ImageWidth  int    `json:"image_width"`
+		ImageHeight int    `json:"image_height"`
+		AltText     string `json:"alt_text"`
+	} `json:"store_sticker"`
 	AvatarSticker []*XMA `json:"avatar_sticker"`
 	XMAMediaShare []*XMA `json:"xma_media_share"`
 	XMAClip       []*XMA `json:"xma_clip"`
@@ -336,6 +342,16 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 				TitleText:       item.Placeholder.Title,
 				CaptionBodyText: item.Placeholder.Message,
 			}}
+		}
+	case "store_sticker":
+		if item.StoreSticker == nil || item.StoreSticker.ImageURL == "" {
+			return nil
+		}
+		return &slidetypes.MessageContentSticker{
+			AltText:       item.StoreSticker.AltText,
+			PreviewURL:    item.StoreSticker.ImageURL,
+			PreviewWidth:  item.StoreSticker.ImageWidth,
+			PreviewHeight: item.StoreSticker.ImageHeight,
 		}
 	case "avatar_sticker":
 		if len(item.AvatarSticker) > 0 && item.AvatarSticker[0] != nil {
