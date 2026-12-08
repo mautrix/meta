@@ -386,7 +386,11 @@ func (mc *MessageConverter) convertWhatsAppAudio(ctx context.Context, audio *waC
 	isVoiceMessage := true // audio.GetPTT()
 	metadata, converted, caption, err := convertWhatsAppAttachment[*waMediaTransport.AudioTransport](ctx, mc, audio, whatsmeow.MediaAudio, "audio", func(ctx context.Context, data []byte, mimeType, fileName string) ([]byte, string, string, error) {
 		if isVoiceMessage && !strings.HasPrefix(mimeType, "audio/ogg") {
-			data, err = ffmpeg.ConvertBytes(ctx, data, ".ogg", []string{}, []string{"-c:a", "libopus"}, mimeType)
+			demuxer := ffmpeg.DemuxerFromMime(mimeType)
+			if demuxer == "" {
+				return data, mimeType, fileName, fmt.Errorf("%w: no demuxer found for mimetype %s", bridgev2.ErrMediaConvertFailed, mimeType)
+			}
+			data, err = ffmpeg.ConvertBytes(ctx, data, ".ogg", []string{"-f", demuxer}, []string{"-c:a", "libopus"}, mimeType)
 			if err != nil {
 				return data, mimeType, fileName, fmt.Errorf("%w audio to ogg/opus: %w", bridgev2.ErrMediaConvertFailed, err)
 			}
