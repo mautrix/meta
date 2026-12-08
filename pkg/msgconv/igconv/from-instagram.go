@@ -174,6 +174,14 @@ func (mc *MessageConverter) ToMatrix(
 		zerolog.Ctx(ctx).Warn().Type("content_struct", content).Msg("Unrecognized content struct in message")
 		cm.Parts = append(cm.Parts, mc.wrapUnsupportedContent(content))
 	}
+	if msg.IGItemID != "" {
+		for _, part := range cm.Parts {
+			if part.DBMetadata == nil {
+				part.DBMetadata = &metaid.MessageMetadata{}
+			}
+			part.DBMetadata.(*metaid.MessageMetadata).IGItemID = msg.IGItemID
+		}
+	}
 	return cm
 }
 

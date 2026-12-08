@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -189,4 +190,53 @@ func (c *Client) FetchNativeInboxPage(
 		return list, err
 	}
 	return nativeThreadList(threads, &directtypes.User{PK: viewerPK, InteropMessagingUserFBID: viewerFBID}, olderCursor), nil
+}
+
+type threadPageVariables struct {
+	MinUQSeqID       int64  `json:"min_uq_seq_id"`
+	MessageLimit     int    `json:"message_limit"`
+	PrevCursorItemID string `json:"prev_cursor_item_id"`
+	IGThreadID       string `json:"ig_thread_id"`
+}
+
+func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID string) (items []*directtypes.Item, olderCursor string, err error) {
+	if !c.HasNativeSession() {
+		return nil, "", ErrNativeSessionMissing
+	}
+	seqID := c.seqID.Load()
+	if seqID == 0 {
+		return nil, "", errors.New("no seq ID for thread page")
+	}
+	body, err := c.makeIGraphQLRequest(ctx, "IGDirectGetThreadAndPaginatedMessageListQuery", "ig_direct_get_thread_and_messages", &threadPageVariables{
+		MinUQSeqID:       seqID,
+		MessageLimit:     20,
+		PrevCursorItemID: beforeItemID,
+		IGThreadID:       igThreadID,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to fetch thread page: %w", err)
+	}
+	var resp graphql.Response[struct {
+		Thread *struct {
+			PaginatedMessageList *directtypes.PandoMessageList `json:"paginated_message_list"`
+		} `json:"ig_direct_get_thread_and_messages"`
+	}]
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return nil, "", fmt.Errorf("failed to parse thread page: %w", err)
+	} else if err = resp.AsError(); err != nil {
+		return nil, "", err
+	} else if resp.Data.Thread == nil || resp.Data.Thread.PaginatedMessageList == nil {
+		return nil, "", errors.New("message list missing from thread page")
+	}
+	items, olderCursor, err = resp.Data.Thread.PaginatedMessageList.Parse()
+	if err != nil {
+		return nil, "", err
+	}
+	items = slices.DeleteFunc(items, func(item *directtypes.Item) bool {
+		return item.ItemID == beforeItemID
+	})
+	if olderCursor == beforeItemID {
+		olderCursor = ""
+	}
+	return items, olderCursor, nil
 }

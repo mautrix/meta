@@ -53,6 +53,8 @@ type Message struct {
 	ViewExpirationTimestampMS   jsontime.UnixMilliString  `json:"view_expiration_timestamp_ms"`
 	Typename                    string                    `json:"__typename"`
 
+	IGItemID string `json:"-"`
+
 	Unrecognized map[string]any `json:",unknown"`
 }
 

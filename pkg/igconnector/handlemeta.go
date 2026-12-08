@@ -219,6 +219,9 @@ func (ic *IGClient) wrapChatResync(thread *slidetypes.ThreadInfo, useBundle bool
 }
 
 func (ic *IGClient) useNativeChatInfo(evt *simplevent.ChatResync, thread *slidetypes.ThreadInfo) {
+	if thread.SlideMessages != nil {
+		evt.BundledBackfillData = &nativeThreadBundle{Thread: thread}
+	}
 	nativeInfo := evt.ChatInfo
 	nativeInfo.Avatar = nil
 	for _, member := range nativeInfo.Members.MemberMap {
@@ -236,7 +239,9 @@ func (ic *IGClient) useNativeChatInfo(evt *simplevent.ChatResync, thread *slidet
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch web thread info for new native room")
 			return nativeInfo, nil
 		}
-		evt.BundledBackfillData = resp.ThreadInfo.AsIGDirectThread
+		if evt.BundledBackfillData == nil {
+			evt.BundledBackfillData = resp.ThreadInfo.AsIGDirectThread
+		}
 		webInfo := ic.wrapChatInfo(resp.ThreadInfo.AsIGDirectThread)
 		webInfo.UserLocal = nativeInfo.UserLocal
 		return webInfo, nil

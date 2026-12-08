@@ -53,6 +53,13 @@ type Thread struct {
 	IsPin              *bool              `json:"is_pin"`
 	Pending            bool               `json:"pending"`
 	Spam               bool               `json:"spam"`
+	MarkedAsUnread     bool               `json:"marked_as_unread"`
+	LastSeenAt         map[string]*struct {
+		CreatedAt jsontime.UnixMicroString `json:"created_at"`
+	} `json:"last_seen_at"`
+	Items        []*Item `json:"items"`
+	HasOlder     bool    `json:"has_older"`
+	OldestCursor string  `json:"oldest_cursor"`
 }
 
 type User struct {
@@ -68,15 +75,16 @@ type User struct {
 
 func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 	info := &slidetypes.ThreadInfo{
-		ID:          thread.ThreadV2ID,
-		ThreadFBID:  thread.ThreadV2ID,
-		ThreadID:    thread.ThreadID,
-		ThreadKey:   thread.MessagingThreadKey,
-		IsGroup:     thread.IsGroup,
-		ThreadTitle: thread.ThreadTitle,
-		Viewer:      viewer.toSlide(),
-		IsMuted:     thread.Muted,
-		IsPin:       thread.IsPin,
+		ID:             thread.ThreadV2ID,
+		ThreadFBID:     thread.ThreadV2ID,
+		ThreadID:       thread.ThreadID,
+		ThreadKey:      thread.MessagingThreadKey,
+		IsGroup:        thread.IsGroup,
+		ThreadTitle:    thread.ThreadTitle,
+		Viewer:         viewer.toSlide(),
+		IsMuted:        thread.Muted,
+		IsPin:          thread.IsPin,
+		MarkedAsUnread: thread.MarkedAsUnread,
 	}
 	if !thread.LastActivityAt.IsZero() {
 		info.LastActivityTimestampMS = jsontime.UnixMilliString{Time: time.UnixMilli(thread.LastActivityAt.UnixMilli())}
@@ -86,10 +94,12 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 	} else if thread.Pending {
 		info.SystemFolder = "PENDING"
 	}
+	fbids := map[int64]int64{viewer.PK: viewer.InteropMessagingUserFBID}
 	info.Users = make([]*slidetypes.User, 0, len(thread.Users))
 	for _, user := range thread.Users {
 		if user != nil {
 			info.Users = append(info.Users, user.toSlide())
+			fbids[user.PK] = user.InteropMessagingUserFBID
 		}
 	}
 	if thread.IsGroup && thread.AdminUserIDs != nil {
@@ -98,6 +108,31 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 			info.AdminUserIDs[i] = pk.String()
 		}
 	}
+	for pk, seen := range thread.LastSeenAt {
+		userPK, _ := strconv.ParseInt(pk, 10, 64)
+		if fbid := fbids[userPK]; fbid != 0 && seen != nil {
+			info.SlideReadReceipts = append(info.SlideReadReceipts, slidetypes.ReadReceipt{
+				ParticipantFBID:      fbid,
+				WatermarkTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(seen.CreatedAt.UnixMilli())},
+			})
+		}
+	}
+	if len(thread.Items) == 0 {
+		return info
+	}
+	messages := &slidetypes.SlideMessages{}
+	for _, item := range thread.Items {
+		msg := item.ToSlide(fbids)
+		if msg == nil || msg.SenderFBID == 0 {
+			return info
+		}
+		messages.Edges = append(messages.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
+	}
+	if thread.HasOlder && thread.OldestCursor != "MINCURSOR" {
+		messages.PageInfo.EndCursor = thread.OldestCursor
+		messages.PageInfo.HasNextPage = thread.OldestCursor != ""
+	}
+	info.SlideMessages = messages
 	return info
 }
 
@@ -105,7 +140,8 @@ type PandoInbox struct {
 	Threads struct {
 		Edges []struct {
 			Node struct {
-				FullJSONThreadDict string `json:"full_json_thread_dict"`
+				FullJSONThreadDict   string            `json:"full_json_thread_dict"`
+				PaginatedMessageList *PandoMessageList `json:"paginated_message_list"`
 			} `json:"node"`
 		} `json:"edges"`
 		PageInfo struct {
@@ -124,6 +160,12 @@ func (pi *PandoInbox) Parse() (threads []*Thread, olderCursor string, err error)
 		var thread Thread
 		if err = json.Unmarshal([]byte(edge.Node.FullJSONThreadDict), &thread); err != nil {
 			return nil, "", fmt.Errorf("failed to parse thread: %w", err)
+		}
+		if list := edge.Node.PaginatedMessageList; list != nil && len(list.Edges) > 0 {
+			if thread.Items, thread.OldestCursor, err = list.Parse(); err != nil {
+				return nil, "", err
+			}
+			thread.HasOlder = thread.OldestCursor != ""
 		}
 		threads = append(threads, &thread)
 	}
