@@ -17,6 +17,8 @@
 package igconv
 
 import (
+	"slices"
+
 	"maunium.net/go/mautrix/bridgev2"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
@@ -47,6 +49,9 @@ func PollSnapshot(poll *slidetypes.MessageContentPoll, timestampMS int64) *table
 			data.Votes[voter] = append(data.Votes[voter], option.ID)
 			data.VoteTimestamps[voter] = timestampMS
 		}
+	}
+	for _, selection := range data.Votes {
+		slices.Sort(selection)
 	}
 	return data
 }

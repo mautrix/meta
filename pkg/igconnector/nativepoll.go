@@ -90,9 +90,9 @@ func (ic *IGClient) reconcileNativePoll(
 	data.Options = stablePollOptions(stored.PollAnswers, data.Options)
 	if poll.UnknownVoters {
 		for actor, previous := range stored.PollVotes {
-			if _, ok := data.Votes[actor]; !ok {
-				data.Votes[actor] = previous.OptionIDs
-			}
+			selection := slices.Concat(data.Votes[actor], previous.OptionIDs)
+			slices.Sort(selection)
+			data.Votes[actor] = slices.Compact(selection)
 		}
 	}
 	edit, err := msgconv.ConvertPollSnapshot(parent, data)
