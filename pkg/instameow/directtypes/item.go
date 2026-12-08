@@ -271,23 +271,24 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 		return &raven
 	case "link":
 		if item.Link == nil {
-			break
-		} else if lc := item.Link.LinkContext; lc == nil || lc.LinkURL == "" {
+			return nil
+		}
+		lc := item.Link.LinkContext
+		if lc == nil || lc.LinkURL == "" {
 			return &slidetypes.MessageContentText{TextBody: item.Link.Text}
-		} else {
-			return &slidetypes.MessageContentXMA{
-				XMATextBody: item.Link.Text,
-				XMA: &slidetypes.XMAContent{
-					TargetURL:    lc.LinkURL,
-					TitleText:    lc.LinkTitle,
-					SubtitleText: lc.LinkSummary,
-					PreviewImage: previewImage(lc.LinkImageURL, 0, 0),
-				},
-			}
+		}
+		return &slidetypes.MessageContentXMA{
+			XMATextBody: item.Link.Text,
+			XMA: &slidetypes.XMAContent{
+				TargetURL:    lc.LinkURL,
+				TitleText:    lc.LinkTitle,
+				SubtitleText: lc.LinkSummary,
+				PreviewImage: previewImage(lc.LinkImageURL, 0, 0),
+			},
 		}
 	case "voice_media":
 		if item.VoiceMedia == nil || item.VoiceMedia.Media == nil || item.VoiceMedia.Media.Audio == nil || item.VoiceMedia.Media.Audio.AudioSrc == "" {
-			break
+			return nil
 		}
 		audio := item.VoiceMedia.Media.Audio
 		return &slidetypes.MessageContentAudio{AudioAttachments: []*slidetypes.AudioAttachment{{
@@ -296,7 +297,7 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 		}}}
 	case "animated_media":
 		if item.AnimatedMedia == nil || item.AnimatedMedia.Images["fixed_height"] == nil {
-			break
+			return nil
 		}
 		img := item.AnimatedMedia.Images["fixed_height"]
 		width, _ := strconv.Atoi(img.Width)
@@ -348,10 +349,10 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 					content.Attachments = append(content.Attachments, att)
 				}
 			}
-			if len(content.Attachments) > 0 {
-				return content
+			if len(content.Attachments) == 0 {
+				return nil
 			}
-			break
+			return content
 		}
 		fallthrough
 	default:
