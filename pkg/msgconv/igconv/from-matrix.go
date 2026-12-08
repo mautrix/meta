@@ -17,9 +17,11 @@
 package igconv
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 
 	"github.com/rs/zerolog"
@@ -121,8 +123,22 @@ func (mc *MessageConverter) ToInstagram(
 		}
 		return &textReq, nil
 	case event.MsgImage, event.MsgVideo, event.MsgAudio, event.MsgFile:
-		if content.BeeperViewLimited != nil && replyTo != nil {
-			return nil, bridgev2.ErrUnsupportedViewLimitedType
+		if content.BeeperViewLimited != nil {
+			if replyTo != nil {
+				return nil, bridgev2.ErrUnsupportedViewLimitedType
+			}
+			data, err := portal.Bridge.Bot.DownloadMedia(ctx, content.URL, content.File)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", bridgev2.ErrMediaDownloadFailed, err)
+			}
+			return &directtypes.SendRavenRequest{
+				ThreadID:      meta.IGThreadID,
+				ClientContext: strconv.FormatInt(otid, 10),
+				Data:          data,
+				MimeType:      cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data)),
+				Replayable:    content.BeeperViewLimited.Count == 2,
+				Video:         content.MsgType == event.MsgVideo,
+			}, nil
 		}
 		mediaReq := slidetypes.SendMediaRequest{
 			OfflineThreadingID: strconv.FormatInt(otid, 10),
@@ -151,15 +167,6 @@ func (mc *MessageConverter) ToInstagram(
 			return nil, err
 		}
 		mediaReq.AttachmentFBID = strconv.FormatInt(attachmentID, 10)
-		if content.BeeperViewLimited != nil {
-			return &directtypes.SendRavenRequest{
-				ThreadID:       meta.IGThreadID,
-				AttachmentFBID: mediaReq.AttachmentFBID,
-				ClientContext:  mediaReq.OfflineThreadingID,
-				Replayable:     content.BeeperViewLimited.Count == 2,
-				Video:          content.MsgType == event.MsgVideo,
-			}, nil
-		}
 		return &mediaReq, nil
 	default:
 		return nil, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)

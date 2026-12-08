@@ -50,11 +50,12 @@ type ThreadResponse struct {
 }
 
 type SendRavenRequest struct {
-	ThreadID       string
-	AttachmentFBID string
-	ClientContext  string
-	Replayable     bool
-	Video          bool
+	ThreadID      string
+	ClientContext string
+	Data          []byte
+	MimeType      string
+	Replayable    bool
+	Video         bool
 }
 
 type Thread struct {

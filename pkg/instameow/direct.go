@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"slices"
@@ -298,6 +299,10 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 	if req.Replayable {
 		viewMode = "replayable"
 	}
+	attachmentFBID, err := c.uploadRavenMedia(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	threadIDs, _ := json.Marshal([]string{req.ThreadID})
 	body, err := c.makeNativeSignedRequest(ctx, session, path, map[string]string{
 		"upload_id":       req.ClientContext,
@@ -306,7 +311,7 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 		"mutation_token":  req.ClientContext,
 		"thread_ids":      string(threadIDs),
 		"view_mode":       viewMode,
-		"attachment_fbid": req.AttachmentFBID,
+		"attachment_fbid": attachmentFBID,
 		"configure_mode":  "2",
 	})
 	if err != nil {
@@ -335,6 +340,45 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 		}
 	}
 	return nil, fmt.Errorf("sent raven item %s not found in thread", resp.MessageMetadata[0].ItemID)
+}
+
+func (c *Client) uploadRavenMedia(ctx context.Context, req *directtypes.SendRavenRequest) (string, error) {
+	kind, mediaType := "igphoto", "1"
+	if req.Video {
+		kind, mediaType = "igvideo", "2"
+	}
+	params, _ := json.Marshal(map[string]string{
+		"upload_id":         req.ClientContext,
+		"media_type":        mediaType,
+		"share_type":        "igd",
+		"xsharing_user_ids": "[]",
+		"retry_context":     `{"num_step_auto_retry":0,"num_reupload":0,"num_step_manual_retry":0}`,
+		"image_compression": `{"lib_name":"moz","lib_version":"3.1.m","quality":"80"}`,
+	})
+	entityName := fmt.Sprintf("%s_0_%d", req.ClientContext, rand.Int64N(9e9)+1e9)
+	headers := c.instagramAccountManagerHeaders()
+	headers.Set("content-type", "application/octet-stream")
+	headers.Set("x-instagram-rupload-params", string(params))
+	headers.Set("x-entity-name", entityName)
+	headers.Set("x-entity-length", strconv.Itoa(len(req.Data)))
+	headers.Set("x-entity-type", req.MimeType)
+	headers.Set("offset", "0")
+	resp, body, err := c.http.MakeRequest(ctx, "https://i.instagram.com/rupload_"+kind+"/"+entityName, http.MethodPost, headers, req.Data, types.NONE)
+	if err != nil {
+		c.checkResponseError(err)
+		return "", fmt.Errorf("failed to upload raven media: %w", err)
+	}
+	c.updateNativeSession(ctx, resp)
+	var result struct {
+		Status  string      `json:"status"`
+		MediaID json.Number `json:"media_id"`
+	}
+	if err = json.Unmarshal(body, &result); err != nil {
+		return "", fmt.Errorf("failed to parse raven upload response: %w", err)
+	} else if result.Status != "ok" {
+		return "", fmt.Errorf("unexpected raven upload status %q", result.Status)
+	}
+	return result.MediaID.String(), nil
 }
 
 func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string, replay bool) error {
