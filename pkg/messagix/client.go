@@ -169,6 +169,7 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	c.http.SetConfigs(c.configs)
 	c.syncManager = c.newSyncManager()
 	c.syncManager.store = dumped.SyncStore
+	c.syncManager.syncParams = &c.configs.BrowserConfigTable.LSPlatformMessengerSyncParams
 	c.updateSocketIDs()
 	c.packetsSent.Store(uint32(dumped.PacketsSent))
 	c.socketWasSynced.Store(true)
