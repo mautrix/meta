@@ -63,7 +63,8 @@ type Client struct {
 	catRefreshLock         sync.Mutex
 	unnecessaryCATRequests int
 
-	receiverFetch receiverFetchState
+	receiverFetch     receiverFetchState
+	mailboxResnapshot mailboxResnapshotState
 
 	stopCurrentConnections atomic.Pointer[context.CancelFunc]
 	connectionLoopStopped  *exsync.Event
@@ -194,6 +195,9 @@ func (c *Client) LoadMessagesPage(ctx context.Context) (types.UserInfo, *table.L
 	ls, err := c.setupConfigs(ctx, moduleLoader.LS)
 	if err != nil {
 		return nil, nil, err
+	}
+	if ls != nil {
+		c.mailboxResnapshot.updateActivity(ls.LSDeleteThenInsertThread)
 	}
 	currentUser := &c.configs.BrowserConfigTable.CurrentUserInitialData
 	return currentUser, ls, nil

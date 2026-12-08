@@ -66,6 +66,7 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 
 	if reconnect {
 		c.HandleEvent(ctx, &ReconnectedEvent{})
+		c.scheduleMailboxResnapshot(ctx)
 	} else {
 		c.HandleEvent(ctx, &ConnectedEvent{})
 	}
@@ -159,6 +160,9 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 	} else {
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
+		if c.configs.MessengerOpenWrite && isSequenceOnlyMailboxTransaction(tbl) {
+			c.scheduleMailboxResnapshot(ctx)
+		}
 	}
 	return nil
 }
