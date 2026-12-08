@@ -22,12 +22,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
@@ -255,4 +257,97 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID s
 		olderCursor = ""
 	}
 	return items, olderCursor, nil
+}
+
+func (c *Client) makeNativeSignedRequest(ctx context.Context, session *types.InstagramNativeSession, path string, payload map[string]string) ([]byte, error) {
+	payload["_uid"] = session.UserID
+	payload["_uuid"] = session.Device.DeviceID
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	endpoint, _, _ := strings.Cut(path, "?")
+	body := []byte("signed_body=SIGNATURE." + url.QueryEscape(string(payloadJSON)))
+	resp, respBody, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodPost, c.nativeAPIHeaders(endpoint), body, types.FORM)
+	if err != nil {
+		c.checkResponseError(err)
+		return nil, err
+	}
+	c.updateNativeSession(ctx, resp)
+	var status struct {
+		Status string `json:"status"`
+	}
+	if err = json.Unmarshal(respBody, &status); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	} else if status.Status != "ok" {
+		return nil, fmt.Errorf("unexpected response status %q", status.Status)
+	}
+	return respBody, nil
+}
+
+func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenRequest) (*slidetypes.SendMediaResponse, error) {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return nil, ErrNativeSessionMissing
+	}
+	path := "direct_v2/threads/broadcast/raven_attachment/"
+	if req.Video {
+		path += "?video=1"
+	}
+	viewMode := "once"
+	if req.Replayable {
+		viewMode = "replayable"
+	}
+	threadIDs, _ := json.Marshal([]string{req.ThreadID})
+	body, err := c.makeNativeSignedRequest(ctx, session, path, map[string]string{
+		"upload_id":       req.ClientContext,
+		"device_id":       session.Device.AndroidDeviceID,
+		"client_context":  req.ClientContext,
+		"mutation_token":  req.ClientContext,
+		"thread_ids":      string(threadIDs),
+		"view_mode":       viewMode,
+		"attachment_fbid": req.AttachmentFBID,
+		"configure_mode":  "2",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to send raven media: %w", err)
+	}
+	var resp struct {
+		MessageMetadata []struct {
+			ItemID string `json:"item_id"`
+		} `json:"message_metadata"`
+	}
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("failed to parse raven send response: %w", err)
+	} else if len(resp.MessageMetadata) == 0 || resp.MessageMetadata[0].ItemID == "" {
+		return nil, errors.New("raven send response has no item ID")
+	}
+	thread, err := c.FetchNativeThread(ctx, req.ThreadID, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range thread.Items {
+		if item.ItemID == resp.MessageMetadata[0].ItemID {
+			return &slidetypes.SendMediaResponse{Message: slidetypes.SentMessage{
+				ID:          item.MessageID,
+				TimestampMS: jsontime.UnixMilliString{Time: item.Timestamp.Time},
+			}}, nil
+		}
+	}
+	return nil, fmt.Errorf("sent raven item %s not found in thread", resp.MessageMetadata[0].ItemID)
+}
+
+func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string, replay bool) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	action := "item_seen"
+	if replay {
+		action = "item_replayed"
+	}
+	_, err := c.makeNativeSignedRequest(ctx, session, "direct_v2/visual_threads/"+threadID+"/"+action+"/", map[string]string{
+		"item_ids": "[" + itemID + "]",
+	})
+	return err
 }

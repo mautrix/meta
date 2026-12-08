@@ -55,7 +55,7 @@ func (ic *IGConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (ic *IGConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 22
+	return 1, 23
 }
 
 const MaxTextLength = 1000
@@ -69,12 +69,14 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 func capID() string {
-	base := "fi.mau.instagram.capabilities.2026_11_27"
+	base := "fi.mau.instagram.capabilities.2026_12_08"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
 	return base
 }
+
+var igViewLimitedTypes = []*event.BeeperViewLimitedMedia{{Type: "count", Count: 1}, {Type: "count", Count: 2}}
 
 var igCaps *event.RoomFeatures
 var igCapsGroup *event.RoomFeatures
@@ -101,8 +103,9 @@ func initCaps() {
 					"image/gif":  event.CapLevelFullySupported,
 					"image/webp": event.CapLevelFullySupported,
 				},
-				Caption: event.CapLevelDropped,
-				MaxSize: MaxFileSize,
+				Caption:          event.CapLevelDropped,
+				MaxSize:          MaxFileSize,
+				ViewLimitedTypes: igViewLimitedTypes,
 			},
 			event.MsgVideo: {
 				MimeTypes: map[string]event.CapabilitySupportLevel{
@@ -111,8 +114,9 @@ func initCaps() {
 					"video/webm":      event.CapLevelFullySupported,
 					"video/ogg":       event.CapLevelFullySupported,
 				},
-				Caption: event.CapLevelDropped,
-				MaxSize: MaxFileSize,
+				Caption:          event.CapLevelDropped,
+				MaxSize:          MaxFileSize,
+				ViewLimitedTypes: igViewLimitedTypes,
 			},
 			event.MsgAudio: {
 				MimeTypes: map[string]event.CapabilitySupportLevel{

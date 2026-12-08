@@ -29,6 +29,7 @@ import (
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -120,6 +121,9 @@ func (mc *MessageConverter) ToInstagram(
 		}
 		return &textReq, nil
 	case event.MsgImage, event.MsgVideo, event.MsgAudio, event.MsgFile:
+		if content.BeeperViewLimited != nil && replyTo != nil {
+			return nil, bridgev2.ErrUnsupportedViewLimitedType
+		}
 		mediaReq := slidetypes.SendMediaRequest{
 			OfflineThreadingID: strconv.FormatInt(otid, 10),
 			ReplyToMessageID:   replyToMsgID,
@@ -147,6 +151,15 @@ func (mc *MessageConverter) ToInstagram(
 			return nil, err
 		}
 		mediaReq.AttachmentFBID = strconv.FormatInt(attachmentID, 10)
+		if content.BeeperViewLimited != nil {
+			return &directtypes.SendRavenRequest{
+				ThreadID:       meta.IGThreadID,
+				AttachmentFBID: mediaReq.AttachmentFBID,
+				ClientContext:  mediaReq.OfflineThreadingID,
+				Replayable:     content.BeeperViewLimited.Count == 2,
+				Video:          content.MsgType == event.MsgVideo,
+			}, nil
+		}
 		return &mediaReq, nil
 	default:
 		return nil, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)

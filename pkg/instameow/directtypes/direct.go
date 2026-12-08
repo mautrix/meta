@@ -49,6 +49,14 @@ type ThreadResponse struct {
 	Status string  `json:"status"`
 }
 
+type SendRavenRequest struct {
+	ThreadID       string
+	AttachmentFBID string
+	ClientContext  string
+	Replayable     bool
+	Video          bool
+}
+
 type Thread struct {
 	ThreadID           string             `json:"thread_id"`
 	ThreadV2ID         string             `json:"thread_v2_id"`

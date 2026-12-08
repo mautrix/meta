@@ -34,6 +34,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -46,14 +47,15 @@ var (
 	_ bridgev2.RedactionHandlingNetworkAPI   = (*IGClient)(nil)
 	_ bridgev2.ReadReceiptHandlingNetworkAPI = (*IGClient)(nil)
 	//_ bridgev2.ChatViewingNetworkAPI             = (*IGClient)(nil)
-	_ bridgev2.TypingHandlingNetworkAPI          = (*IGClient)(nil)
-	_ bridgev2.MessageRequestAcceptingNetworkAPI = (*IGClient)(nil)
-	_ bridgev2.DeleteChatHandlingNetworkAPI      = (*IGClient)(nil)
-	_ bridgev2.MuteHandlingNetworkAPI            = (*IGClient)(nil)
-	_ bridgev2.TagHandlingNetworkAPI             = (*IGClient)(nil)
-	_ bridgev2.RoomNameHandlingNetworkAPI        = (*IGClient)(nil)
-	_ bridgev2.RoomAvatarHandlingNetworkAPI      = (*IGClient)(nil)
-	_ bridgev2.UserBlockingNetworkAPI            = (*IGClient)(nil)
+	_ bridgev2.TypingHandlingNetworkAPI           = (*IGClient)(nil)
+	_ bridgev2.MessageRequestAcceptingNetworkAPI  = (*IGClient)(nil)
+	_ bridgev2.DeleteChatHandlingNetworkAPI       = (*IGClient)(nil)
+	_ bridgev2.MuteHandlingNetworkAPI             = (*IGClient)(nil)
+	_ bridgev2.TagHandlingNetworkAPI              = (*IGClient)(nil)
+	_ bridgev2.RoomNameHandlingNetworkAPI         = (*IGClient)(nil)
+	_ bridgev2.RoomAvatarHandlingNetworkAPI       = (*IGClient)(nil)
+	_ bridgev2.UserBlockingNetworkAPI             = (*IGClient)(nil)
+	_ bridgev2.ViewLimitedMediaHandlingNetworkAPI = (*IGClient)(nil)
 )
 
 var _ bridgev2.TransactionIDGeneratingNetwork = (*IGConnector)(nil)
@@ -176,6 +178,8 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		})
 	case *slidetypes.SendStoreStickerRequest:
 		resp, err = cli.SendStoreSticker(ctx, req)
+	case *directtypes.SendRavenRequest:
+		resp, err = cli.SendRaven(ctx, req)
 	default:
 		return nil, fmt.Errorf("unexpected converted request type %T", converted)
 	}
@@ -394,6 +398,18 @@ func (ic *IGClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridge
 		Any("validation_resp", resp2).
 		Msg("Sent read receipt to Instagram")
 	return nil
+}
+
+func (ic *IGClient) HandleMatrixViewLimitedMedia(ctx context.Context, msg *bridgev2.MatrixViewLimitedMedia) error {
+	msgMeta, ok := msg.Message.Metadata.(*metaid.MessageMetadata)
+	if !ok || msgMeta.IGItemID == "" || msg.Content.Type != "count" || msg.Content.Count < 1 || msg.Content.Count > msgMeta.ViewLimit {
+		return bridgev2.ErrUnsupportedViewLimitedType
+	}
+	meta, err := ic.ensureIGID(ctx, msg.Portal)
+	if err != nil {
+		return err
+	}
+	return wrapInstagramError(ic.Client.MarkVisualItemSeen(ctx, meta.IGThreadID, msgMeta.IGItemID, msg.Content.Count < msgMeta.ViewLimit))
 }
 
 func (ic *IGClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.MatrixDeleteChat) error {
