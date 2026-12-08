@@ -33,6 +33,9 @@ func (soi *StringOrInt) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	tok, err := dec.ReadToken()
 	if err != nil {
 		return err
+	} else if tok.Kind() == jsontext.KindNull {
+		*soi = 0
+		return nil
 	}
 	val, err := strconv.ParseInt(tok.String(), 10, 64)
 	if err != nil {
