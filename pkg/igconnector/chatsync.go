@@ -255,6 +255,9 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		if !loadFromScratch() {
 			return
 		}
+		if ic.Client.HasNativeSession() {
+			batchCount++
+		}
 	} else {
 		batchCount++
 	}
@@ -274,7 +277,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 				if !loadFromScratch() {
 					return
 				}
-				batchCount = 0
+				batchCount = 1
 			} else if !processThreads(threads, true) {
 				return
 			} else {
