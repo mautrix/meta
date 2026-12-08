@@ -48,6 +48,7 @@ type Client struct {
 	socketWasConnected atomic.Bool
 	packetsSent        atomic.Uint32
 	socketSyncWaiters  *exsync.Map[int64, chan *PublishResponseData]
+	captureRefresh     captureRefreshState
 
 	eventHandler EventHandler
 	configs      *httpclient.Configs

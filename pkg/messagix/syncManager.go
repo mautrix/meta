@@ -219,6 +219,9 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		Any("payload", string(jsonPayload)).
 		Strs("response_table_fields", tbl.NonNilFields()).
 		Msg("Synced database")
+	if databaseID == 1 {
+		sm.client.Logger.Debug().Dict("summary", captureTableSummary(tbl)).Msg("Capture: database 1 sync response")
+	}
 	// TODO remove this after confirming there's nothing useful
 	sm.client.HandleEvent(ctx, tbl)
 	if nextCursor == currentCursor || nextCursor == prevCursor || nextCursor == "dummy_cursor" || nextCursor == "" || !shouldRecurseDatabase[databaseID] {

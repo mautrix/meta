@@ -159,6 +159,7 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 	} else {
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
+		c.captureLiveTable(ctx, &prd, tbl)
 	}
 	return nil
 }
