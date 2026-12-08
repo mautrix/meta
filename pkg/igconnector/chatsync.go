@@ -255,6 +255,9 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		if !loadFromScratch() {
 			return
 		}
+		if ic.Client.HasNativeSession() {
+			batchCount++
+		}
 	} else {
 		batchCount++
 	}
