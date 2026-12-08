@@ -122,7 +122,7 @@ func (thread *Thread) ToSlide(viewer *User) *slidetypes.ThreadInfo {
 	}
 	messages := &slidetypes.SlideMessages{}
 	for _, item := range thread.Items {
-		msg := item.ToSlide(fbids)
+		msg := item.ToSlide(fbids, viewer.InteropMessagingUserFBID)
 		if msg == nil || msg.SenderFBID == 0 {
 			return info
 		}

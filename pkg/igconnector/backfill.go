@@ -336,9 +336,10 @@ func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.Port
 		return nil, err
 	}
 	fbids := map[int64]int64{}
+	viewerFBID := metaid.ParseUserLoginID(ic.UserLogin.ID)
 	if session := ic.Client.GetInstagramNativeSession(); session != nil {
 		if viewerPK, _ := strconv.ParseInt(session.UserID, 10, 64); viewerPK != 0 {
-			fbids[viewerPK] = metaid.ParseUserLoginID(ic.UserLogin.ID)
+			fbids[viewerPK] = viewerFBID
 		}
 	}
 	var missing []int64
@@ -356,7 +357,7 @@ func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.Port
 	}
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
-		msg := item.ToSlide(fbids)
+		msg := item.ToSlide(fbids, viewerFBID)
 		if msg == nil || msg.SenderFBID == 0 {
 			zerolog.Ctx(ctx).Warn().
 				Str("item_type", item.ItemType).
