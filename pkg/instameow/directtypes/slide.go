@@ -346,10 +346,9 @@ func ItemUserPKs(items []*Item) []int64 {
 
 func (thread *Thread) ToSlide(viewer *User, userFBIDs map[int64]int64) *slidetypes.ThreadInfo {
 	info := &slidetypes.ThreadInfo{
-		ID:         thread.ThreadV2ID,
-		ThreadFBID: thread.ThreadV2ID,
-		ThreadID:   thread.ThreadID,
-		// The portal key: in 1:1 threads it's the other user's FBID, not thread_v2_id
+		ID:                      thread.ThreadV2ID,
+		ThreadFBID:              thread.ThreadV2ID,
+		ThreadID:                thread.ThreadID,
 		ThreadKey:               thread.MessagingThreadKey,
 		IsGroup:                 thread.IsGroup,
 		ThreadTitle:             thread.ThreadTitle,

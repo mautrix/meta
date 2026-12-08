@@ -121,7 +121,6 @@ func (ic *IGClient) fetchForwardBackfillFrom(
 		if !hasMore || foundAnchor {
 			return false
 		} else if native && !slices.ContainsFunc(messages, isBridgeable) {
-			// Backward backfill needs a bridged message with an item ID as its anchor
 			return true
 		}
 		return len(messages) < params.Count && !canBackwardsBackfill

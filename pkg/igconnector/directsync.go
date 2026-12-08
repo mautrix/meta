@@ -226,7 +226,6 @@ func (ic *IGClient) wrapNativeChatResync(info *slidetypes.ThreadInfo, bundle boo
 			return nativeInfo, nil
 		}
 		webInfo := ic.wrapChatInfo(resp.ThreadInfo.AsIGDirectThread)
-		// Single-thread queries don't include mute and pin
 		webInfo.UserLocal = nativeInfo.UserLocal
 		return webInfo, nil
 	}
