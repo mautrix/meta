@@ -776,7 +776,7 @@ func (c *Client) CreateNativeGroupThread(ctx context.Context, clientContext stri
 	var thread directtypes.Thread
 	if err = json.Unmarshal(body, &thread); err != nil {
 		return nil, fmt.Errorf("failed to parse created group thread: %w", err)
-	} else if thread.ThreadID == "" || thread.MessagingThreadKey == 0 {
+	} else if thread.ThreadID == "" || thread.ThreadV2ID == "" || thread.MessagingThreadKey == 0 {
 		return nil, errors.New("created group thread has no thread IDs")
 	}
 	return &thread, nil
@@ -846,8 +846,8 @@ func (c *Client) FetchNativeThreadByParticipant(ctx context.Context, userID stri
 	var resp directtypes.ThreadResponse
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("failed to parse thread by participants: %w", err)
-	} else if resp.Thread != nil && (resp.Thread.ThreadID == "" || resp.Thread.MessagingThreadKey == 0) {
-		resp.Thread = nil
+	} else if resp.Thread != nil && (resp.Thread.ThreadID == "" || resp.Thread.ThreadV2ID == "" || resp.Thread.MessagingThreadKey == 0) {
+		return nil, errors.New("thread by participants has no thread IDs")
 	}
 	return &resp, nil
 }
