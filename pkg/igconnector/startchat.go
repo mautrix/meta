@@ -75,15 +75,26 @@ func (ic *IGClient) ResolveIdentifier(ctx context.Context, identifier string, cr
 			Portal:    portal,
 		}
 	} else if createChat && ic.Client.HasNativeSession() {
-		var portalInfo *bridgev2.ChatInfo
-		portalInfo, userInfo, err = ic.resolveNativeDM(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		chat = &bridgev2.CreateChatResponse{
-			PortalKey:  portalKey,
-			Portal:     portal,
-			PortalInfo: portalInfo,
+		thread, user, err := ic.fetchNativeDM(ctx, id)
+		if errors.Is(err, instameow.ErrThreadNotFound) && user != nil {
+			userInfo = ic.wrapUserInfo(user.ToSlide())
+			chat = &bridgev2.CreateChatResponse{
+				PortalKey:  portalKey,
+				Portal:     portal,
+				PortalInfo: ic.makeMinimalDMInfo(id),
+			}
+		} else if err != nil {
+			return nil, wrapInstagramRespError(fmt.Errorf("failed to get DM chat with %d: %w", id, err))
+		} else {
+			chatInfo := ic.wrapChatInfo(thread)
+			if chatInfo.Members != nil {
+				userInfo = chatInfo.Members.MemberMap[userID].UserInfo
+			}
+			chat = &bridgev2.CreateChatResponse{
+				PortalKey:  portalKey,
+				Portal:     portal,
+				PortalInfo: chatInfo,
+			}
 		}
 	} else if createChat {
 		igChatID, err := ic.ensureIGIDDirect(ctx, id)
@@ -126,48 +137,20 @@ func (ic *IGClient) ResolveIdentifier(ctx context.Context, identifier string, cr
 	}, nil
 }
 
-func (ic *IGClient) resolveNativeDM(ctx context.Context, userFBID int64) (*bridgev2.ChatInfo, *bridgev2.UserInfo, error) {
-	userIGID, err := ic.Main.DB.GetIGUserForFBID(ctx, userFBID)
-	if err != nil {
-		return nil, nil, err
-	} else if userIGID == "" {
-		return nil, nil, bridgev2.WrapRespErr(fmt.Errorf("unknown Instagram user ID for %d", userFBID), mautrix.MNotFound)
-	}
-	resp, err := ic.Client.FetchNativeThreadByParticipants(ctx, userIGID)
-	if err != nil {
-		return nil, nil, wrapInstagramRespError(fmt.Errorf("failed to get DM thread with %d: %w", userFBID, err))
-	} else if resp.Thread == nil {
-		var userInfo *bridgev2.UserInfo
-		if len(resp.Users) == 1 && resp.Users[0].InteropMessagingUserFBID == userFBID {
-			userInfo = ic.wrapUserInfo(resp.Users[0].ToSlide())
-		}
-		return ic.makeMinimalDMInfo(userFBID), userInfo, nil
-	}
-	thread := resp.Thread.ToSlide(ctx, ic.nativeViewer())
-	if err = ic.saveThreadMappings(ctx, thread); err != nil {
-		return nil, nil, err
-	}
-	chatInfo := ic.wrapChatInfo(thread)
-	var userInfo *bridgev2.UserInfo
-	if chatInfo.Members != nil {
-		userInfo = chatInfo.Members.MemberMap[metaid.MakeUserID(userFBID)].UserInfo
-	}
-	return chatInfo, userInfo, nil
-}
-
 func (ic *IGClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreateParams) (*bridgev2.CreateChatResponse, error) {
 	otid := strconv.FormatInt(methods.GenerateEpochID(), 10)
 	ic.pendingGroupCreations.Add(otid)
 	defer ic.pendingGroupCreations.Remove(otid)
 	var threadID string
+	var threadKey int64
 	var nativeThread *directtypes.Thread
+	var err error
 	if ic.Client.HasNativeSession() {
-		var err error
 		nativeThread, err = ic.createNativeGroup(ctx, otid, params.Participants)
 		if err != nil {
 			return nil, err
 		}
-		threadID = nativeThread.ThreadV2ID
+		threadKey = nativeThread.MessagingThreadKey
 	} else {
 		resp, err := ic.Client.CreateGroup(ctx, &slidetypes.CreateGroupRequest{
 			RecipientFBIDs:     exslices.CastToString[string](params.Participants),
@@ -177,12 +160,12 @@ func (ic *IGClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreat
 			return nil, wrapInstagramRespError(err)
 		}
 		threadID = resp.Data.ID
+		threadKey, err = strconv.ParseInt(threadID, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse thread ID: %w", err)
+		}
 	}
-	idInt, err := strconv.ParseInt(threadID, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse thread ID: %w", err)
-	}
-	portal, err := ic.Main.Bridge.GetPortalByKey(ctx, ic.makePortalKey(idInt, true))
+	portal, err := ic.Main.Bridge.GetPortalByKey(ctx, ic.makePortalKey(threadKey, true))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get portal: %w", err)
 	}
@@ -238,7 +221,13 @@ func (ic *IGClient) SearchUsers(ctx context.Context, query string) ([]*bridgev2.
 	if ic.LoginMeta.Cookies == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
-	resp, err := ic.Client.SearchUsers(ctx, query)
+	var resp *slidetypes.SearchResponse
+	var err error
+	if ic.Client.HasNativeSession() {
+		resp, err = ic.Client.SearchNativeRecipients(ctx, query)
+	} else {
+		resp, err = ic.Client.SearchUsers(ctx, query)
+	}
 	if err != nil {
 		return nil, wrapInstagramRespError(err)
 	}

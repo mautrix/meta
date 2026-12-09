@@ -107,7 +107,11 @@ func (ic *IGClient) ensureIGIDDirect(ctx context.Context, fbid int64) (string, e
 
 func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameow.ThreadIGIDs, error) {
 	if ic.Client.HasNativeSession() {
-		return ic.fetchNativeIGIDs(ctx, fbid)
+		thread, _, err := ic.fetchNativeDM(ctx, fbid)
+		if err != nil {
+			return nil, err
+		}
+		return &instameow.ThreadIGIDs{LongID: thread.ThreadID, ShortID: thread.ID}, nil
 	}
 	res, err := ic.Client.FetchThreadID(ctx, fbid)
 	if err != nil {
@@ -124,32 +128,30 @@ func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameo
 	return res, nil
 }
 
-func (ic *IGClient) fetchNativeIGIDs(ctx context.Context, fbid int64) (*instameow.ThreadIGIDs, error) {
-	shortID, err := ic.Main.DB.GetIGChatForFBID(ctx, fbid, ic.UserLogin.ID)
+func (ic *IGClient) fetchNativeDM(ctx context.Context, userID int64) (*slidetypes.ThreadInfo, *directtypes.User, error) {
+	userIGID, err := ic.Main.DB.GetIGUserForFBID(ctx, userID)
 	if err != nil {
-		return nil, err
-	}
-	longID, err := ic.Main.DB.GetIGThreadForFBID(ctx, fbid, ic.UserLogin.ID)
-	if err != nil {
-		return nil, err
-	} else if shortID != "" && longID != "" {
-		return &instameow.ThreadIGIDs{LongID: longID, ShortID: shortID}, nil
-	}
-	userIGID, err := ic.Main.DB.GetIGUserForFBID(ctx, fbid)
-	if err != nil {
-		return nil, err
+		return nil, nil, err
 	} else if userIGID == "" {
-		return nil, fmt.Errorf("%w (no IG thread or user ID for %d)", instameow.ErrThreadNotFound, fbid)
+		return nil, nil, fmt.Errorf("%w (no IG user ID for %d)", instameow.ErrThreadNotFound, userID)
 	}
-	resp, err := ic.Client.FetchNativeThreadByParticipants(ctx, userIGID)
+	resp, err := ic.Client.FetchNativeThreadByParticipant(ctx, userIGID)
 	if err != nil {
-		return nil, err
-	} else if resp.Thread == nil {
-		return nil, fmt.Errorf("%w (no DM with IG user %s)", instameow.ErrThreadNotFound, userIGID)
-	} else if err = ic.saveThreadMappings(ctx, resp.Thread.ToSlide(ctx, ic.nativeViewer())); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &instameow.ThreadIGIDs{LongID: resp.Thread.ThreadID, ShortID: resp.Thread.ThreadV2ID}, nil
+	var user *directtypes.User
+	for _, u := range resp.Users {
+		if u != nil && u.InteropMessagingUserFBID == userID {
+			user = u
+		}
+	}
+	if resp.Thread == nil {
+		return nil, user, fmt.Errorf("%w (no DM with IG user %s)", instameow.ErrThreadNotFound, userIGID)
+	} else if resp.Thread.MessagingThreadKey != userID {
+		return nil, user, fmt.Errorf("%w (DM with IG user %s has thread key %d)", instameow.ErrThreadNotFound, userIGID, resp.Thread.MessagingThreadKey)
+	}
+	thread := resp.Thread.ToSlide(ctx, ic.nativeViewer())
+	return thread, user, ic.saveThreadMappings(ctx, thread)
 }
 
 func (ic *IGClient) ensureIGID(ctx context.Context, portal *bridgev2.Portal) (*metaid.PortalMetadata, error) {
@@ -642,9 +644,19 @@ func (ic *IGClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.Ma
 		return nil, nil
 	}
 
-	// Note: technically this should use the IGID, but only groups can have member changes
-	// and the IGID is always the same as the FB thread key there.
-	threadID := strconv.FormatInt(metaid.ParseFBPortalID(msg.Portal.ID), 10)
+	native := ic.Client.HasNativeSession()
+	var threadID string
+	if native {
+		meta, err := ic.ensureIGID(ctx, msg.Portal)
+		if err != nil {
+			return nil, err
+		}
+		threadID = meta.IGThreadID
+	} else {
+		// Note: technically this should use the IGID, but only groups can have member changes
+		// and the IGID is always the same as the FB thread key there.
+		threadID = strconv.FormatInt(metaid.ParseFBPortalID(msg.Portal.ID), 10)
+	}
 
 	var targetID int64
 	switch target := msg.Target.(type) {
@@ -661,43 +673,34 @@ func (ic *IGClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.Ma
 	targetIGID, err := ic.Main.DB.GetIGUserForFBID(ctx, targetID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get IGID for target user: %w", err)
-	} else if targetIGID == "" {
+	} else if targetIGID == "" && (!native || msg.Type != bridgev2.Leave) {
 		return nil, fmt.Errorf("target user IGID not found")
-	}
-
-	if ic.Client.HasNativeSession() {
-		meta, err := ic.ensureIGID(ctx, msg.Portal)
-		if err != nil {
-			return nil, err
-		}
-		switch msg.Type {
-		case bridgev2.Invite:
-			err = ic.Client.AddNativeThreadUsers(ctx, meta.IGThreadID, targetIGID)
-		case bridgev2.Kick:
-			err = ic.Client.RemoveNativeThreadUsers(ctx, meta.IGThreadID, targetIGID)
-		case bridgev2.Leave:
-			err = ic.Client.LeaveNativeThread(ctx, meta.IGThreadID)
-		default:
-			return nil, nil
-		}
-		if err != nil {
-			return nil, wrapInstagramError(err)
-		}
-		return &bridgev2.MatrixMembershipResult{}, nil
 	}
 
 	switch msg.Type {
 	case bridgev2.Invite:
-		// TODO sync with thread info?
-		//var resp *slidetypes.AddMembersResponse
-		_, err = ic.Client.AddMembers(ctx, slidetypes.MakeAddMembersRequest(threadID, targetIGID))
+		if native {
+			err = ic.Client.AddNativeThreadUser(ctx, threadID, targetIGID)
+		} else {
+			// TODO sync with thread info?
+			//var resp *slidetypes.AddMembersResponse
+			_, err = ic.Client.AddMembers(ctx, slidetypes.MakeAddMembersRequest(threadID, targetIGID))
+		}
 	case bridgev2.Kick:
-		_, err = ic.Client.RemoveMember(ctx, &slidetypes.RemoveMemberRequest{
-			ThreadID: threadID,
-			UserIGID: targetIGID,
-		})
+		if native {
+			err = ic.Client.RemoveNativeThreadUser(ctx, threadID, targetIGID)
+		} else {
+			_, err = ic.Client.RemoveMember(ctx, &slidetypes.RemoveMemberRequest{
+				ThreadID: threadID,
+				UserIGID: targetIGID,
+			})
+		}
 	case bridgev2.Leave:
-		_, err = ic.Client.LeaveGroup(ctx, &slidetypes.LeaveThreadRequest{ThreadID: threadID})
+		if native {
+			err = ic.Client.LeaveNativeThread(ctx, threadID)
+		} else {
+			_, err = ic.Client.LeaveGroup(ctx, &slidetypes.LeaveThreadRequest{ThreadID: threadID})
+		}
 	default:
 		return nil, nil
 	}

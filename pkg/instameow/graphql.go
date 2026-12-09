@@ -144,9 +144,6 @@ func (c *Client) GetUserForNewDM(ctx context.Context, fbid int64) (*slidetypes.U
 }
 
 func (c *Client) SearchUsers(ctx context.Context, query string) (*slidetypes.SearchResponse, error) {
-	if c.HasNativeSession() {
-		return c.searchNativeRecipients(ctx, query)
-	}
 	return makeGraphQLRequest[*slidetypes.SearchResponse](ctx, c, "IGDOmniPickerSearchResultsListQuery", slidetypes.SearchRequest{SearchText: query}, true)
 }
 
