@@ -1,10 +1,6 @@
 package responses
 
-import (
-	"encoding/json"
-	"encoding/json/jsontext"
-	"fmt"
-)
+import "encoding/json"
 
 type FetchMediaResponse struct {
 	Items               []*Items `json:"items,omitempty"`
@@ -39,7 +35,7 @@ type FanConsiderationPageRevampEligiblity struct {
 	ShouldShowContentPreview bool `json:"should_show_content_preview,omitempty"`
 }
 type FanClubInfo struct {
-	FanClubID                            StringOrNumber                       `json:"fan_club_id,omitempty"`
+	FanClubID                            any                                  `json:"fan_club_id,omitempty"`
 	FanClubName                          string                               `json:"fan_club_name,omitempty"`
 	IsFanClubReferralEligible            bool                                 `json:"is_fan_club_referral_eligible,omitempty"`
 	FanConsiderationPageRevampEligiblity FanConsiderationPageRevampEligiblity `json:"fan_consideration_page_revamp_eligiblity,omitempty"`
@@ -61,7 +57,7 @@ type HdProfilePicVersions struct {
 	URL    string `json:"url,omitempty"`
 }
 type User struct {
-	FbidV2                         StringOrNumber         `json:"fbid_v2,omitempty"`
+	FbidV2                         any                    `json:"fbid_v2,omitempty"`
 	FeedPostReshareDisabled        bool                   `json:"feed_post_reshare_disabled,omitempty"`
 	FullName                       string                 `json:"full_name,omitempty"`
 	ID                             string                 `json:"id,omitempty"`
@@ -88,22 +84,22 @@ type User struct {
 	InteropMessagingUserFbid       any                    `json:"interop_messaging_user_fbid,omitempty"` // int or string
 }
 type Caption struct {
-	Pk                 string         `json:"pk,omitempty"`
-	UserID             StringOrNumber `json:"user_id,omitempty"`
-	User               User           `json:"user,omitempty"`
-	Type               int            `json:"type,omitempty"`
-	Text               string         `json:"text,omitempty"`
-	DidReportAsSpam    bool           `json:"did_report_as_spam,omitempty"`
-	CreatedAt          int            `json:"created_at,omitempty"`
-	CreatedAtUtc       int            `json:"created_at_utc,omitempty"`
-	ContentType        string         `json:"content_type,omitempty"`
-	Status             string         `json:"status,omitempty"`
-	BitFlags           int            `json:"bit_flags,omitempty"`
-	ShareEnabled       bool           `json:"share_enabled,omitempty"`
-	IsRankedComment    bool           `json:"is_ranked_comment,omitempty"`
-	IsCovered          bool           `json:"is_covered,omitempty"`
-	PrivateReplyStatus int            `json:"private_reply_status,omitempty"`
-	MediaID            StringOrNumber `json:"media_id,omitempty"`
+	Pk                 string `json:"pk,omitempty"`
+	UserID             any    `json:"user_id,omitempty"`
+	User               User   `json:"user,omitempty"`
+	Type               int    `json:"type,omitempty"`
+	Text               string `json:"text,omitempty"`
+	DidReportAsSpam    bool   `json:"did_report_as_spam,omitempty"`
+	CreatedAt          int    `json:"created_at,omitempty"`
+	CreatedAtUtc       int    `json:"created_at_utc,omitempty"`
+	ContentType        string `json:"content_type,omitempty"`
+	Status             string `json:"status,omitempty"`
+	BitFlags           int    `json:"bit_flags,omitempty"`
+	ShareEnabled       bool   `json:"share_enabled,omitempty"`
+	IsRankedComment    bool   `json:"is_ranked_comment,omitempty"`
+	IsCovered          bool   `json:"is_covered,omitempty"`
+	PrivateReplyStatus int    `json:"private_reply_status,omitempty"`
+	MediaID            any    `json:"media_id,omitempty"`
 }
 type CommentInformTreatment struct {
 	ShouldHaveInformTreatment bool   `json:"should_have_inform_treatment,omitempty"`
@@ -173,15 +169,15 @@ type ImageVersions2 struct {
 	ScrubberSpritesheetInfoCandidates ScrubberSpritesheetInfoCandidates `json:"scrubber_spritesheet_info_candidates,omitempty"`
 }
 type IgArtist struct {
-	Pk            StringOrNumber `json:"pk,omitempty"`
-	PkID          string         `json:"pk_id,omitempty"`
-	FullName      string         `json:"full_name,omitempty"`
-	IsPrivate     bool           `json:"is_private,omitempty"`
-	StrongID      string         `json:"strong_id__,omitempty"`
-	Username      string         `json:"username,omitempty"`
-	IsVerified    bool           `json:"is_verified,omitempty"`
-	ProfilePicID  string         `json:"profile_pic_id,omitempty"`
-	ProfilePicURL string         `json:"profile_pic_url,omitempty"`
+	Pk            any    `json:"pk,omitempty"`
+	PkID          string `json:"pk_id,omitempty"`
+	FullName      string `json:"full_name,omitempty"`
+	IsPrivate     bool   `json:"is_private,omitempty"`
+	StrongID      string `json:"strong_id__,omitempty"`
+	Username      string `json:"username,omitempty"`
+	IsVerified    bool   `json:"is_verified,omitempty"`
+	ProfilePicID  string `json:"profile_pic_id,omitempty"`
+	ProfilePicURL string `json:"profile_pic_url,omitempty"`
 }
 type ConsumptionInfo struct {
 	IsBookmarked              bool   `json:"is_bookmarked,omitempty"`
@@ -191,7 +187,7 @@ type ConsumptionInfo struct {
 	DisplayMediaID            any    `json:"display_media_id,omitempty"`
 }
 type OriginalSoundInfo struct {
-	AudioAssetID                    StringOrNumber  `json:"audio_asset_id,omitempty"`
+	AudioAssetID                    any             `json:"audio_asset_id,omitempty"`
 	MusicCanonicalID                any             `json:"music_canonical_id,omitempty"`
 	ProgressiveDownloadURL          string          `json:"progressive_download_url,omitempty"`
 	DurationInMs                    int             `json:"duration_in_ms,omitempty"`
@@ -199,7 +195,7 @@ type OriginalSoundInfo struct {
 	IgArtist                        IgArtist        `json:"ig_artist,omitempty"`
 	ShouldMuteAudio                 bool            `json:"should_mute_audio,omitempty"`
 	HideRemixing                    bool            `json:"hide_remixing,omitempty"`
-	OriginalMediaID                 StringOrNumber  `json:"original_media_id,omitempty"`
+	OriginalMediaID                 any             `json:"original_media_id,omitempty"`
 	TimeCreated                     int             `json:"time_created,omitempty"`
 	OriginalAudioTitle              string          `json:"original_audio_title,omitempty"`
 	ConsumptionInfo                 ConsumptionInfo `json:"consumption_info,omitempty"`
@@ -356,7 +352,7 @@ type Items struct {
 	CommerceIntegrityReviewDecision     string                    `json:"commerce_integrity_review_decision,omitempty"`
 	IgMediaSharingDisabled              bool                      `json:"ig_media_sharing_disabled,omitempty"`
 	IsOpenToPublicSubmission            bool                      `json:"is_open_to_public_submission,omitempty"`
-	CarouselMediaIDs                    []StringOrNumber          `json:"carousel_media_ids,omitempty"`
+	CarouselMediaIDs                    []any                     `json:"carousel_media_ids,omitempty"`
 	CarouselMedia                       []*Items                  `json:"carousel_media,omitempty"`
 	CommentingDisabledForViewer         bool                      `json:"commenting_disabled_for_viewer,omitempty"`
 	CommentThreadingEnabled             bool                      `json:"comment_threading_enabled,omitempty"`
@@ -381,21 +377,4 @@ type Items struct {
 	VideoVersions                       []VideoVersions           `json:"video_versions,omitempty"`
 	HasAudio                            bool                      `json:"has_audio,omitempty"`
 	VideoDuration                       float64                   `json:"video_duration,omitempty"`
-}
-
-type StringOrNumber string
-
-func (son *StringOrNumber) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	tok, err := dec.ReadToken()
-	if err != nil {
-		return err
-	}
-	switch tok.Kind() {
-	case jsontext.KindString, jsontext.KindNumber:
-		*son = StringOrNumber(tok.String())
-	case jsontext.KindNull:
-	default:
-		return fmt.Errorf("unexpected %s for string or number", tok.Kind())
-	}
-	return nil
 }

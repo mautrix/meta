@@ -31,6 +31,7 @@ import (
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
 type Item struct {
@@ -62,7 +63,7 @@ type Item struct {
 	} `json:"link"`
 	VoiceMedia *struct {
 		Media *struct {
-			ID    string `json:"id"`
+			ID    types.StringOrNumber `json:"id"`
 			Audio *struct {
 				AudioSrc   string `json:"audio_src"`
 				DurationMS int    `json:"duration"`
@@ -123,15 +124,15 @@ type ActionLog struct {
 }
 
 type XMA struct {
-	XMALayoutType    int         `json:"xma_layout_type"`
-	TargetURL        string      `json:"target_url"`
-	TitleText        string      `json:"title_text"`
-	SubtitleText     string      `json:"subtitle_text"`
-	CaptionBodyText  string      `json:"caption_body_text"`
-	PreviewURL       string      `json:"preview_url"`
-	PreviewWidth     int         `json:"preview_width"`
-	PreviewHeight    int         `json:"preview_height"`
-	PreviewMediaFBID json.Number `json:"preview_media_fbid"`
+	XMALayoutType    int                  `json:"xma_layout_type"`
+	TargetURL        string               `json:"target_url"`
+	TitleText        string               `json:"title_text"`
+	SubtitleText     string               `json:"subtitle_text"`
+	CaptionBodyText  string               `json:"caption_body_text"`
+	PreviewURL       string               `json:"preview_url"`
+	PreviewWidth     int                  `json:"preview_width"`
+	PreviewHeight    int                  `json:"preview_height"`
+	PreviewMediaFBID types.StringOrNumber `json:"preview_media_fbid"`
 	PreviewURLInfo   *struct {
 		URL    string `json:"url"`
 		Width  int    `json:"width"`
@@ -153,8 +154,8 @@ type MentionedEntity struct {
 }
 
 type Media struct {
-	ID             json.Number `json:"id"`
-	MediaType      int         `json:"media_type"`
+	ID             types.StringOrNumber `json:"id"`
+	MediaType      int                  `json:"media_type"`
 	ImageVersions2 *struct {
 		Candidates []*Version `json:"candidates"`
 	} `json:"image_versions2"`
@@ -379,7 +380,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 	case "media", "media_share", "clip", "felix_share":
 		media := item.sharedMedia()
 		if media != nil && len(media.FileVersions) > 0 {
-			return media.FileVersions[0].file(media.ID.String())
+			return media.FileVersions[0].file(mediaFBID(media.ID))
 		}
 		att := media.attachment()
 		if att == nil {
@@ -426,7 +427,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 			AttachmentCDNURL:   audio.AudioSrc,
 			PlayableDurationMS: audio.DurationMS,
 		}
-		att.AttachmentFBID, _, _ = strings.Cut(item.VoiceMedia.Media.ID, "_")
+		att.AttachmentFBID = mediaFBID(item.VoiceMedia.Media.ID)
 		if audio.Fallback != nil {
 			att.IGFallbackURL = audio.Fallback.AudioSrc
 		}
@@ -507,7 +508,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 			content := &slidetypes.MessageContentMultiMedia{}
 			for _, xma := range item.XMA {
 				if att := xma.attachment(); att != nil {
-					att.AttachmentFBID = xma.PreviewMediaFBID.String()
+					att.AttachmentFBID = mediaFBID(xma.PreviewMediaFBID)
 					content.Attachments = append(content.Attachments, att)
 				}
 			}
@@ -571,7 +572,7 @@ func (media *Media) attachment() *slidetypes.Attachment {
 	}
 	att := bestVersion(versions).attachment()
 	if att != nil {
-		att.AttachmentFBID = media.ID.String()
+		att.AttachmentFBID = mediaFBID(media.ID)
 	}
 	return att
 }
@@ -588,6 +589,11 @@ func (fv *FileVersion) file(fbid string) slidetypes.MessageContent {
 		Attachment: &slidetypes.Attachment{AttachmentFBID: fbid, AttachmentCDNURL: fileURL, IGFallbackURL: fv.PlayableURLFallback},
 		FileName:   fv.TitleText,
 	}
+}
+
+func mediaFBID(id types.StringOrNumber) string {
+	fbid, _, _ := strings.Cut(string(id), "_")
+	return fbid
 }
 
 func bestVersion(versions []*Version) *Version {
