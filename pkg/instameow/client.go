@@ -86,6 +86,9 @@ type Client struct {
 	lastViewerlessReload time.Time
 	viewerlessBackoff    time.Duration
 
+	threadPageLock sync.Mutex
+	lastThreadPage time.Time
+
 	noticeCheckLock sync.Mutex
 	lastNoticeCheck time.Time
 

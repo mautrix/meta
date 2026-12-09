@@ -369,10 +369,7 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 		}
 		msg := item.ToSlide(fbids, viewerFBID)
 		if msg == nil {
-			zerolog.Ctx(ctx).Warn().
-				Str("item_type", item.ItemType).
-				Str("message_id", item.MessageID).
-				Msg("Skipping native item without a native conversion")
+			zerolog.Ctx(ctx).Warn().Str("item_type", item.ItemType).Msg("Skipping native item without a message ID")
 			continue
 		}
 		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
