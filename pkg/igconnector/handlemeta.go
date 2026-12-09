@@ -232,34 +232,6 @@ func (ic *IGClient) wrapChatResync(thread *slidetypes.ThreadInfo, useBundle bool
 	}
 }
 
-func (ic *IGClient) useNativeChatInfo(evt *simplevent.ChatResync, thread *slidetypes.ThreadInfo) {
-	nativeInfo := evt.ChatInfo
-	nativeInfo.Avatar = nil
-	for _, member := range nativeInfo.Members.MemberMap {
-		if member.UserInfo != nil {
-			member.UserInfo.IsBot = nil
-		}
-	}
-	evt.ChatInfo = nil
-	evt.GetChatInfoFunc = func(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
-		if portal.MXID != "" {
-			return nativeInfo, nil
-		}
-		resp, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(thread.ID))
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch thread info for new room")
-			return nativeInfo, nil
-		} else if resp.ThreadInfo.AsIGDirectThread == nil {
-			zerolog.Ctx(ctx).Warn().Msg("No thread info received for new room")
-			return nativeInfo, nil
-		}
-		evt.BundledBackfillData = resp.ThreadInfo.AsIGDirectThread
-		webInfo := ic.wrapChatInfo(resp.ThreadInfo.AsIGDirectThread)
-		webInfo.UserLocal = nativeInfo.UserLocal
-		return webInfo, nil
-	}
-}
-
 func (ic *IGClient) getAndResyncThread(ctx context.Context, threadIGID, source string) (networkid.PortalKey, error) {
 	zerolog.Ctx(ctx).Debug().Str("thread_igid", threadIGID).Msg("Fetching and resyncing thread")
 	resp, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(threadIGID))

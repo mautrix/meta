@@ -60,11 +60,7 @@ func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slide
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to save thread mappings")
 		}
-		evt := ic.wrapChatResync(node.Node.AsIGDirectThread, false, "mailbox")
-		if mailbox.Native {
-			ic.useNativeChatInfo(evt, node.Node.AsIGDirectThread)
-		}
-		events = append(events, evt)
+		events = append(events, ic.wrapChatResync(node.Node.AsIGDirectThread, false, "mailbox"))
 	}
 	if retryCtx.Err() != nil {
 		done()
@@ -185,7 +181,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		defer release()
 	}
 
-	processThread := func(thread *slidetypes.ThreadInfo, native bool) error {
+	processThread := func(thread *slidetypes.ThreadInfo) error {
 		err := ic.saveThreadMappings(ctx, thread)
 		if err != nil {
 			return fmt.Errorf("failed to save thread mappings: %w", err)
@@ -194,18 +190,14 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		if !since.IsZero() {
 			source = "resnapshot"
 		}
-		evt := ic.wrapChatResync(thread, false, source)
-		if native {
-			ic.useNativeChatInfo(evt, thread)
-		}
-		res := ic.UserLogin.QueueRemoteEvent(evt)
+		res := ic.UserLogin.QueueRemoteEvent(ic.wrapChatResync(thread, false, source))
 		if !res.Success {
 			return res.Error
 		}
 		return nil
 	}
 	hasMore := true
-	processThreads := func(threads slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]], native bool) bool {
+	processThreads := func(threads slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]) bool {
 		cursor = threads.PageInfo.EndCursor
 		hasMore = threads.PageInfo.HasNextPage
 		for _, edge := range threads.Edges {
@@ -221,7 +213,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 				hasMore = false
 				return true
 			}
-			if err := processThread(edge.Node.AsIGDirectThread, native); err != nil {
+			if err := processThread(edge.Node.AsIGDirectThread); err != nil {
 				log.Err(err).Str("thread_igid", edge.Node.AsIGDirectThread.ID).Msg("Failed to process thread")
 				return false
 			}
@@ -246,7 +238,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 			log.Warn().Msg("Initial inbox response didn't contain a mailbox")
 			return false
 		}
-		return processThreads(resp.Mailbox.ThreadsByFolder, false)
+		return processThreads(resp.Mailbox.ThreadsByFolder)
 	}
 
 	batchCount := 0
@@ -280,7 +272,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 				batchCount = 1
 				continue
 			}
-			if !processThreads(threads, true) {
+			if !processThreads(threads) {
 				return
 			}
 			batchCount++
@@ -298,7 +290,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 			log.Warn().Msg("Pagination response didn't contain a mailbox")
 			return
 		}
-		if !processThreads(resp.Mailbox.ThreadsByFolder, false) {
+		if !processThreads(resp.Mailbox.ThreadsByFolder) {
 			return
 		}
 		batchCount++
