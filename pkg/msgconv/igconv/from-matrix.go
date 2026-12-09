@@ -143,15 +143,14 @@ func (mc *MessageConverter) ToInstagram(
 			}
 			mimeType := cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data))
 			if content.BeeperViewLimited == nil {
-				req := &directtypes.SendMediaRequest{
+				return &directtypes.SendMediaRequest{
 					ThreadID:      meta.IGThreadID,
 					ClientContext: strconv.FormatInt(otid, 10),
 					Data:          data,
 					MimeType:      mimeType,
 					FileName:      content.GetFileName(),
 					VoiceWaveform: mediadl.VoiceWaveform(content),
-				}
-				return req, nil
+				}, nil
 			}
 			return &directtypes.SendRavenRequest{
 				ThreadID:      meta.IGThreadID,
