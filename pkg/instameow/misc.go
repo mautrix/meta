@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 
 	"github.com/google/go-querystring/query"
+	"github.com/rs/zerolog"
+	"github.com/tidwall/gjson"
 	"go.mau.fi/util/jsonbytes"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
@@ -124,6 +128,15 @@ func (c *Client) Logout(ctx context.Context) error {
 	return nil
 }
 
+var ErrMediaNotFound = errors.New("instagram media not found")
+
+func isAccountCheckResponse(body []byte) bool {
+	res := gjson.ParseBytes(body)
+	message := res.Get("message").Str
+	return instagramWebChallengeReason(message) || message == "login_required" || message == "feedback_required" ||
+		res.Get("checkpoint_url").Exists() || res.Get("require_login").Bool()
+}
+
 func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string) (*responses.FetchMediaResponse, error) {
 	if c == nil {
 		return nil, ErrClientIsNil
@@ -154,6 +167,13 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	resp, respBody, err := c.http.MakeRequest(ctx, reqUrl, http.MethodGet, h, nil, types.NONE)
 	if err != nil {
 		c.checkResponseError(err)
+		if resp != nil && resp.StatusCode == http.StatusBadRequest {
+			httpclient.AddRedactedResponse(zerolog.Ctx(ctx).Warn().Str("media_id", mediaID), respBody).
+				Msg("Media info request failed with HTTP 400")
+			if !isAccountCheckResponse(respBody) {
+				return nil, fmt.Errorf("%w (400 response for %s)", ErrMediaNotFound, mediaID)
+			}
+		}
 		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
 	}
 

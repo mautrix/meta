@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/url"
@@ -386,7 +387,9 @@ func (mc *MessageConverter) fetchXMAMedia(
 		mediaShortcode = match[1]
 	}
 	resp, err := cli.FetchMedia(ctx, strconv.FormatInt(targetID, 10), mediaShortcode)
-	if err != nil {
+	if errors.Is(err, instameow.ErrMediaNotFound) {
+		return nil, "not found", mautrix.MNotFound.WithMessage("Post isn't available")
+	} else if err != nil {
 		return nil, "fetch fail", err
 	} else if len(resp.Items) == 0 {
 		return nil, "empty response", fmt.Errorf("no items found in XMA media fetch response")
