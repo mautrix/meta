@@ -180,11 +180,11 @@ func (m *MetaNativeLogin) StartWithParams(
 	params bridgev2.LoginStartParams,
 ) (*bridgev2.LoginStep, error) {
 	m.transport = params.HTTP
-	step, err := m.start(ctx, msgStepCredentialsInstructions.Message())
-	if err == nil && params.Override != nil {
+	step := instagramCredentialsStep(msgStepCredentialsInstructions.Message())
+	if params.Override != nil {
 		step.UserInputParams.Fields[0].DefaultValue = params.Override.RemoteProfile.Username
 	}
-	return step, err
+	return step, nil
 }
 
 func (m *MetaNativeLogin) start(ctx context.Context, instructions l10n.Message) (*bridgev2.LoginStep, error) {
@@ -195,8 +195,15 @@ func (m *MetaNativeLogin) start(ctx context.Context, instructions l10n.Message) 
 	m.webSessionReady = false
 	m.pendingWebChallengeURL = ""
 	m.pendingNativeSession = nil
+	if err := m.newClient(ctx); err != nil {
+		return nil, err
+	}
+	return instagramCredentialsStep(instructions), nil
+}
+
+func (m *MetaNativeLogin) newClient(ctx context.Context) error {
 	if m.User == nil || m.Main == nil {
-		return nil, errors.New("instagram login is not initialized")
+		return errors.New("instagram login is not initialized")
 	}
 	log := m.User.Log.With().Str("component", "instagram_login").Logger()
 	log.Debug().
@@ -214,7 +221,7 @@ func (m *MetaNativeLogin) start(ctx context.Context, instructions l10n.Message) 
 	if m.User.User != nil {
 		userID = m.User.MXID
 	} else if m.Main.DB != nil {
-		return nil, errors.New("instagram login user is missing database state")
+		return errors.New("instagram login user is missing database state")
 	}
 	loginCookies := &cookies.Cookies{Platform: types.Instagram}
 	loginCookies.UpdateValues(nil)
@@ -240,10 +247,10 @@ func (m *MetaNativeLogin) start(ctx context.Context, instructions l10n.Message) 
 		m.transport,
 	)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	m.client = client
-	return instagramCredentialsStep(instructions), nil
+	return nil
 }
 
 func (m *MetaNativeLogin) Cancel() {
@@ -269,9 +276,9 @@ func (m *MetaNativeLogin) SubmitUserInput(
 	input map[string]string,
 ) (*bridgev2.LoginStep, error) {
 	if m.client == nil {
-		return instagramCredentialsStep(
-			msgStepCredentialsExpiredInstructions.Message(),
-		), nil
+		if err := m.newClient(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if m.caaIdentifier != "" {
 		return m.continueCAAFallback(ctx, input)
