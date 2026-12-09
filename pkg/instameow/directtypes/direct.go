@@ -45,20 +45,28 @@ type InboxResponse struct {
 }
 
 type Thread struct {
-	ThreadID           string             `json:"thread_id"`
-	ThreadV2ID         string             `json:"thread_v2_id"`
-	MessagingThreadKey int64              `json:"messaging_thread_key"`
-	ThreadTitle        string             `json:"thread_title"`
-	IsGroup            bool               `json:"is_group"`
-	Users              []*User            `json:"users"`
-	AdminUserIDs       []json.Number      `json:"admin_user_ids"`
-	LastActivityAt     jsontime.UnixMicro `json:"last_activity_at"`
-	Muted              *bool              `json:"muted"`
-	IsPin              *bool              `json:"is_pin"`
-	Pending            bool               `json:"pending"`
-	Spam               bool               `json:"spam"`
-	MarkedAsUnread     bool               `json:"marked_as_unread"`
-	LastSeenAt         map[string]*struct {
+	ThreadID           string                `json:"thread_id"`
+	ThreadV2ID         string                `json:"thread_v2_id"`
+	MessagingThreadKey int64                 `json:"messaging_thread_key"`
+	ThreadTitle        string                `json:"thread_title"`
+	IsGroup            bool                  `json:"is_group"`
+	Users              []*User               `json:"users"`
+	AdminUserIDs       []json.Number         `json:"admin_user_ids"`
+	LastActivityAt     jsontime.UnixMicro    `json:"last_activity_at"`
+	Muted              *bool                 `json:"muted"`
+	IsPin              *bool                 `json:"is_pin"`
+	Pending            bool                  `json:"pending"`
+	Spam               bool                  `json:"spam"`
+	MarkedAsUnread     bool                  `json:"marked_as_unread"`
+	Nicknames          []slidetypes.Nickname `json:"nicknames"`
+	ThreadImage        *struct {
+		ImageVersions2 struct {
+			Candidates []struct {
+				URL string `json:"url"`
+			} `json:"candidates"`
+		} `json:"image_versions2"`
+	} `json:"thread_image"`
+	LastSeenAt map[string]*struct {
 		CreatedAt jsontime.UnixMicroString `json:"created_at"`
 	} `json:"last_seen_at"`
 	Items        []*Item `json:"items"`
@@ -72,6 +80,7 @@ type User struct {
 	FullName                 string `json:"full_name"`
 	ProfilePicURL            string `json:"profile_pic_url"`
 	InteropMessagingUserFBID int64  `json:"interop_messaging_user_fbid"`
+	AIAgentType              string `json:"ai_agent_type"`
 	FriendshipStatus         *struct {
 		Blocking *bool `json:"blocking"`
 	} `json:"friendship_status"`
@@ -89,8 +98,12 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 		IsMuted:        thread.Muted,
 		IsPin:          thread.IsPin,
 		MarkedAsUnread: thread.MarkedAsUnread,
+		Nicknames:      thread.Nicknames,
 
 		LastActivityTimestampMS: jsontime.UnixMilliString{Time: thread.LastActivityAt.Truncate(time.Millisecond)},
+	}
+	if thread.ThreadImage != nil && len(thread.ThreadImage.ImageVersions2.Candidates) > 0 {
+		info.ThreadImageURL = thread.ThreadImage.ImageVersions2.Candidates[0].URL
 	}
 	if thread.Spam {
 		info.SystemFolder = "SPAM"
@@ -194,6 +207,7 @@ func (user *User) toSlide() *slidetypes.User {
 		Username:                 user.Username,
 		FullName:                 user.FullName,
 		ProfilePicURL:            user.ProfilePicURL,
+		AIAgentType:              user.AIAgentType,
 	}
 	if user.FriendshipStatus != nil {
 		slideUser.FriendshipStatus.Blocking = user.FriendshipStatus.Blocking
