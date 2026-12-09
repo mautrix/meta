@@ -87,6 +87,7 @@ type Item struct {
 		AltText     string `json:"alt_text"`
 	} `json:"store_sticker"`
 	Like      string `json:"like"`
+	LegacyXMA *XMA   `json:"xma"`
 	XMA       []*XMA `json:"-"`
 	Reactions *struct {
 		Emojis []*struct {
@@ -355,6 +356,10 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 			if img := item.XMA[0].previewImage(); img != nil {
 				return &slidetypes.MessageContentSticker{PreviewURL: img.URL, PreviewWidth: img.Width, PreviewHeight: img.Height}
 			}
+		}
+	case "xma":
+		if item.LegacyXMA != nil {
+			return &slidetypes.MessageContentXMA{XMA: item.LegacyXMA.toSlide(item), XMATextBody: item.Text}
 		}
 	case "generic_xma":
 		if len(item.XMA) > 0 && item.XMA[0] != nil && item.XMA[0].XMALayoutType == 9 {
