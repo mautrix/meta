@@ -108,6 +108,9 @@ func filterTableThreads(tbl *table.LSTable, threads map[int64]struct{}) {
 func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 	if !c.configs.MessengerOpenWrite {
 		return
+	} else if c.nativeMailboxLive() {
+		zerolog.Ctx(ctx).Debug().Msg("Not resnapshotting mailbox, the native mailbox stream is live")
+		return
 	}
 	c.mailboxResnapshot.Lock()
 	defer c.mailboxResnapshot.Unlock()
