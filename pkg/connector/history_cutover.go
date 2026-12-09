@@ -34,6 +34,8 @@ func (m *MetaClient) resetMessengerBackfill(ctx context.Context, portalKey netwo
 
 func (m *MetaClient) storeThreadCutover(ctx context.Context, cutover *table.LSCreateOpenToE2EEThreadLink) error {
 	var reopened bool
+	historyDevice := m.historyDevice()
+	hasHistoryDevice := historyDevice != nil && historyDevice.ID != ""
 	err := m.Main.DB.DoTxn(ctx, nil, func(ctx context.Context) error {
 		previous, previousShowHistory, err := m.Main.DB.GetOpenThreadKey(ctx, m.UserLogin.ID, cutover.ArmadilloThreadID)
 		if err != nil {
@@ -47,7 +49,7 @@ func (m *MetaClient) storeThreadCutover(ctx context.Context, cutover *table.LSCr
 		portal, err := m.Main.Bridge.DB.Portal.GetByIDWithUncertainReceiver(ctx, m.makeFBPortalKey(cutover.ArmadilloThreadID, table.UNKNOWN_THREAD_TYPE))
 		if err != nil {
 			return err
-		} else if portal == nil || portal.MXID == "" || !portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() {
+		} else if portal == nil || portal.MXID == "" || !portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() || !hasHistoryDevice {
 			return nil
 		}
 		reopened, err = m.resetMessengerBackfill(ctx, portal.PortalKey)

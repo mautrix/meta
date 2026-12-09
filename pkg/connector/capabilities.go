@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"sync"
+	"time"
 
 	"go.mau.fi/util/ffmpeg"
 	"go.mau.fi/util/jsontime"
@@ -56,7 +57,7 @@ func (m *MetaConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (m *MetaConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 22
+	return 1, 23
 }
 
 const MaxTextLength = 20000
@@ -71,7 +72,7 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 func capID() string {
-	base := "fi.mau.meta.capabilities.2026_11_27"
+	base := "fi.mau.meta.capabilities.2026_12_08"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
@@ -201,6 +202,13 @@ func initCaps() {
 	metaCapsWithE2EGroup.MemberActions = map[event.MemberAction]event.CapabilitySupportLevel{
 		event.MemberActionInvite: event.CapLevelFullySupported,
 		event.MemberActionKick:   event.CapLevelFullySupported,
+	}
+	metaCapsWithE2E.State = event.StateFeatureMap{
+		event.StateBeeperDisappearingTimer.Type: {Level: event.CapLevelFullySupported},
+	}
+	metaCapsWithE2E.DisappearingTimer = &event.DisappearingTimerCapability{
+		Types:  []event.DisappearingType{event.DisappearingTypeAfterSend},
+		Timers: []jsontime.Milliseconds{jsontime.MS(24 * time.Hour)},
 	}
 
 	metaCapsGroup = metaCaps.Clone()

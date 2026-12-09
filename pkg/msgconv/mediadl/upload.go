@@ -82,11 +82,11 @@ func downscaleGIF(ctx context.Context, data []byte) ([]byte, error) {
 	if err != nil || max(cfg.Width, cfg.Height) <= MaxGIFDimension || !ffmpeg.Supported() {
 		return data, nil
 	}
-	tempDir, err := os.MkdirTemp("", "mautrix_meta_gif_*")
+	tempDir, cleanupTemp, err := ffmpeg.CreateTempDirFunc(ctx, "mautrix_meta_gif")
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tempDir)
+	defer cleanupTemp()
 	inputPath := filepath.Join(tempDir, "input.gif")
 	palettePath := filepath.Join(tempDir, "palette.png")
 	outputPath := filepath.Join(tempDir, "output.gif")
@@ -94,13 +94,13 @@ func downscaleGIF(ctx context.Context, data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = ffmpeg.ConvertPathWithDestination(ctx, inputPath, palettePath, nil, []string{
+	err = ffmpeg.ConvertPathWithDestination(ctx, inputPath, palettePath, []string{"-f", "gif"}, []string{
 		"-vf", gifScaleFilter + ",palettegen", "-update", "1",
 	}, false)
 	if err != nil {
 		return nil, err
 	}
-	err = ffmpeg.ConvertPathWithDestination(ctx, inputPath, outputPath, nil, []string{
+	err = ffmpeg.ConvertPathWithDestination(ctx, inputPath, outputPath, []string{"-f", "gif"}, []string{
 		"-i", palettePath, "-lavfi", gifScaleFilter + "[s];[s][1:v]paletteuse",
 	}, false)
 	if err != nil {

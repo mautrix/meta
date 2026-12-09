@@ -274,18 +274,12 @@ func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2
 		}
 		var replPath string
 		if needVoiceConvert {
+			demuxer := ffmpeg.DemuxerFromMime(params.MimeType)
+			if demuxer == "" {
+				return nil, fmt.Errorf("%w: no demuxer found for mimetype %s", bridgev2.ErrMediaConvertFailed, params.MimeType)
+			}
 			destFile := dest.(*os.File)
-			_, err = destFile.Seek(0, io.SeekStart)
-			if err != nil {
-				return nil, err
-			}
-			_ = destFile.Close()
-			sourceFileName := destFile.Name() + exmime.ExtensionFromMimetype(params.MimeType)
-			err = os.Rename(destFile.Name(), sourceFileName)
-			if err != nil {
-				return nil, err
-			}
-			replPath, err = ffmpeg.ConvertPath(ctx, sourceFileName, ".ogg", []string{}, []string{"-c:a", "libopus"}, true)
+			replPath, err = ffmpeg.ConvertPath(ctx, destFile.Name(), ".ogg", []string{"-f", demuxer}, []string{"-c:a", "libopus"}, true)
 			if err != nil {
 				return nil, fmt.Errorf("%w (audio to ogg/opus): %w", bridgev2.ErrMediaConvertFailed, err)
 			}
