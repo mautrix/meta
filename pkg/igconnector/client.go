@@ -318,7 +318,11 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 				Error:      MetaGraphQLError,
 				Message:    gqlErr.Message,
 			})
-		} else if errors.Is(err, instameow.ErrInboxMissingViewer) && attempts < MaxConnectRetries {
+		} else if attempts < MaxConnectRetries && (errors.Is(err, instameow.ErrInboxMissingViewer) || (cli.HasNativeSession() && (isInstagramTimeout(err) ||
+			errors.Is(err, httpclient.ErrRequestFailed) ||
+			errors.Is(err, httpclient.ErrResponseReadFailed) ||
+			errors.Is(err, httpclient.ErrMaxRetriesReached) ||
+			errors.Is(err, httpclient.ErrRateLimited)))) {
 			ic.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      MetaConnectError,
