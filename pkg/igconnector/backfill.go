@@ -65,11 +65,12 @@ func (ic *IGClient) fetchForwardBackfill(ctx context.Context, params bridgev2.Fe
 		thread, native = bundle, false
 	}
 	if thread == nil && native {
-		page, err := ic.fetchNativeThreadPage(ctx, meta, "")
+		var err error
+		thread, err = ic.fetchNativeThread(ctx, meta)
 		if err != nil {
 			return nil, err
 		}
-		thread = &slidetypes.ThreadInfo{SlideMessages: page}
+		params.Portal.UpdateInfo(ctx, ic.wrapChatInfo(thread), ic.UserLogin, nil, time.Time{})
 	}
 	return ic.fetchForwardBackfillFrom(ctx, params, meta, thread, native)
 }
@@ -325,11 +326,28 @@ func (ic *IGClient) fetchNativeBackwardBackfill(
 	return resp, ctx.Err()
 }
 
+func (ic *IGClient) fetchNativeThread(ctx context.Context, meta *metaid.PortalMetadata) (*slidetypes.ThreadInfo, error) {
+	nativeThread, err := ic.Client.FetchNativeThread(ctx, meta.IGThreadID)
+	if err != nil {
+		return nil, err
+	}
+	thread := nativeThread.ToSlide(ctx, ic.nativeViewer())
+	if err = ic.saveThreadMappings(ctx, thread); err != nil {
+		return nil, err
+	}
+	thread.SlideMessages, err = ic.convertNativeItems(ctx, nativeThread.Items, nativeThread.OlderCursor())
+	return thread, err
+}
+
 func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.PortalMetadata, beforeItemID string) (*slidetypes.SlideMessages, error) {
 	items, olderCursor, err := ic.Client.FetchThreadPage(ctx, meta.IGThreadID, beforeItemID)
 	if err != nil {
 		return nil, err
 	}
+	return ic.convertNativeItems(ctx, items, olderCursor)
+}
+
+func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes.Item, olderCursor string) (*slidetypes.SlideMessages, error) {
 	fbids, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs(items))
 	if err != nil {
 		return nil, err
@@ -381,4 +399,16 @@ func (ic *IGClient) resolveNativeUsers(ctx context.Context, pks []int64) (map[in
 		fbids[pk] = fbid
 	}
 	return fbids, nil
+}
+
+func (ic *IGClient) nativeViewer() *directtypes.User {
+	return &directtypes.User{PK: ic.nativeViewerPK(), InteropMessagingUserFBID: metaid.ParseUserLoginID(ic.UserLogin.ID)}
+}
+
+func (ic *IGClient) nativeViewerPK() int64 {
+	if session := ic.Client.GetInstagramNativeSession(); session != nil {
+		pk, _ := strconv.ParseInt(session.UserID, 10, 64)
+		return pk
+	}
+	return 0
 }

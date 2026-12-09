@@ -440,15 +440,3 @@ func (ic *IGClient) resolveNativeUser(ctx context.Context, pk int64) (int64, err
 	fbids, err := ic.resolveNativeUsers(ctx, []int64{pk})
 	return fbids[pk], err
 }
-
-func (ic *IGClient) nativeViewer() *directtypes.User {
-	return &directtypes.User{PK: ic.nativeViewerPK(), InteropMessagingUserFBID: metaid.ParseUserLoginID(ic.UserLogin.ID)}
-}
-
-func (ic *IGClient) nativeViewerPK() int64 {
-	if session := ic.Client.GetInstagramNativeSession(); session != nil {
-		pk, _ := strconv.ParseInt(session.UserID, 10, 64)
-		return pk
-	}
-	return 0
-}
