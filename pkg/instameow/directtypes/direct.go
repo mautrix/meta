@@ -44,6 +44,11 @@ type InboxResponse struct {
 	Status       string             `json:"status"`
 }
 
+type ThreadResponse struct {
+	Thread *Thread `json:"thread"`
+	Status string  `json:"status"`
+}
+
 type Thread struct {
 	ThreadID           string                `json:"thread_id"`
 	ThreadV2ID         string                `json:"thread_v2_id"`
@@ -147,12 +152,19 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 		}
 		messages.Edges = append(messages.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
 	}
-	if thread.HasOlder && thread.OldestCursor != EndCursor {
-		messages.PageInfo.EndCursor = thread.OldestCursor
-		messages.PageInfo.HasNextPage = thread.OldestCursor != ""
+	if cursor := thread.OlderCursor(); cursor != "" {
+		messages.PageInfo.EndCursor = cursor
+		messages.PageInfo.HasNextPage = true
 	}
 	info.SlideMessages = messages
 	return info
+}
+
+func (thread *Thread) OlderCursor() string {
+	if thread.HasOlder && thread.OldestCursor != EndCursor {
+		return thread.OldestCursor
+	}
+	return ""
 }
 
 type PandoInbox struct {

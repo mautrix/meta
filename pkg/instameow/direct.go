@@ -59,6 +59,28 @@ func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, er
 	return &inbox, nil
 }
 
+func (c *Client) FetchNativeThread(ctx context.Context, threadID string) (*directtypes.Thread, error) {
+	path := "direct_v2/threads/" + threadID + "/"
+	query := orderedQuery(
+		"limit", "20",
+		"visual_message_return_type", "unseen",
+		"igd_request_log_tracking_id", uuid.NewString(),
+	)
+	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	if err != nil {
+		c.checkResponseError(err)
+		return nil, fmt.Errorf("failed to fetch thread: %w", err)
+	}
+	c.updateNativeSession(ctx, resp)
+	var thread directtypes.ThreadResponse
+	if err = json.Unmarshal(body, &thread); err != nil {
+		return nil, fmt.Errorf("failed to parse thread response: %w", err)
+	} else if thread.Status != "ok" || thread.Thread == nil {
+		return nil, fmt.Errorf("unexpected thread response status %q", thread.Status)
+	}
+	return thread.Thread, nil
+}
+
 func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
 	inbox, err := c.fetchInbox(ctx)
 	if err != nil {
