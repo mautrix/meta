@@ -22,6 +22,9 @@ type Configs struct {
 	Bitmap             *crypto.Bitmap
 	CSRBitmap          *crypto.Bitmap
 	ParentThreadKeys   []int64
+
+	PostQueryEnabled         bool
+	DirectThreadChainEnabled bool
 }
 
 func NewConfigs(client Client) *Configs {
