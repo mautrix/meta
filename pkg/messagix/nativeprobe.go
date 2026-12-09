@@ -61,6 +61,13 @@ var nativeProbeCursorRegex = regexp.MustCompile(`HCx[A-Za-z0-9_-]{30,}`)
 
 const nativeProbeMaxFollowUps = 30
 
+var nativeProbeTopics = []string{
+	"/t_rtc", "/mercury", "/t_rtc_log", "/webrtc_response", "/delete_messages_notification", "/pp", "/webrtc",
+	"/quick_promotion_refresh", "/t_omnistore_sync_low_pri", "/get_media_resp", "/t_dr_response",
+	"/disable_presence_reporting", "/t_push", "/rs_resp", "/t_region_hint", "/video_rt_pipe_res",
+	"/orca_message_notifications", "/t_trace", "/sr_res", "/ls_resp", "/t_rtc_multi",
+}
+
 type nativeProbeQuery struct {
 	Database                 string `json:"database"`
 	EpochID                  int64  `json:"epoch_id"`
@@ -297,9 +304,26 @@ func (c *Client) runNativeProbeBypass(ctx context.Context, session *types.Native
 			},
 		},
 		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
-			appInfo, err := json.Marshal(map[string]string{
-				"ls_fdid": session.FamilyDeviceID.String(),
-				"ls_sv":   nativeProbeLSVersion,
+			sessionID := int64(rand.Uint32())
+			appInfo, err := json.Marshal(map[string]any{
+				"a":   identity.UserAgent,
+				"aid": identity.AppID,
+				"app_specific_info": map[string]string{
+					"ls_fdid": session.FamilyDeviceID.String(),
+					"ls_sv":   nativeProbeLSVersion,
+				},
+				"chat_on":    1,
+				"cp":         33303,
+				"ct":         "",
+				"d":          session.DeviceID.String(),
+				"dc":         regionHint,
+				"ecp":        90,
+				"fg":         1,
+				"mqtt_sid":   sessionID,
+				"no_auto_fg": 1,
+				"pf":         "jz",
+				"st":         nativeProbeTopics,
+				"u":          userID,
 			})
 			if err != nil {
 				return err
@@ -307,12 +331,12 @@ func (c *Client) runNativeProbeBypass(ctx context.Context, session *types.Native
 			appInfoString := string(appInfo)
 			payload, err := igthrift.Marshal(&mqttbypass.RequestPayload{
 				ConnectRequest: &mqttbypass.ConnectRequest{
-					SessionId:          int64(rand.Uint32()),
+					SessionId:          sessionID,
 					ClientCapabilities: 33303,
 					UserAgent:          identity.UserAgent,
 					DeviceId:           session.DeviceID.String(),
 					FamilyDeviceId:     session.FamilyDeviceID.String(),
-					Subscription:       &mqttbypass.SubscribeRequest{Topics: []string{"/ls_resp"}},
+					Subscription:       &mqttbypass.SubscribeRequest{Topics: nativeProbeTopics},
 					AppSpecificInfo:    &appInfoString,
 				},
 			})
