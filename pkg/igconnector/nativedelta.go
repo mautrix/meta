@@ -227,7 +227,9 @@ func (ic *IGClient) resyncNativeRequests(ctx context.Context) {
 func (ic *IGClient) handleNativeItem(
 	ctx context.Context, thread nativeThread, evt *slidetypes.NativePatchEvent, item *directtypes.Item,
 ) (bridgev2.EventHandlingResult, error) {
-	if item.ItemType != "action_log" {
+	if item.Ignored() {
+		return bridgev2.EventHandlingResultIgnored, nil
+	} else if item.ItemType != "action_log" {
 		fbids, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs([]*directtypes.Item{item}))
 		if err != nil {
 			return bridgev2.EventHandlingResult{}, err

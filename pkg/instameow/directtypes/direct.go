@@ -158,6 +158,9 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 	}
 	messages := &slidetypes.SlideMessages{}
 	for _, item := range thread.Items {
+		if item.Ignored() {
+			continue
+		}
 		msg := item.ToSlide(fbids, viewer.InteropMessagingUserFBID)
 		if msg == nil || msg.SenderFBID == 0 {
 			zerolog.Ctx(ctx).Warn().
