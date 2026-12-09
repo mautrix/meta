@@ -444,7 +444,17 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 	)
 	if itemType == "text" {
 		form = appendJSONField(form, "mentioned_user_ids", req.MentionedUserIDs)
-		form = appendReplyFields(form, req.ReplyTo, req.ReplyToUserID)
+		if req.ReplyTo != nil {
+			form = append(form,
+				"replied_to_client_context", req.ReplyTo.ClientContext,
+				"replied_to_action_source", "long_press",
+				"replied_to_item_id", req.ReplyTo.ItemID,
+				"replied_to_target_type", req.ReplyTo.ItemType,
+			)
+			if req.ReplyToUserID != "" {
+				form = append(form, "replied_to_user_id", req.ReplyToUserID)
+			}
+		}
 		form = appendJSONField(form, "mentioned_entities", req.MentionedEntities)
 		form = appendJSONField(form, "commands", req.Commands)
 	}
@@ -459,20 +469,14 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 	return &slidetypes.SendTextResponse{Message: msg}, nil
 }
 
-func appendReplyFields(form []string, replyTo *directtypes.ItemRef, replyToUserID string) []string {
-	if replyTo == nil {
-		return form
+func dropEmptyReplyFields(form []string) []string {
+	out := form[:0]
+	for i := 0; i+1 < len(form); i += 2 {
+		if form[i+1] != "" || !strings.HasPrefix(form[i], "replied_to_") {
+			out = append(out, form[i], form[i+1])
+		}
 	}
-	form = append(form,
-		"replied_to_client_context", replyTo.ClientContext,
-		"replied_to_action_source", "long_press",
-		"replied_to_item_id", replyTo.ItemID,
-		"replied_to_target_type", replyTo.ItemType,
-	)
-	if replyToUserID != "" {
-		form = append(form, "replied_to_user_id", replyToUserID)
-	}
-	return form
+	return out
 }
 
 func appendJSONField[T any](form []string, key string, value []T) []string {
@@ -696,7 +700,7 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 	var namespace, path, itemType string
 	headers := map[string]string{}
 	switch {
-	case len(req.Waveform) > 0:
+	case req.IsVoice:
 		namespace, path, itemType = "messenger_audio", "voice_attachment/", "voice_media"
 		headers["audio_type"] = "FILE_ATTACHMENT"
 	case !req.IsFile && strings.HasPrefix(req.MimeType, "video/"):
@@ -723,6 +727,10 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 	if err != nil {
 		return nil, err
 	}
+	var replyCC, replyAction, replyItemID, replyType string
+	if req.ReplyTo != nil {
+		replyCC, replyAction, replyItemID, replyType = req.ReplyTo.ClientContext, "long_press", req.ReplyTo.ItemID, req.ReplyTo.ItemType
+	}
 	var form []string
 	switch path {
 	case "file_attachment/":
@@ -740,16 +748,40 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 			"thread_ids", "[" + req.ThreadID + "]",
 			"send_attribution", "inbox",
 			"client_context", req.ClientContext,
+			"replied_to_client_context", replyCC,
 			"attachment_fbid", attachmentFBID,
+			"replied_to_action_source", replyAction,
+			"replied_to_item_id", replyItemID,
 			"device_id", session.Device.AndroidDeviceID,
 			"mutation_token", req.ClientContext,
+			"replied_to_target_type", replyType,
 			"_uuid", session.Device.DeviceID,
 			"waveform", string(waveform),
 			"waveform_sampling_frequency_hz", strconv.Itoa(req.WaveformFrequency),
 			"upload_id", uploadID,
+			"replied_to_user_id", req.ReplyToUserID,
 			"offline_threading_id", req.ClientContext,
 		}
-		form = appendReplyFields(form, req.ReplyTo, req.ReplyToUserID)
+	case "video_attachment/":
+		form = []string{
+			"action", "send_item",
+			"thread_ids", "[" + req.ThreadID + "]",
+			"send_attribution", "inbox",
+			"client_context", req.ClientContext,
+			"is_duplicate_attachment", "false",
+			"replied_to_client_context", replyCC,
+			"attachment_fbid", attachmentFBID,
+			"meta_gallery_media_info", "[]",
+			"replied_to_action_source", replyAction,
+			"replied_to_item_id", replyItemID,
+			"video_result", "",
+			"device_id", session.Device.AndroidDeviceID,
+			"mutation_token", req.ClientContext,
+			"replied_to_target_type", replyType,
+			"_uuid", session.Device.DeviceID,
+			"replied_to_user_id", req.ReplyToUserID,
+			"offline_threading_id", req.ClientContext,
+		}
 	default:
 		form = []string{
 			"action", "send_item",
@@ -757,23 +789,21 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 			"send_attribution", "inbox",
 			"client_context", req.ClientContext,
 			"is_duplicate_attachment", "false",
+			"replied_to_client_context", replyCC,
 			"attachment_fbid", attachmentFBID,
 			"meta_gallery_media_info", "[]",
-		}
-		if path == "video_attachment/" {
-			form = append(form, "video_result", "")
-		}
-		form = append(form,
+			"replied_to_action_source", replyAction,
+			"replied_to_item_id", replyItemID,
 			"device_id", session.Device.AndroidDeviceID,
 			"mutation_token", req.ClientContext,
+			"replied_to_target_type", replyType,
 			"_uuid", session.Device.DeviceID,
-		)
-		if path == "photo_attachment/" {
-			form = append(form, "allow_full_aspect_ratio", "true")
+			"allow_full_aspect_ratio", "true",
+			"replied_to_user_id", req.ReplyToUserID,
+			"offline_threading_id", req.ClientContext,
 		}
-		form = append(form, "offline_threading_id", req.ClientContext)
-		form = appendReplyFields(form, req.ReplyTo, req.ReplyToUserID)
 	}
+	form = dropEmptyReplyFields(form)
 	body, err := c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/"+path, orderedQuery(form...))
 	if err != nil {
 		return nil, fmt.Errorf("failed to send media: %w", err)

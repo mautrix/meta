@@ -77,11 +77,7 @@ func VoiceWaveform(content *event.MessageEventContent) *httpclient.WaveformData 
 	if content.MSC3245Voice == nil {
 		return nil
 	}
-	waveform, duration := GetAudioInfo(content)
-	if len(waveform) == 0 {
-		return nil
-	}
-	return makeRUploadWaveformData(waveform, duration)
+	return makeRUploadWaveformData(GetAudioInfo(content))
 }
 
 const MaxGIFDimension = 2048

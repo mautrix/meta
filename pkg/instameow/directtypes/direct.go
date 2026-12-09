@@ -68,6 +68,7 @@ type SendMediaRequest struct {
 	MimeType          string
 	FileName          string
 	IsFile            bool
+	IsVoice           bool
 	Waveform          []float64
 	WaveformFrequency int
 	ReplyTo           *ItemRef
