@@ -148,16 +148,18 @@ func (mc *MessageConverter) ToInstagram(
 						return nil, fmt.Errorf("%w (downscale gif): %w", bridgev2.ErrMediaConvertFailed, err)
 					}
 				}
-				waveform := mediadl.VoiceWaveform(content)
+				isVoice := content.MsgType == event.MsgAudio && content.MSC3245Voice != nil
 				req := &directtypes.SendMediaRequest{
 					ThreadID:      meta.IGThreadID,
 					ClientContext: strconv.FormatInt(otid, 10),
 					Data:          data,
 					MimeType:      mimeType,
 					FileName:      content.GetFileName(),
-					IsFile:        content.MsgType == event.MsgFile || (content.MsgType == event.MsgAudio && waveform == nil),
+					IsFile:        content.MsgType == event.MsgFile || (content.MsgType == event.MsgAudio && !isVoice),
+					IsVoice:       isVoice,
 				}
-				if waveform != nil {
+				if isVoice {
+					waveform := mediadl.VoiceWaveform(content)
 					req.Waveform, req.WaveformFrequency = waveform.Amplitudes, waveform.SamplingFrequency
 				}
 				return req, nil
