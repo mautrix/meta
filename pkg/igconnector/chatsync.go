@@ -62,7 +62,7 @@ func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slide
 		}
 		evt := ic.wrapChatResync(node.Node.AsIGDirectThread, false, "mailbox")
 		if mailbox.Native {
-			ic.useNativeChatInfo(evt, node.Node.AsIGDirectThread)
+			bundleNativeThread(evt, node.Node.AsIGDirectThread)
 		}
 		events = append(events, evt)
 	}
@@ -196,7 +196,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		}
 		evt := ic.wrapChatResync(thread, false, source)
 		if native {
-			ic.useNativeChatInfo(evt, thread)
+			bundleNativeThread(evt, thread)
 		}
 		res := ic.UserLogin.QueueRemoteEvent(evt)
 		if !res.Success {
@@ -237,7 +237,16 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		return true
 	}
 
+	native := ic.Client.HasNativeSession()
 	loadFromScratch := func() bool {
+		if native {
+			mailbox, _, err := ic.Client.FetchNativeMailbox(ctx)
+			if err != nil {
+				log.Err(err).Msg("Failed to fetch initial native inbox")
+				return false
+			}
+			return processThreads(mailbox.ThreadsByFolder, true)
+		}
 		resp, err := ic.Client.GetMailbox(ctx)
 		if err != nil {
 			log.Err(err).Msg("Failed to fetch initial inbox")
@@ -250,12 +259,12 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 	}
 
 	batchCount := 0
-	if cursor == "" {
+	if cursor == "" || (native && !strings.HasPrefix(cursor, instameow.NativeCursorPrefix)) {
 		log.Info().Msg("No start cursor, loading from scratch")
 		if !loadFromScratch() {
 			return
 		}
-		if ic.Client.HasNativeSession() {
+		if native {
 			batchCount++
 		}
 	} else {
@@ -270,15 +279,9 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		}
 		if strings.HasPrefix(cursor, instameow.NativeCursorPrefix) {
 			threads, err := ic.Client.FetchNativeInboxPage(ctx, cursor, viewerFBID)
-			if ctx.Err() != nil {
+			if err != nil {
+				log.Err(err).Msg("Failed to fetch more chats")
 				return
-			} else if err != nil {
-				log.Warn().Err(err).Msg("Failed to fetch native chat list page, restarting from the web inbox")
-				if !loadFromScratch() {
-					return
-				}
-				batchCount = 1
-				continue
 			}
 			if !processThreads(threads, true) {
 				return
