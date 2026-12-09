@@ -3055,13 +3055,13 @@ func (b *Browser) codeNotSentFallback(ctx context.Context, sendErr error, fallba
 		return noAlternative
 	}
 	zerolog.Ctx(ctx).Debug().Str("state", string(b.State)).Msg("Code couldn't be sent, opening the other two-factor methods")
-	b.NextPageError = remoteErr
 	state := b.State
 	if err := btn.TapButton(ctx, b.CurrentPage.Interpreter); err != nil {
 		return fmt.Errorf("tapping try another way button: %w", err)
 	} else if b.State == state {
 		return noAlternative
 	}
+	b.NextPageError = remoteErr
 	return nil
 }
 
