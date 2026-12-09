@@ -18,6 +18,7 @@ package igconnector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -64,21 +65,24 @@ func (ic *IGClient) fetchForwardBackfill(ctx context.Context, params bridgev2.Fe
 	case *slidetypes.ThreadInfo:
 		thread, native = bundle, false
 	}
-	if thread == nil && native {
-		var err error
-		thread, err = ic.fetchNativeThread(ctx, meta)
-		if err != nil {
-			return nil, err
-		}
-		params.Portal.UpdateInfo(ctx, ic.wrapChatInfo(thread), ic.UserLogin, nil, time.Time{})
+	resp, err := ic.fetchForwardBackfillFrom(ctx, params, meta, thread, native)
+	if native && errors.Is(err, errNativePageNeedsWeb) {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Native thread page has unconverted item types, retrying through the web path")
+		resp, err = ic.fetchForwardBackfillFrom(ctx, params, meta, nil, false)
 	}
-	return ic.fetchForwardBackfillFrom(ctx, params, meta, thread, native)
+	return resp, err
 }
 
 func (ic *IGClient) fetchForwardBackfillFrom(
 	ctx context.Context, params bridgev2.FetchMessagesParams, meta *metaid.PortalMetadata, thread *slidetypes.ThreadInfo, native bool,
 ) (*bridgev2.FetchMessagesResponse, error) {
-	if thread == nil {
+	if thread == nil && native {
+		var err error
+		if thread, err = ic.fetchNativeThread(ctx, meta); err != nil {
+			return nil, err
+		}
+		params.Portal.UpdateInfo(ctx, ic.wrapChatInfo(thread), ic.UserLogin, nil, time.Time{})
+	} else if thread == nil {
 		zerolog.Ctx(ctx).Debug().Msg("Fetching thread for forward backfill request...")
 		resp, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(meta.IGID))
 		if err != nil {
@@ -182,7 +186,14 @@ const BackfillCursorPrefix = "ig:"
 
 func (ic *IGClient) fetchBackwardBackfill(ctx context.Context, params bridgev2.FetchMessagesParams, meta *metaid.PortalMetadata) (*bridgev2.FetchMessagesResponse, error) {
 	if ic.Client.HasNativeSession() {
-		return ic.fetchNativeBackwardBackfill(ctx, params, meta, nativeBackfillCursor(params))
+		resp, err := ic.fetchNativeBackwardBackfill(ctx, params, meta, nativeBackfillCursor(params))
+		if !errors.Is(err, errNativePageNeedsWeb) {
+			return resp, err
+		} else if params.AnchorMessage == nil {
+			return nil, err
+		}
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Native thread page has unconverted item types, retrying through the web path")
+		params.Cursor = ""
 	}
 	cursorVal, ok := strings.CutPrefix(string(params.Cursor), BackfillCursorPrefix)
 	var beforeMessageID *string
@@ -300,6 +311,8 @@ func (ic *IGClient) wrapBackfillMessages(
 	return out, ic.completeBackfilledPolls(ctx, portal, pollStarts, pollUpdates)
 }
 
+var errNativePageNeedsWeb = errors.New("native thread page has item types without a native conversion")
+
 func nativeBackfillCursor(params bridgev2.FetchMessagesParams) string {
 	if cursor, ok := strings.CutPrefix(string(params.Cursor), instameow.NativeCursorPrefix); ok {
 		return cursor
@@ -365,12 +378,10 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
 		msg := item.ToSlide(fbids, viewerFBID)
-		if msg == nil || msg.SenderFBID == 0 {
-			zerolog.Ctx(ctx).Warn().
-				Str("item_type", item.ItemType).
-				Str("message_id", item.MessageID).
-				Int64("ig_user_id", item.UserID).
-				Msg("Skipping native item without a message ID or sender")
+		if msg == nil && item.MessageID != "" {
+			return nil, fmt.Errorf("%w (%s item %s)", errNativePageNeedsWeb, item.ItemType, item.MessageID)
+		} else if msg == nil {
+			zerolog.Ctx(ctx).Warn().Str("item_type", item.ItemType).Msg("Skipping native item without a message ID")
 			continue
 		}
 		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
@@ -397,8 +408,10 @@ func (ic *IGClient) resolveNativeUsers(ctx context.Context, pks []int64) (map[in
 			return nil, fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
 		} else if fbid == 0 {
 			user, err := ic.Client.FetchNativeUser(ctx, igid)
-			if err != nil {
-				zerolog.Ctx(ctx).Warn().Err(err).Int64("ig_user_id", pk).Msg("Failed to fetch unknown native user")
+			if errors.Is(err, instameow.ErrNativeUserNotFound) {
+				zerolog.Ctx(ctx).Debug().Int64("ig_user_id", pk).Msg("Native user no longer exists, bridging their items without a sender")
+			} else if err != nil {
+				return nil, fmt.Errorf("failed to fetch IG user %d: %w", pk, err)
 			} else if fbid = user.InteropMessagingUserFBID; fbid != 0 {
 				if err = ic.Main.DB.PutFBIDForIGUser(ctx, igid, fbid); err != nil {
 					return nil, fmt.Errorf("failed to save FBID for IG user %d: %w", pk, err)
