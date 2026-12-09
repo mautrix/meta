@@ -323,7 +323,7 @@ func parseItemAck(body []byte, itemType string) (msg slidetypes.SentMessage, err
 	}
 	return slidetypes.SentMessage{
 		ID:              resp.Payload.MessageID,
-		TimestampMS:     jsontime.UnixMilliString{Time: resp.Payload.Timestamp.Time},
+		TimestampMS:     jsontime.UnixMilliString{Time: resp.Payload.Timestamp.Truncate(time.Millisecond)},
 		IGItemID:        resp.Payload.ItemID,
 		IGClientContext: resp.Payload.ClientContext,
 		IGItemType:      itemType,
