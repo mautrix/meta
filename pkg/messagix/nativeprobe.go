@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -155,8 +156,8 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 				if ok {
 					p := resp.PayloadBytes()
 					evt = evt.Uint16("request_id", resp.RequestId()).Int("payload_bytes", len(p))
-					if ops, err := countNativeProbeOps(p); err == nil {
-						evt = evt.Int("ops", ops)
+					if ops, err := nativeProbeOps(p); err == nil {
+						evt = evt.Int("ops", len(ops)).Ints64("procs", nativeProbeProcedureIDs(ops))
 					}
 				}
 				evt.Msg("Native probe frame")
@@ -534,4 +535,28 @@ func nativeProbeNextCursor(payload []byte) (string, error) {
 		}
 	}
 	return "", errors.New("op 91 [2, cursor] not found")
+}
+
+// nativeProbeProcedureIDs returns the distinct hashed procedure IDs called by op 86, sorted.
+func nativeProbeProcedureIDs(ops []map[int16]any) []int64 {
+	seen := map[int64]struct{}{}
+	for _, op := range ops {
+		if code, _ := op[1].(int64); code != 86 {
+			continue
+		}
+		args, _ := op[2].([]any)
+		if len(args) == 0 {
+			continue
+		}
+		arg, _ := args[0].(map[int16]any)
+		if id, ok := arg[2].(int64); ok {
+			seen[id] = struct{}{}
+		}
+	}
+	ids := make([]int64, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
 }
