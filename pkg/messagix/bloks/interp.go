@@ -1732,12 +1732,11 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			return nil, fmt.Errorf("no such payload %q", name)
 		}
 		if len(call.Args) > 1 {
-			refs, err := i.Evaluate(ctx, &call.Args[1])
+			refs, err := evalAs[map[string]*BloksScriptLiteral](ctx, i, &call.Args[1], "getpayload")
 			if err != nil {
 				return nil, err
 			}
-			refMap, _ := refs.Value().(map[string]*BloksScriptLiteral)
-			for varname, value := range refMap {
+			for varname, value := range refs {
 				i.GlobalVars[BloksVariableID(varname)] = value
 			}
 		}
