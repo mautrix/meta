@@ -382,9 +382,7 @@ func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fat
 			return nil
 		} else if push.nextCursor == "" {
 			return nil
-		}
-		state.notePush(push)
-		if n == 1 && push.nextCursor == sentinel {
+		} else if n == 1 && push.nextCursor == sentinel {
 			state.setCursor("", "")
 			fatalError(errors.New("native mailbox cursor was rejected"))
 			return nil
