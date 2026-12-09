@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -141,6 +143,9 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 							Str("payload_head", hex.EncodeToString(p[:min(len(p), 8)]))
 					}
 					evt.Msg("Native probe frame")
+					if dir := os.Getenv("NATIVE_PROBE_DUMP_DIR"); dir != "" {
+						_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("frame-%d-%03d.bin", startedAt.Unix(), n)), frame, 0o600)
+					}
 					return nil
 				},
 				OnClose: func(reason dgw.EndOfDataReason) {
