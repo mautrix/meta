@@ -228,7 +228,7 @@ func (m *MetaNativeLogin) newClient(ctx context.Context) error {
 	if !m.nativeLogin && m.Main.DB != nil {
 		webDevice, err := m.Main.DB.GetInstagramWebDevice(ctx, userID)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load Instagram web device: %w", err)
+			return fmt.Errorf("failed to load Instagram web device: %w", err)
 		} else if webDevice != nil {
 			loginCookies.Set(cookies.IGCookieMachineID, webDevice.MachineID)
 			loginCookies.Set(cookies.IGCookieDeviceID, webDevice.DeviceID)
