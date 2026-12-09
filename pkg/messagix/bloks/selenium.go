@@ -2702,6 +2702,7 @@ func (b *Browser) switchMFAMethod(ctx context.Context, userInput map[string]stri
 	if btn == nil {
 		return false, nil
 	}
+	clear(userInput)
 	log := zerolog.Ctx(ctx)
 	log.Info().Str("mfatype", method).Msg("Switching MFA method from code page")
 	b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
