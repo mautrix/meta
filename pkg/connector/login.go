@@ -323,6 +323,7 @@ type MetaNativeLogin struct {
 	Main *MetaConnector
 
 	SavedClient         *messagix.Client
+	startParams         bridgev2.LoginStartParams
 	loginDevice         types.MessengerLoginDevice
 	phoneCookieFallback bool
 	inboxCookieFallback bool
@@ -390,10 +391,16 @@ func (m *MetaNativeLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error
 }
 
 func (m *MetaNativeLogin) StartWithParams(ctx context.Context, params bridgev2.LoginStartParams) (*bridgev2.LoginStep, error) {
+	m.startParams = params
+	return bloks.CredentialsStep(m.Mode), nil
+}
+
+func (m *MetaNativeLogin) setupClient(ctx context.Context) error {
 	log := zerolog.Ctx(ctx).With().Str("component", "messagix").Logger()
+	params := m.startParams
 	device, err := m.loadLoginDevice(ctx, m.loginDeviceAppID(), params.Override)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load Messenger login device: %w", err)
+		return fmt.Errorf("failed to load Messenger login device: %w", err)
 	}
 	log.Debug().
 		Bool("client_http", params.HTTP != nil).
@@ -405,7 +412,7 @@ func (m *MetaNativeLogin) StartWithParams(ctx context.Context, params bridgev2.L
 	}
 	client, err := getMessagixClient(ctx, log, m.Main, fakeCookies, m.Main.Config.ProxyMessengerLite)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if params.HTTP != nil {
 		client.GetHTTP().GetNewProxy = nil
@@ -416,8 +423,7 @@ func (m *MetaNativeLogin) StartWithParams(ctx context.Context, params bridgev2.L
 		m.loginDevice = *device
 	}
 	m.SavedClient = client
-
-	return m.proceed(ctx, nil)
+	return nil
 }
 
 func (m *MetaNativeLogin) SubmitUserInput(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
@@ -426,6 +432,11 @@ func (m *MetaNativeLogin) SubmitUserInput(ctx context.Context, input map[string]
 	}
 	if m.phoneCookieFallback || m.inboxCookieFallback {
 		return nil, fmt.Errorf("waiting for browser login cookies")
+	}
+	if m.SavedClient == nil {
+		if err := m.setupClient(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return m.proceed(ctx, input)
 }

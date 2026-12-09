@@ -44,6 +44,7 @@ const (
 	DGWConnectionError        status.BridgeStateErrorCode = "ig-dgw-connection-error"
 	DGWConnectionUnauthorized status.BridgeStateErrorCode = "dgw-connection-unauthorized"
 	DGWMainStreamClosed       status.BridgeStateErrorCode = "dgw-main-stream-closed"
+	DGWMainStreamRejected     status.BridgeStateErrorCode = "ig-dgw-main-stream-rejected"
 	MetaCookieRemoved         status.BridgeStateErrorCode = "meta-cookie-removed"
 	MetaUserIDIsZero          status.BridgeStateErrorCode = "meta-user-id-is-zero"
 	NativeIGMissingUserID     status.BridgeStateErrorCode = "ig-connect-missing-user-id"
@@ -65,6 +66,7 @@ func init() {
 	status.BridgeStateHumanErrors.Update(status.BridgeStateErrorMap{
 		DGWConnectionError:        "Disconnected from server, trying to reconnect",
 		DGWMainStreamClosed:       "Unexpected repeated error connecting to Instagram server",
+		DGWMainStreamRejected:     "Instagram stopped accepting this session, please relogin to continue",
 		DGWConnectionUnauthorized: "Logged out, please relogin to continue",
 		MetaCookieRemoved:         "Logged out, please relogin to continue",
 		MetaUserIDIsZero:          "Logged out, please relogin to continue",
@@ -100,6 +102,7 @@ func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientE
 	switch evt := rawEvt.(type) {
 	case *slidetypes.Connected:
 		ic.permanentErrored.Store(false)
+		ic.rejectedResnapshot.Store(false)
 		ic.accountStateRechecks.Store(0)
 		stale := ic.isWebPushStale(ctx)
 		ic.webPushStaleReported.Store(stale)
@@ -143,6 +146,17 @@ func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientE
 			retErr = fmt.Errorf("connection unauthorized; stop reconnects")
 			ic.permanentErrored.Store(true)
 			ic.cancelPeriodicReconnect()
+		} else if errors.Is(evt.Error, instameow.ErrMainStreamRejected) && ic.rejectedResnapshot.Load() {
+			stateEvt = status.StateBadCredentials
+			errCode = DGWMainStreamRejected
+			retErr = fmt.Errorf("main stream rejected after new snapshot; stop reconnects")
+			ic.permanentErrored.Store(true)
+			ic.cancelPeriodicReconnect()
+		} else if errors.Is(evt.Error, instameow.ErrMainStreamRejected) && !ic.Main.Bridge.Background && !ic.rejectedResnapshot.Swap(true) {
+			ic.UserLogin.Log.Debug().Err(evt.Error).Msg("Doing full reconnect with a new snapshot after main stream was rejected")
+			retErr = fmt.Errorf("main stream rejected; doing full reconnect with a new snapshot")
+			ic.cancelPeriodicReconnect()
+			go ic.FullReconnect(true, false)
 		} else if evt.FailureCount > 5 && errors.Is(evt.Error, instameow.ErrMainStreamClosed) {
 			stateEvt = status.StateUnknownError
 			errCode = DGWMainStreamClosed

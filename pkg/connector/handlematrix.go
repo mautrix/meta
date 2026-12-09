@@ -16,6 +16,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
 	waTypes "go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -43,6 +44,7 @@ var (
 	_ bridgev2.DeleteChatHandlingNetworkAPI      = (*MetaClient)(nil)
 	_ bridgev2.RoomNameHandlingNetworkAPI        = (*MetaClient)(nil)
 	_ bridgev2.RoomAvatarHandlingNetworkAPI      = (*MetaClient)(nil)
+	_ bridgev2.DisappearTimerChangingNetworkAPI  = (*MetaClient)(nil)
 )
 
 var _ bridgev2.TransactionIDGeneratingNetwork = (*MetaConnector)(nil)
@@ -867,6 +869,30 @@ func (m *MetaClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.Mat
 	if err != nil {
 		return false, wrapMetaError(err)
 	}
+	return true, nil
+}
+
+func (m *MetaClient) HandleMatrixDisappearingTimer(ctx context.Context, msg *bridgev2.MatrixDisappearingTimer) (bool, error) {
+	portalMeta := msg.Portal.Metadata.(*metaid.PortalMetadata)
+	if portalMeta.ThreadType != table.ENCRYPTED_OVER_WA_ONE_TO_ONE {
+		return false, fmt.Errorf("disappearing timer can only be changed in encrypted DMs")
+	} else if !m.e2eeConnectWaiter.WaitTimeout(ConnectWaitTimeout) {
+		return false, ErrNotConnected
+	}
+	_, err := m.E2EEClient.SendFBMessage(ctx, portalMeta.JID(msg.Portal.ID), nil, &waMsgApplication.MessageApplication_Metadata{
+		Ephemeral: &waMsgApplication.MessageApplication_Metadata_ChatEphemeralSetting{
+			ChatEphemeralSetting: &waMsgApplication.MessageApplication_EphemeralSetting{
+				EphemeralExpiration:     proto.Uint32(uint32(msg.Content.Timer.Seconds())),
+				EphemeralityType:        waMsgApplication.MessageApplication_EphemeralSetting_UNKNOWN.Enum(),
+				IsEphemeralSettingReset: proto.Bool(false),
+			},
+		},
+	})
+	if err != nil {
+		return false, wrapMetaError(err)
+	}
+	portalMeta.EphemeralSettingTimestamp = msg.Event.Timestamp
+	msg.Portal.Disappear = database.DisappearingSettingFromEvent(msg.Content)
 	return true, nil
 }
 
