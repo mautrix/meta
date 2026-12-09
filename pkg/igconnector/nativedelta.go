@@ -43,7 +43,6 @@ import (
 type nativeThread struct {
 	portalKey networkid.PortalKey
 	id        string
-	igid      string
 	resynced  bool
 }
 
@@ -71,7 +70,7 @@ func (ic *IGClient) handleNativeOp(
 	ctx context.Context, evt *slidetypes.NativePatchEvent, op slidetypes.NativePatchOp,
 ) (bridgev2.EventHandlingResult, error) {
 	var threadID string
-	var create func() (string, error)
+	var create func() (networkid.PortalKey, error)
 	var handle func(thread nativeThread) (bridgev2.EventHandlingResult, error)
 	if id, ok := strings.CutPrefix(op.Path, "/direct_v2/inbox/threads/"); ok && !strings.Contains(id, "/") {
 		threadID = id
@@ -89,8 +88,8 @@ func (ic *IGClient) handleNativeOp(
 				return bridgev2.EventHandlingResultIgnored, nil
 			}
 			if update.Pending || update.Spam {
-				create = func() (string, error) {
-					return update.ThreadV2ID, ic.saveNativeThreadMappings(ctx, update)
+				create = func() (networkid.PortalKey, error) {
+					return ic.queueNativeThread(ctx, &update, "native delta")
 				}
 			}
 			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
@@ -114,8 +113,8 @@ func (ic *IGClient) handleNativeOp(
 						Msg("Ignoring native item for pending group creation")
 					return bridgev2.EventHandlingResultIgnored, nil
 				}
-				create = func() (string, error) {
-					return ic.fetchNativeThreadIGID(ctx, threadID, itemID)
+				create = func() (networkid.PortalKey, error) {
+					return ic.resyncNativeThread(ctx, threadID, "native delta")
 				}
 				handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
 					return ic.handleNativeItem(ctx, thread, evt, &item)
@@ -144,9 +143,9 @@ func (ic *IGClient) handleNativeOp(
 		return bridgev2.EventHandlingResultIgnored, nil
 	}
 	thread, err := ic.getNativeThread(ctx, threadID, create)
-	if errors.Is(err, httpclient.ErrRateLimited) && thread.igid != "" {
+	if errors.Is(err, httpclient.ErrRateLimited) {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get info for missing thread, will retry later")
-		go ic.resyncMissingThread(thread.igid)
+		go ic.resyncMissingThread(threadID, ic.resyncNativeThread)
 		return bridgev2.EventHandlingResultIgnored, nil
 	} else if err != nil {
 		return bridgev2.EventHandlingResult{}, err
@@ -163,86 +162,73 @@ func ignoreInvalidNativeOp(ctx context.Context, err error) (bridgev2.EventHandli
 	return bridgev2.EventHandlingResultIgnored, nil
 }
 
-func (ic *IGClient) getNativeThread(ctx context.Context, threadID string, create func() (string, error)) (nativeThread, error) {
-	fbid, err := ic.Main.DB.GetFBIDForIGThread(ctx, threadID, ic.UserLogin.ID)
-	if err != nil {
+func (ic *IGClient) getNativeThread(ctx context.Context, threadID string, create func() (networkid.PortalKey, error)) (nativeThread, error) {
+	if fbid, err := ic.Main.DB.GetFBIDForIGThread(ctx, threadID, ic.UserLogin.ID); err != nil {
 		return nativeThread{}, err
-	}
-	var igid string
-	if fbid != 0 {
-		if igid, err = ic.Main.DB.GetIGChatForFBID(ctx, fbid, ic.UserLogin.ID); err != nil {
+	} else if fbid != 0 {
+		if portal, err := ic.Main.Bridge.GetExistingPortalByKey(ctx, ic.makeUncertainPortalKey(fbid)); err != nil {
 			return nativeThread{}, err
-		} else if igid == "" {
-			portal, err := ic.Main.Bridge.GetExistingPortalByKey(ctx, ic.makeUncertainPortalKey(fbid))
-			if err != nil {
-				return nativeThread{}, err
-			} else if portal != nil {
-				return nativeThread{portalKey: portal.PortalKey, igid: portal.Metadata.(*metaid.PortalMetadata).IGID}, nil
-			}
+		} else if portal != nil {
+			return nativeThread{portalKey: portal.PortalKey}, nil
 		}
 	}
-	if igid == "" {
-		if create == nil {
-			return nativeThread{}, nil
-		} else if igid, err = create(); err != nil {
-			return nativeThread{}, err
-		}
+	if create == nil {
+		return nativeThread{}, nil
 	}
-	thread := nativeThread{igid: igid}
-	thread.portalKey, thread.resynced, err = ic.ensurePortal(ctx, igid, create != nil, "native delta")
-	return thread, err
+	portalKey, err := create()
+	return nativeThread{portalKey: portalKey, resynced: true}, err
 }
 
-func (ic *IGClient) saveNativeThreadMappings(ctx context.Context, thread directtypes.Thread) error {
-	thread.Items = nil
-	viewer := &directtypes.User{PK: ic.nativeViewerPK(), InteropMessagingUserFBID: metaid.ParseUserLoginID(ic.UserLogin.ID)}
-	return ic.saveThreadMappings(ctx, thread.ToSlide(ctx, viewer))
+func (ic *IGClient) resyncNativeThread(ctx context.Context, threadID, source string) (networkid.PortalKey, error) {
+	thread, err := ic.Client.FetchNativeThread(ctx, threadID)
+	if err != nil {
+		return networkid.PortalKey{}, fmt.Errorf("failed to fetch thread %s: %w", threadID, err)
+	}
+	return ic.queueNativeThread(ctx, thread, source)
+}
+
+func (ic *IGClient) queueNativeThread(ctx context.Context, thread *directtypes.Thread, source string) (networkid.PortalKey, error) {
+	if thread.ThreadV2ID == "" || thread.MessagingThreadKey == 0 {
+		zerolog.Ctx(ctx).Warn().Str("thread_id", thread.ThreadID).Msg("Native thread has no thread keys")
+		return networkid.PortalKey{}, nil
+	}
+	info := thread.ToSlide(ctx, ic.nativeViewer())
+	if err := ic.saveThreadMappings(ctx, info); err != nil {
+		return networkid.PortalKey{}, err
+	}
+	evt := ic.wrapChatResync(info, false, source)
+	bundleNativeThread(evt, info)
+	if res := ic.UserLogin.QueueRemoteEvent(evt); !res.Success {
+		return evt.PortalKey, res.Error
+	}
+	return evt.PortalKey, nil
 }
 
 func (ic *IGClient) resyncNativeRequests(ctx context.Context) {
 	log := zerolog.Ctx(ctx)
-	resp, err := ic.Client.PaginateMailbox(ctx, slidetypes.MakePaginateMailboxRequest(metaid.ParseUserLoginID(ic.UserLogin.ID), "", "PENDING", nil))
-	if err != nil && resp != nil && resp.Mailbox != nil {
-		log.Warn().Err(err).Msg("Message request page contained errors, ignoring")
-	} else if err != nil {
+	threads, err := ic.Client.FetchNativeRequests(ctx)
+	if err != nil {
 		log.Err(err).Msg("Failed to fetch message requests")
 		return
-	} else if resp.Mailbox == nil {
-		log.Warn().Msg("Message request response didn't contain a mailbox")
-		return
 	}
-	var newest *slidetypes.ThreadInfo
-	for _, edge := range resp.Mailbox.ThreadsByFolder.Edges {
-		thread := edge.Node.AsIGDirectThread
-		if thread != nil && (newest == nil || thread.LastActivityTimestampMS.After(newest.LastActivityTimestampMS.Time)) {
+	var newest *directtypes.Thread
+	for _, thread := range threads {
+		if thread != nil && (newest == nil || thread.LastActivityAt.After(newest.LastActivityAt.Time)) {
 			newest = thread
 		}
 	}
 	if newest == nil {
 		log.Debug().Msg("No message requests found")
-	} else if err = ic.saveThreadMappings(ctx, newest); err != nil {
-		log.Err(err).Msg("Failed to save message request thread mappings")
-	} else if res := ic.UserLogin.QueueRemoteEvent(ic.wrapChatResync(newest, false, "native request")); !res.Success {
-		log.Err(res.Error).Msg("Failed to queue message request resync")
+	} else if _, err = ic.queueNativeThread(ctx, newest, "native request"); err != nil {
+		log.Err(err).Msg("Failed to queue message request resync")
 	}
-}
-
-func (ic *IGClient) fetchNativeThreadIGID(ctx context.Context, threadID, cursor string) (string, error) {
-	thread, err := ic.Client.FetchNativeThread(ctx, threadID, cursor)
-	if err != nil {
-		return "", fmt.Errorf("failed to fetch unknown thread: %w", err)
-	} else if thread.ThreadV2ID == "" || thread.MessagingThreadKey == 0 {
-		zerolog.Ctx(ctx).Warn().Msg("Native thread response has no thread keys")
-		return "", nil
-	}
-	return thread.ThreadV2ID, ic.saveNativeThreadMappings(ctx, *thread)
 }
 
 func (ic *IGClient) handleNativeItem(
 	ctx context.Context, thread nativeThread, evt *slidetypes.NativePatchEvent, item *directtypes.Item,
 ) (bridgev2.EventHandlingResult, error) {
 	if item.ItemType != "action_log" {
-		fbids, _, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs([]*directtypes.Item{item}))
+		fbids, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs([]*directtypes.Item{item}))
 		if err != nil {
 			return bridgev2.EventHandlingResult{}, err
 		}
@@ -264,16 +250,16 @@ func (ic *IGClient) handleNativeItem(
 	}) {
 		return bridgev2.EventHandlingResultIgnored, nil
 	}
-	return ic.resyncNativeThread(ctx, thread)
+	return ic.resyncNativeDeltaThread(ctx, thread)
 }
 
-func (ic *IGClient) resyncNativeThread(ctx context.Context, thread nativeThread) (bridgev2.EventHandlingResult, error) {
-	if thread.resynced || thread.igid == "" {
+func (ic *IGClient) resyncNativeDeltaThread(ctx context.Context, thread nativeThread) (bridgev2.EventHandlingResult, error) {
+	if thread.resynced {
 		return bridgev2.EventHandlingResultIgnored, nil
 	}
-	_, err := ic.getAndResyncThread(ctx, thread.igid, "native delta")
+	_, err := ic.resyncNativeThread(ctx, thread.id, "native delta")
 	if errors.Is(err, httpclient.ErrRateLimited) {
-		go ic.resyncMissingThread(thread.igid)
+		go ic.resyncMissingThread(thread.id, ic.resyncNativeThread)
 		err = nil
 	}
 	return bridgev2.EventHandlingResultSuccess, err
@@ -438,7 +424,7 @@ func (ic *IGClient) handleNativeThreadUpdate(
 		}
 		return ic.handleThreadPin(thread.portalKey, *update.IsPin), nil
 	default:
-		return ic.resyncNativeThread(ctx, thread)
+		return ic.resyncNativeDeltaThread(ctx, thread)
 	}
 }
 
@@ -454,17 +440,6 @@ func findNativeActionLog(ops []slidetypes.NativePatchOp) *directtypes.Item {
 }
 
 func (ic *IGClient) resolveNativeUser(ctx context.Context, pk int64) (int64, error) {
-	fbids, _, err := ic.resolveNativeUsers(ctx, []int64{pk})
-	if err == nil && fbids[pk] == 0 {
-		zerolog.Ctx(ctx).Debug().Int64("ig_user_id", pk).Msg("Ignoring native delta from unknown user")
-	}
+	fbids, err := ic.resolveNativeUsers(ctx, []int64{pk})
 	return fbids[pk], err
-}
-
-func (ic *IGClient) nativeViewerPK() int64 {
-	if session := ic.Client.GetInstagramNativeSession(); session != nil {
-		pk, _ := strconv.ParseInt(session.UserID, 10, 64)
-		return pk
-	}
-	return 0
 }

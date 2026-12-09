@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 	"time"
@@ -249,6 +250,10 @@ func (gp *GroupPoll) toSlide(userFBIDs map[int64]int64) *slidetypes.MessageConte
 		poll.Options = append(poll.Options, converted)
 	}
 	return poll
+}
+
+func ItemIDAt(ts time.Time) string {
+	return new(big.Int).Lsh(big.NewInt(ts.UnixMilli()*1000), 64).String()
 }
 
 func ItemUserPKs(items []*Item) []int64 {

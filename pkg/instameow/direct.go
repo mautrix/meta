@@ -42,14 +42,14 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
-func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
-	path := "direct_v2/inbox/"
+func (c *Client) fetchInbox(ctx context.Context, folder, fetchReason string) (*directtypes.InboxResponse, error) {
+	path := "direct_v2/" + folder + "/"
 	query := orderedQuery(
 		"include_old_mrs", "false",
 		"igd_request_log_tracking_id", uuid.NewString(),
 		"thread_message_limit", "5",
 		"limit", "15",
-		"fetch_reason", "initial_snapshot",
+		"fetch_reason", fetchReason,
 	)
 	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
 	if err != nil {
@@ -66,12 +66,12 @@ func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, er
 	return &inbox, nil
 }
 
-func (c *Client) FetchNativeThread(ctx context.Context, threadID, cursor string) (*directtypes.Thread, error) {
+func (c *Client) FetchNativeThread(ctx context.Context, threadID string) (*directtypes.Thread, error) {
 	path := "direct_v2/threads/" + threadID + "/"
 	query := orderedQuery(
-		"cursor", cursor,
-		"direction", "older",
-		"limit", "1",
+		"limit", "20",
+		"visual_message_return_type", "unseen",
+		"igd_request_log_tracking_id", uuid.NewString(),
 	)
 	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
 	if err != nil {
@@ -90,11 +90,11 @@ func (c *Client) FetchNativeThread(ctx context.Context, threadID, cursor string)
 
 func (c *Client) FetchNativeItem(ctx context.Context, threadID, messageID string, ts time.Time) (*directtypes.Item, error) {
 	cursor := new(big.Int).Lsh(big.NewInt((ts.UnixMilli()+1)*1000), 64)
-	thread, err := c.FetchNativeThread(ctx, threadID, cursor.String())
+	items, _, err := c.FetchThreadPage(ctx, threadID, cursor.String())
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range thread.Items {
+	for _, item := range items {
 		if item.MessageID == messageID {
 			return item, nil
 		}
@@ -102,8 +102,8 @@ func (c *Client) FetchNativeItem(ctx context.Context, threadID, messageID string
 	return nil, fmt.Errorf("item of message %s not found", messageID)
 }
 
-func (c *Client) fetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
-	inbox, err := c.fetchInbox(ctx)
+func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
+	inbox, err := c.fetchInbox(ctx, "inbox", "initial_snapshot")
 	if err != nil {
 		return nil, time.Time{}, err
 	} else if inbox.Viewer == nil || inbox.Viewer.InteropMessagingUserFBID == 0 {
@@ -119,6 +119,14 @@ func (c *Client) fetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, t
 	mailbox.ThreadsByFolder = nativeThreadList(ctx, inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
 	mailbox.ThreadsByFolder.PageInfo.HasNextPage = inbox.Inbox.HasOlder
 	return mailbox, inbox.SnapshotAtMS.Time, nil
+}
+
+func (c *Client) FetchNativeRequests(ctx context.Context) ([]*directtypes.Thread, error) {
+	inbox, err := c.fetchInbox(ctx, "pending_inbox", "secondary_snapshot")
+	if err != nil {
+		return nil, err
+	}
+	return inbox.Inbox.Threads, nil
 }
 
 func nativeThreadList(
@@ -227,6 +235,26 @@ func (c *Client) FetchNativeInboxPage(
 		return list, err
 	}
 	return nativeThreadList(ctx, threads, &directtypes.User{PK: viewerPK, InteropMessagingUserFBID: viewerFBID}, olderCursor), nil
+}
+
+func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes.User, error) {
+	path := "users/" + igid + "/info/"
+	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	if err != nil {
+		c.checkResponseError(err)
+		return nil, fmt.Errorf("failed to fetch user %s: %w", igid, err)
+	}
+	c.updateNativeSession(ctx, resp)
+	var user struct {
+		User   *directtypes.User `json:"user"`
+		Status string            `json:"status"`
+	}
+	if err = json.Unmarshal(body, &user); err != nil {
+		return nil, fmt.Errorf("failed to parse user response: %w", err)
+	} else if user.Status != "ok" || user.User == nil {
+		return nil, fmt.Errorf("unexpected user response status %q", user.Status)
+	}
+	return user.User, nil
 }
 
 type threadPageVariables struct {
