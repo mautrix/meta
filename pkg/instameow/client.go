@@ -275,7 +275,7 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 	}
 	c.makeNewSocket()
 	if c.HasNativeSession() {
-		mailbox, snapshotAt, err := c.fetchNativeMailbox(ctx)
+		mailbox, snapshotAt, err := c.FetchNativeMailbox(ctx)
 		if err == nil {
 			c.seqID.Store(mailbox.UQSeqID)
 			c.seqIDTS = cmp.Or(snapshotAt, time.Now())

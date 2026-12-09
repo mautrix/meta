@@ -81,7 +81,7 @@ func (c *Client) FetchNativeThread(ctx context.Context, threadID, cursor string)
 	return thread.Thread, nil
 }
 
-func (c *Client) fetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
+func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
 	inbox, err := c.fetchInbox(ctx)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -206,6 +206,26 @@ func (c *Client) FetchNativeInboxPage(
 		return list, err
 	}
 	return nativeThreadList(ctx, threads, &directtypes.User{PK: viewerPK, InteropMessagingUserFBID: viewerFBID}, olderCursor), nil
+}
+
+func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes.User, error) {
+	path := "users/" + igid + "/info/"
+	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	if err != nil {
+		c.checkResponseError(err)
+		return nil, fmt.Errorf("failed to fetch user %s: %w", igid, err)
+	}
+	c.updateNativeSession(ctx, resp)
+	var user struct {
+		User   *directtypes.User `json:"user"`
+		Status string            `json:"status"`
+	}
+	if err = json.Unmarshal(body, &user); err != nil {
+		return nil, fmt.Errorf("failed to parse user response: %w", err)
+	} else if user.Status != "ok" || user.User == nil {
+		return nil, fmt.Errorf("unexpected user response status %q", user.Status)
+	}
+	return user.User, nil
 }
 
 type threadPageVariables struct {

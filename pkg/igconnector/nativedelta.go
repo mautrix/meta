@@ -242,7 +242,7 @@ func (ic *IGClient) handleNativeItem(
 	ctx context.Context, thread nativeThread, evt *slidetypes.NativePatchEvent, item *directtypes.Item,
 ) (bridgev2.EventHandlingResult, error) {
 	if item.ItemType != "action_log" {
-		fbids, _, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs([]*directtypes.Item{item}))
+		fbids, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs([]*directtypes.Item{item}))
 		if err != nil {
 			return bridgev2.EventHandlingResult{}, err
 		}
@@ -451,10 +451,7 @@ func findNativeActionLog(ops []slidetypes.NativePatchOp) *directtypes.Item {
 }
 
 func (ic *IGClient) resolveNativeUser(ctx context.Context, pk int64) (int64, error) {
-	fbids, _, err := ic.resolveNativeUsers(ctx, []int64{pk})
-	if err == nil && fbids[pk] == 0 {
-		zerolog.Ctx(ctx).Debug().Int64("ig_user_id", pk).Msg("Ignoring native delta from unknown user")
-	}
+	fbids, err := ic.resolveNativeUsers(ctx, []int64{pk})
 	return fbids[pk], err
 }
 
