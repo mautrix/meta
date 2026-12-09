@@ -1103,6 +1103,19 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		}
 		dict[key] = val
 		return BloksNothing, nil
+	case "bk.action.mins.ContainerClone":
+		container, err := i.Evaluate(ctx, &call.Args[0])
+		if err != nil {
+			return nil, err
+		}
+		switch val := container.Value().(type) {
+		case map[string]*BloksScriptLiteral:
+			return BloksLiteralOf(maps.Clone(val)), nil
+		case []*BloksScriptLiteral:
+			return BloksLiteralOf(slices.Clone(val)), nil
+		default:
+			return nil, fmt.Errorf("expected array or map in containerclone, got %T", container.Value())
+		}
 	case "bk.action.array.Length":
 		arr, err := evalAs[[]*BloksScriptLiteral](ctx, i, &call.Args[0], "array.length")
 		if err != nil {
@@ -1717,6 +1730,16 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		bundle := i.Payloads[BloksPayloadID(name)]
 		if bundle == nil {
 			return nil, fmt.Errorf("no such payload %q", name)
+		}
+		if len(call.Args) > 1 {
+			refs, err := i.Evaluate(ctx, &call.Args[1])
+			if err != nil {
+				return nil, err
+			}
+			refMap, _ := refs.Value().(map[string]*BloksScriptLiteral)
+			for varname, value := range refMap {
+				i.GlobalVars[BloksVariableID(varname)] = value
+			}
 		}
 		return BloksLiteralOf(bundle), nil
 	case "bk.action.cds.PushScreen":
