@@ -386,7 +386,11 @@ func (mc *MessageConverter) convertWhatsAppAudio(ctx context.Context, audio *waC
 	isVoiceMessage := true // audio.GetPTT()
 	metadata, converted, caption, err := convertWhatsAppAttachment[*waMediaTransport.AudioTransport](ctx, mc, audio, whatsmeow.MediaAudio, "audio", func(ctx context.Context, data []byte, mimeType, fileName string) ([]byte, string, string, error) {
 		if isVoiceMessage && !strings.HasPrefix(mimeType, "audio/ogg") {
-			data, err = ffmpeg.ConvertBytes(ctx, data, ".ogg", []string{}, []string{"-c:a", "libopus"}, mimeType)
+			demuxer := ffmpeg.DemuxerFromMime(mimeType)
+			if demuxer == "" {
+				return data, mimeType, fileName, fmt.Errorf("%w: no demuxer found for mimetype %s", bridgev2.ErrMediaConvertFailed, mimeType)
+			}
+			data, err = ffmpeg.ConvertBytes(ctx, data, ".ogg", []string{"-f", demuxer}, []string{"-c:a", "libopus"}, mimeType)
 			if err != nil {
 				return data, mimeType, fileName, fmt.Errorf("%w audio to ogg/opus: %w", bridgev2.ErrMediaConvertFailed, err)
 			}
@@ -807,6 +811,18 @@ func (mc *MessageConverter) waArmadilloToMatrix(ctx context.Context, rawContent 
 		parts = append(parts, part)
 	case *waArmadilloApplication.Armadillo_Content_ImageGalleryMessage_:
 		return mc.waArmadilloGalleryToMatrix(ctx, content.ImageGalleryMessage), nil
+	case *waArmadilloApplication.Armadillo_Content_ScreenshotAction_:
+		body := "Took a screenshot"
+		if content.ScreenshotAction.GetScreenshotType() == waArmadilloApplication.Armadillo_Content_ScreenshotAction_SCREEN_RECORDING {
+			body = "Recorded the screen"
+		}
+		parts = append(parts, &bridgev2.ConvertedMessagePart{
+			Type: event.EventMessage,
+			Content: &event.MessageEventContent{
+				MsgType: event.MsgNotice,
+				Body:    body,
+			},
+		})
 	default:
 		zerolog.Ctx(ctx).Warn().Type("content_type", content).Msg("Unrecognized armadillo content type")
 		parts = append(parts, &bridgev2.ConvertedMessagePart{
@@ -853,9 +869,8 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 			Timer: time.Duration(disappear.GetEphemeralExpiration()) * time.Second,
 		}
 		switch disappear.GetEphemeralityType() {
-		case waMsgApplication.MessageApplication_EphemeralSetting_SEEN_BASED_WITH_TIMER:
-			cm.Disappear.Type = event.DisappearingTypeAfterRead
-		case waMsgApplication.MessageApplication_EphemeralSetting_SEND_BASED_WITH_TIMER,
+		case waMsgApplication.MessageApplication_EphemeralSetting_SEEN_BASED_WITH_TIMER,
+			waMsgApplication.MessageApplication_EphemeralSetting_SEND_BASED_WITH_TIMER,
 			waMsgApplication.MessageApplication_EphemeralSetting_UNKNOWN:
 			cm.Disappear.Type = event.DisappearingTypeAfterSend
 		case waMsgApplication.MessageApplication_EphemeralSetting_SEEN_ONCE:
@@ -898,7 +913,11 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 			meta := portal.Metadata.(*metaid.PortalMetadata)
 			dontBridge := cm.Disappear == portal.Disappear
 			if disappear.EphemeralSettingTimestamp == nil || disappear.GetEphemeralSettingTimestamp() > meta.EphemeralSettingTimestamp {
-				meta.EphemeralSettingTimestamp = disappear.GetEphemeralSettingTimestamp()
+				if disappear.EphemeralSettingTimestamp != nil {
+					meta.EphemeralSettingTimestamp = disappear.GetEphemeralSettingTimestamp()
+				} else {
+					meta.EphemeralSettingTimestamp = max(meta.EphemeralSettingTimestamp, evt.Info.Timestamp.UnixMilli())
+				}
 				portal.UpdateDisappearingSetting(ctx, cm.Disappear, bridgev2.UpdateDisappearingSettingOpts{
 					Sender:    intent,
 					Timestamp: evt.Info.Timestamp,
