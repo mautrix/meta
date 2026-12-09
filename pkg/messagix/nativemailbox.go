@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	flatbuffers "github.com/google/flatbuffers/go"
 	"github.com/rs/zerolog"
 
 	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
@@ -23,13 +22,14 @@ import (
 )
 
 const (
-	nativeMailboxURL          = "https://gateway.facebook.com/lightspeed"
-	nativeMailboxLSVersion    = "29333564316281648"
-	nativeMailboxStepTimeout  = 30 * time.Second
-	nativeMailboxMaxBackoff   = 5 * time.Minute
-	nativeMailboxStableAfter  = 5 * time.Minute
-	nativeMailboxPushWindow   = 3 * time.Second
-	nativeMailboxResnapParams = `{"bloks_version":"b8294ead91549c7c4c09ca35bbe02e6743aa5dc1c4a039cfac8c262df0f9f1d0","full_height":2560,"full_width":1600,"gif_mime_type":"image/gif","graphql_doc_id":"26090498395391582247978222509","graphql_variables":"{\"enable_tpq_dff_payloads\":true,\"enable_new_message_payloads\":false,\"enable_new_group_thread_payloads\":false,\"enable_unphased_deltas\":false,\"enable_folder_thread_lists\":false}","is_delta_message_delivery_processing_enabled":false,"is_total_message_visibility_enabled":true,"is_unified_message_query":true,"locale":"en_US","mdcore_features":{"mdcore_variant":"THREAD_SETTINGS_UI","only_send_subscription_callback":false,"resnapshot_immediately":false,"should_suppress_mps_handled_deltas":true},"mi_sot_group_feature_admin_messages_enabled":false,"preview_height":960,"preview_width":720,"scale":1.75,"snapshot_graphql_client_doc_id":null,"snapshot_graphql_variables":null,"sticker_height":768,"sticker_width":480,"xma_blob_rollout_status":0}`
+	nativeMailboxURL           = "https://gateway.facebook.com/lightspeed"
+	nativeMailboxLSVersion     = "29333564316281648"
+	nativeMailboxStepTimeout   = 30 * time.Second
+	nativeMailboxMaxBackoff    = 5 * time.Minute
+	nativeMailboxStableAfter   = 5 * time.Minute
+	nativeMailboxPushWindow    = 3 * time.Second
+	nativeMailboxTrackedPushes = 256
+	nativeMailboxResnapParams  = `{"bloks_version":"b8294ead91549c7c4c09ca35bbe02e6743aa5dc1c4a039cfac8c262df0f9f1d0","full_height":2560,"full_width":1600,"gif_mime_type":"image/gif","graphql_doc_id":"26090498395391582247978222509","graphql_variables":"{\"enable_tpq_dff_payloads\":true,\"enable_new_message_payloads\":false,\"enable_new_group_thread_payloads\":false,\"enable_unphased_deltas\":false,\"enable_folder_thread_lists\":false}","is_delta_message_delivery_processing_enabled":false,"is_total_message_visibility_enabled":true,"is_unified_message_query":true,"locale":"en_US","mdcore_features":{"mdcore_variant":"THREAD_SETTINGS_UI","only_send_subscription_callback":false,"resnapshot_immediately":false,"should_suppress_mps_handled_deltas":true},"mi_sot_group_feature_admin_messages_enabled":false,"preview_height":960,"preview_width":720,"scale":1.75,"snapshot_graphql_client_doc_id":null,"snapshot_graphql_variables":null,"sticker_height":768,"sticker_width":480,"xma_blob_rollout_status":0}`
 )
 
 type nativeMailboxIdentity struct {
@@ -41,27 +41,28 @@ type nativeMailboxIdentity struct {
 var (
 	nativeMailboxAndroid = nativeMailboxIdentity{
 		AppID:      useragent.MessengerLiteAndroidAppID,
-		AppVersion: useragent.MessengerLiteAndroidMajorVersion + ".0.0.54.96",
+		AppVersion: useragent.MessengerLiteAndroidAppVersion,
 		UserAgent:  useragent.MessengerLiteAndroidUserAgent,
 	}
 	nativeMailboxIOS = nativeMailboxIdentity{
 		AppID:      useragent.MessengerLiteIOSAppID,
-		AppVersion: "586.0.0.32.108",
+		AppVersion: useragent.MessengerLiteIOSAppVersion,
 		UserAgent:  useragent.MessengerLiteIOSUserAgent,
 	}
 )
 
 type nativeMailboxState struct {
 	runLock    sync.Mutex
+	activeLock sync.Mutex
+	activeCtx  context.Context
 	cursorLock sync.Mutex
 	cursor     string
 	sentinel   string
-	live       atomic.Bool
 	requestID  atomic.Uint32
 	bumpSeen   atomic.Bool
 	bump       chan struct{}
-	lastPush   atomic.Int64
-	lastGap    atomic.Int64
+	pushLock   sync.Mutex
+	pushes     map[int64]bool
 }
 
 func (s *nativeMailboxState) noteSequenceBump() {
@@ -72,21 +73,51 @@ func (s *nativeMailboxState) noteSequenceBump() {
 	}
 }
 
-func (s *nativeMailboxState) notePush(covered bool) {
-	now := time.Now().UnixNano()
-	s.lastPush.Store(now)
-	if !covered {
-		s.lastGap.Store(now)
+func (s *nativeMailboxState) claim(ctx context.Context) bool {
+	s.activeLock.Lock()
+	defer s.activeLock.Unlock()
+	if s.activeCtx != nil && s.activeCtx.Err() == nil {
+		return false
+	}
+	s.activeCtx = ctx
+	return true
+}
+
+func (s *nativeMailboxState) release(ctx context.Context) {
+	s.activeLock.Lock()
+	defer s.activeLock.Unlock()
+	if s.activeCtx == ctx {
+		s.activeCtx = nil
 	}
 }
 
-func (s *nativeMailboxState) gapSince(since time.Time) string {
-	if s.lastPush.Load() < since.UnixNano() {
-		return "no native mailbox push"
-	} else if s.lastGap.Load() >= since.UnixNano() {
-		return "native mailbox push not covered"
+func (s *nativeMailboxState) active() bool {
+	s.activeLock.Lock()
+	defer s.activeLock.Unlock()
+	return s.activeCtx != nil && s.activeCtx.Err() == nil
+}
+
+func (s *nativeMailboxState) notePush(push *nativeMailboxPush) {
+	s.pushLock.Lock()
+	defer s.pushLock.Unlock()
+	if s.pushes == nil {
+		s.pushes = make(map[int64]bool)
 	}
-	return ""
+	for _, seq := range push.sequenceIDs {
+		s.pushes[seq] = push.covered
+		for old := range s.pushes {
+			if old <= seq-nativeMailboxTrackedPushes {
+				delete(s.pushes, old)
+			}
+		}
+	}
+}
+
+func (s *nativeMailboxState) pushCovered(seq int64) (received, covered bool) {
+	s.pushLock.Lock()
+	defer s.pushLock.Unlock()
+	covered, received = s.pushes[seq]
+	return
 }
 
 func (s *nativeMailboxState) getCursor() (cursor, sentinel string) {
@@ -150,19 +181,17 @@ func (c *Client) nativeMailboxConn() *nativeMailboxConn {
 		identity:   identity,
 		userID:     userID,
 		regionHint: c.configs.BrowserConfigTable.MessengerWebRegion.Region,
-		traceID:    fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32()),
+		traceID:    dgw.NewStreamGroupTraceID(),
 	}
-}
-
-func (c *Client) nativeMailboxLive() bool {
-	return c.nativeMailbox.live.Load()
 }
 
 func (c *Client) runNativeMailbox(ctx context.Context) {
 	conn := c.nativeMailboxConn()
-	if conn == nil {
+	if conn == nil || !c.nativeMailbox.claim(ctx) {
 		return
-	} else if !c.configs.MessengerOpenWrite && !c.nativeMailbox.bumpSeen.Load() {
+	}
+	defer c.nativeMailbox.release(ctx)
+	if !c.configs.MessengerOpenWrite && !c.nativeMailbox.bumpSeen.Load() {
 		select {
 		case <-c.nativeMailbox.bump:
 		case <-ctx.Done():
@@ -186,10 +215,13 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 				return conn.headers(), nil
 			},
 		},
-		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
+		OnConnect: func(connCtx context.Context, s *dgw.Socket, fatalError func(error)) error {
 			go func() {
-				if err := conn.subscribe(ctx, s, fatalError); err != nil && ctx.Err() == nil {
+				covered, err := conn.subscribe(connCtx, s, fatalError)
+				if err != nil && connCtx.Err() == nil {
 					fatalError(err)
+				} else if err == nil && !covered {
+					c.scheduleMailboxResnapshot(ctx)
 				}
 			}()
 			return nil
@@ -202,7 +234,6 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 	for {
 		start := time.Now()
 		err := s.Connect(ctx)
-		c.nativeMailbox.live.Store(false)
 		if ctx.Err() != nil {
 			return
 		} else if dgw.IsUnauthorized(err) {
@@ -284,7 +315,7 @@ func (conn *nativeMailboxConn) open(ctx context.Context, s *dgw.Socket, step *na
 	requestID := uint16(conn.c.nativeMailbox.requestID.Add(1)%65535 + 1)
 	step.stream, err = s.EstablishStream(ctx, dgw.StreamInit{
 		Parameters:   params,
-		InitPayload:  marshalNativeMailboxRequest(requestID, conn.userID, payload),
+		InitPayload:  dgw.MarshalLightspeedRequest(requestID, conn.userID, "", payload),
 		LogName:      "native mailbox " + step.name,
 		FrameHandler: handler,
 		OnClose: func() {
@@ -294,123 +325,96 @@ func (conn *nativeMailboxConn) open(ctx context.Context, s *dgw.Socket, step *na
 	return err
 }
 
-func (conn *nativeMailboxConn) bootstrap(ctx context.Context, s *dgw.Socket) (cursor, sentinel string, err error) {
+func (conn *nativeMailboxConn) bootstrap(ctx context.Context, s *dgw.Socket) (cursor, sentinel string, covered bool, err error) {
 	webCursor := conn.c.syncManager.GetCursor(1)
 	if webCursor == "" {
-		return "", "", errors.New("no mailbox cursor to bootstrap the native mailbox from")
+		return "", "", false, errors.New("no mailbox cursor to bootstrap the native mailbox from")
 	}
 	sentinelStep := newNativeMailboxStep("sentinel")
 	if err = conn.open(ctx, s, sentinelStep, webCursor, nil, nil); err != nil {
-		return "", "", fmt.Errorf("failed to open native mailbox sentinel stream: %w", err)
+		return "", "", false, fmt.Errorf("failed to open native mailbox sentinel stream: %w", err)
 	}
 	payload, err := sentinelStep.wait(ctx)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	sentinelStep.end(ctx)
 	if sentinel, err = nativeMailboxNextCursor(payload); err != nil {
-		return "", "", fmt.Errorf("native mailbox sentinel response: %w", err)
+		return "", "", false, fmt.Errorf("native mailbox sentinel response: %w", err)
 	}
 	syncParams := nativeMailboxResnapParams
 	resnapStep := newNativeMailboxStep("resnapshot")
 	if err = conn.open(ctx, s, resnapStep, sentinel, &syncParams, nil); err != nil {
-		return "", "", fmt.Errorf("failed to open native mailbox resnapshot stream: %w", err)
+		return "", "", false, fmt.Errorf("failed to open native mailbox resnapshot stream: %w", err)
 	}
 	payload, err = resnapStep.wait(ctx)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	resnapStep.end(ctx)
-	var covered bool
-	if cursor, covered, err = conn.c.handleNativeMailboxPayload(ctx, payload); err != nil {
-		return "", "", fmt.Errorf("native mailbox resnapshot response: %w", err)
-	} else if cursor == "" || cursor == sentinel {
-		return "", "", errors.New("native mailbox resnapshot didn't return a new cursor")
-	} else if !covered {
-		conn.c.scheduleMailboxResnapshot(ctx)
+	push, err := conn.c.handleNativeMailboxPayload(ctx, payload)
+	if err != nil {
+		return "", "", false, fmt.Errorf("native mailbox resnapshot response: %w", err)
+	} else if push.nextCursor == "" || push.nextCursor == sentinel {
+		return "", "", false, errors.New("native mailbox resnapshot didn't return a new cursor")
 	}
-	return cursor, sentinel, nil
+	return push.nextCursor, sentinel, push.covered, nil
 }
 
-func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
+func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fatalError func(error)) (covered bool, err error) {
 	state := &conn.c.nativeMailbox
 	cursor, sentinel := state.getCursor()
+	covered = true
 	if cursor == "" {
-		var err error
-		cursor, sentinel, err = conn.bootstrap(ctx, s)
+		cursor, sentinel, covered, err = conn.bootstrap(ctx, s)
 		if err != nil {
-			return err
+			return false, err
 		}
 		state.setCursor(cursor, sentinel)
 	}
 	var frames atomic.Int64
 	liveStep := newNativeMailboxStep("live")
-	err := conn.open(ctx, s, liveStep, cursor, nil, func(ctx context.Context, frame []byte) error {
+	err = conn.open(ctx, s, liveStep, cursor, nil, func(ctx context.Context, frame []byte) error {
 		n := frames.Add(1)
-		next, covered, err := conn.c.handleNativeMailboxFrame(ctx, frame)
+		push, err := conn.c.handleNativeMailboxFrame(ctx, frame)
 		if err != nil {
-			state.notePush(false)
 			zerolog.Ctx(ctx).Warn().Err(err).Int64("frame", n).Msg("Failed to handle native mailbox frame")
 			return nil
-		}
-		if next == "" {
+		} else if push.nextCursor == "" {
 			return nil
 		}
-		state.notePush(covered)
-		if n == 1 && next == sentinel {
+		state.notePush(push)
+		if n == 1 && push.nextCursor == sentinel {
 			state.setCursor("", "")
 			fatalError(errors.New("native mailbox cursor was rejected"))
 			return nil
 		}
-		state.setCursor(next, "")
-		state.live.Store(true)
+		state.setCursor(push.nextCursor, "")
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to open native mailbox live stream: %w", err)
+		return false, fmt.Errorf("failed to open native mailbox live stream: %w", err)
 	}
 	zerolog.Ctx(ctx).Info().Msg("Native mailbox live stream opened")
-	return nil
+	return covered, nil
 }
 
 func (conn *nativeMailboxConn) headers() http.Header {
-	headers := http.Header{
-		"Authorization":               {"OAuth " + conn.session.AccessToken},
-		"User-Agent":                  {conn.identity.UserAgent},
-		"Content-Type":                {"application/dgw-stream"},
-		"X-Dgw-Authtype":              {"1:0"},
-		"X-Dgw-Uuid":                  {strconv.FormatInt(conn.userID, 10)},
-		"X-Dgw-Appid":                 {conn.identity.AppID},
-		"X-Dgw-Appversion":            {conn.identity.AppVersion},
-		"X-Dgw-Deviceid":              {conn.session.DeviceID.String()},
-		"X-Dgw-Fdid":                  {conn.session.FamilyDeviceID.String()},
-		"X-Dgw-Version":               {"9"},
-		"X-Dgw-Streamgrouptraceid":    {conn.traceID},
-		"X-Dgw-Loggingid":             {conn.traceID},
-		"X-Dgw-App-Stream-Group":      {"lightspeed"},
-		"X-Fb-Friendly-Name":          {"StreamGroup:establishStream"},
-		"X-Fb-Http-Engine":            {"Tigon/MNS/TCP"},
-		"X-Fb-Request-Analytics-Tags": {`{"network_tags":{"product":"` + conn.identity.AppID + `","purpose":"none","retry_attempt":"0"},"application_tags":"distribgw"}`},
-		"X-Fb-Client-Ip":              {"True"},
-		"X-Fb-Server-Cluster":         {"True"},
-	}
-	if conn.regionHint != "" {
-		headers.Set("X-Dgw-Regionhint", conn.regionHint)
-	}
+	headers := (&dgw.NativeHeaders{
+		Authorization:  "OAuth " + conn.session.AccessToken,
+		AuthType:       "1:0",
+		UserID:         strconv.FormatInt(conn.userID, 10),
+		AppID:          conn.identity.AppID,
+		AppVersion:     conn.identity.AppVersion,
+		UserAgent:      conn.identity.UserAgent,
+		DeviceID:       conn.session.DeviceID.String(),
+		FamilyDeviceID: conn.session.FamilyDeviceID.String(),
+		StreamGroup:    "lightspeed",
+		TraceID:        conn.traceID,
+		RegionHint:     conn.regionHint,
+	}).Build()
+	headers.Set("Content-Type", "application/dgw-stream")
 	return headers
-}
-
-func marshalNativeMailboxRequest(requestID uint16, userID int64, payload []byte) []byte {
-	b := flatbuffers.NewBuilder(len(payload) + 64)
-	body := b.CreateByteString(payload)
-	lightspeed.RequestStart(b)
-	lightspeed.RequestAddRequestId(b, requestID)
-	lightspeed.RequestAddRequestType(b, 2)
-	lightspeed.RequestAddPayload(b, body)
-	lightspeed.RequestAddUserId(b, userID)
-	lightspeed.RequestAddTransport(b, 3)
-	b.Finish(lightspeed.RequestEnd(b))
-	return b.FinishedBytes()
 }
 
 func parseNativeMailboxResponse(frame []byte) (resp *lightspeed.Response, ok bool) {

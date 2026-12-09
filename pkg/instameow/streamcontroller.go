@@ -169,7 +169,7 @@ func (c *Client) streamControllerNativeHeaders() (http.Header, error) {
 	if session == nil {
 		return nil, ErrNativeSessionMissing
 	}
-	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", newStreamGroupTraceID(), ""), nil
+	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", dgw.NewStreamGroupTraceID(), ""), nil
 }
 
 var typingPathRegex = regexp.MustCompile(`^/direct_v2/threads/(\d+)/activity_indicator_id/.+$`)

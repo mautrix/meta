@@ -34,13 +34,31 @@ type nativeMailboxCall struct {
 	args      []any
 }
 
+type datascriptRegister int8
+
+func nativeMailboxParamAccepts(param string, arg any) bool {
+	typ, nullability, _ := strings.Cut(param, "-")
+	switch arg.(type) {
+	case nil:
+		return nullability != "nn"
+	case int64:
+		return typ == "0" || typ == "1"
+	case float64:
+		return typ == "2"
+	case string:
+		return typ == "3"
+	default:
+		return false
+	}
+}
+
 func (p *nativeMailboxProcedure) accepts(args []any) bool {
 	params := strings.Split(p.params, ",")
 	if len(params) != len(args) {
 		return false
 	}
 	for i, param := range params {
-		if args[i] == nil && strings.HasSuffix(param, "-nn") {
+		if !nativeMailboxParamAccepts(param, args[i]) {
 			return false
 		}
 	}
@@ -80,7 +98,7 @@ func datascriptValue(val *datascript.Value) any {
 	case val.DoubleValue != nil:
 		return *val.DoubleValue
 	case val.RegisterValue != nil:
-		return int64(*val.RegisterValue)
+		return datascriptRegister(*val.RegisterValue)
 	case val.JSONValue != nil:
 		return string(val.JSONValue)
 	default:
@@ -97,15 +115,17 @@ func datascriptValues(vals []*datascript.Value) []any {
 }
 
 type nativeMailboxPush struct {
-	calls      []nativeMailboxCall
-	procedures []int64
-	unresolved []int64
-	unknown    []int64
-	nextCursor string
+	calls       []nativeMailboxCall
+	procedures  []int64
+	unresolved  []int64
+	unknown     []int64
+	sequenceIDs []int64
+	nextCursor  string
+	covered     bool
 }
 
 func (push *nativeMailboxPush) complete() bool {
-	return len(push.unresolved) == 0 && len(push.unknown) == 0
+	return len(push.unresolved) == 0 && len(push.unknown) == 0 && push.nextCursor != ""
 }
 
 func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
@@ -125,7 +145,7 @@ func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 			}
 			switch op.Code {
 			case datascriptOpSetRegister:
-				if len(op.Arguments) != 2 || push.nextCursor != "" {
+				if len(op.Arguments) != 2 {
 					continue
 				}
 				if reg, ok := datascriptValue(op.Arguments[0]).(int64); ok && reg == datascriptCursorRegister {
@@ -149,7 +169,11 @@ func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 				if !slices.Contains(push.procedures, id) {
 					push.procedures = append(push.procedures, id)
 				}
-				if proc, ok := nativeMailboxProcedures[id]; ok {
+				if id == nativeMailboxUpsertSequenceID {
+					if resolved := nativeMailboxSequenceProcedure.resolve(frame, args[1:]); resolved != nil {
+						push.sequenceIDs = append(push.sequenceIDs, resolved[0].(int64))
+					}
+				} else if proc, ok := nativeMailboxProcedures[id]; ok {
 					if resolved := proc.resolve(frame, args[1:]); resolved != nil {
 						push.calls = append(push.calls, nativeMailboxCall{procedure: proc, args: resolved})
 					} else {
@@ -285,35 +309,36 @@ func hasAdminMessage(tbl *table.LSTable) bool {
 	return false
 }
 
-func (c *Client) handleNativeMailboxFrame(ctx context.Context, frame []byte) (cursor string, covered bool, err error) {
+func (c *Client) handleNativeMailboxFrame(ctx context.Context, frame []byte) (*nativeMailboxPush, error) {
 	resp, ok := parseNativeMailboxResponse(frame)
 	if !ok {
-		return "", false, errors.New("invalid native mailbox response")
+		return nil, errors.New("invalid native mailbox response")
 	}
 	return c.handleNativeMailboxPayload(ctx, resp.PayloadBytes())
 }
 
-func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte) (cursor string, covered bool, err error) {
+func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte) (*nativeMailboxPush, error) {
 	if len(payload) == 0 {
-		return "", true, nil
+		return &nativeMailboxPush{covered: true}, nil
 	}
 	push, err := parseNativeMailboxPush(payload)
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
 	tbl, rows := push.table()
 	complete := push.complete()
-	covered = complete && !hasAdminMessage(tbl)
+	push.covered = complete && !hasAdminMessage(tbl)
 	zerolog.Ctx(ctx).Debug().
 		Int("payload_bytes", len(payload)).
 		Ints64("procedures", push.procedures).
+		Ints64("sequence_ids", push.sequenceIDs).
 		Int("rows", rows).
 		Ints64("unresolved", push.unresolved).
 		Ints64("unknown", push.unknown).
-		Bool("covered", covered).
+		Bool("covered", push.covered).
 		Msg("Received native mailbox push")
 	if complete && rows > 0 {
 		c.HandleEvent(ctx, tbl)
 	}
-	return push.nextCursor, covered, nil
+	return push, nil
 }

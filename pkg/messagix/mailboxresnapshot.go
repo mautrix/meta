@@ -109,11 +109,14 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 	c.nativeMailbox.noteSequenceBump()
 	if c.mailboxResnapshot.isEcho(tbl) {
 		zerolog.Ctx(ctx).Debug().Msg("Ignoring mailbox sequence bump caused by resubscribing")
-	} else if c.nativeMailboxLive() {
-		since := time.Now().Add(-nativeMailboxPushWindow)
+	} else if c.nativeMailbox.active() {
+		seq := tbl.LSUpsertSequenceId[0].LastAppliedMailboxSequenceId
 		time.AfterFunc(nativeMailboxPushWindow, func() {
-			if gap := c.nativeMailbox.gapSince(since); gap != "" {
-				zerolog.Ctx(ctx).Debug().Str("gap", gap).Msg("Native mailbox didn't cover sequence bump")
+			if received, covered := c.nativeMailbox.pushCovered(seq); !covered {
+				zerolog.Ctx(ctx).Debug().
+					Int64("sequence_id", seq).
+					Bool("received", received).
+					Msg("Native mailbox didn't cover sequence bump")
 				c.scheduleMailboxResnapshot(ctx)
 			}
 		})

@@ -93,6 +93,10 @@ var nativeMailboxProcedures = map[int64]*nativeMailboxProcedure{
 	},
 }
 
+const nativeMailboxUpsertSequenceID = 6334942944517215230
+
+var nativeMailboxSequenceProcedure = &nativeMailboxProcedure{params: "1-nn,1-n,0-n"}
+
 var nativeMailboxIgnoredProcedures = map[int64]string{
 	6639924097096004198: "appendDataTraceAddon",
 	8287474598008557581: "assertViewerUserID",
@@ -104,6 +108,7 @@ var nativeMailboxIgnoredProcedures = map[int64]string{
 	1000763609098242277: "getViewerUserInfo",
 	510817997777814596:  "handleRepliesOnMessageEdit",
 	3848476033553634509: "handleRepliesOnUnsend",
+	3945359551812163528: "markChildThreadsRead",
 	1065208338534746529: "markDataTraceForFlush",
 	754568579610419273:  "moveThreadToInboxAndUpdateParent",
 	4353365722626635319: "readDataTraceMeta",
@@ -118,7 +123,9 @@ var nativeMailboxIgnoredProcedures = map[int64]string{
 	7988158856071677875: "updateSharedAlbumOnMessageRecall",
 	1317739321153308079: "updateSyncGroupCursor",
 	3254635871874617525: "updateSyncGroupForThreadType",
+	3582559626671314645: "updateSyncGroupLastSyncCompleted",
 	8448475503804945937: "updateThreadCallMuteSetting",
+	5856243544631769649: "updateThreadLastMessageCTA",
 	6892513976351032430: "updateThreadSnippet",
 	5411531839025637662: "updateThreadSnippetFromLastMessage",
 	5960486036481213188: "updateThreadSnippetFromLastMessageV2",
@@ -130,7 +137,6 @@ var nativeMailboxIgnoredProcedures = map[int64]string{
 	2856100410805902558: "upsertInboxThreadsRange",
 	6682154511839057487: "upsertPushNotification",
 	7308230906304254917: "upsertReactionV2",
-	6334942944517215230: "upsertSequenceId",
 	1681164110936102919: "upsertSyncGroupThreadsRange",
 	7459024427168903235: "upsertTheme",
 	4946207390577242330: "writeThreadCapabilities",
