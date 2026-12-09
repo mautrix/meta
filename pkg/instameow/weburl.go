@@ -43,12 +43,8 @@ var (
 	postURLRegex = regexp.MustCompile(`(?i)^https?://www\.(?:threads\.(?:com|net)/@[\w\-.]+/post/[\w\-]+/.*|meta\.ai/@[\w\-.]+(?:/post/[\w\-]+)?/?.*|meta\.ai/media-share/[\w\-]+/?.*)$`)
 )
 
-func containsEmoji(s string) bool {
-	return strings.ContainsFunc(s, emojirunes.Is)
-}
-
 func isLinkText(text string) bool {
-	if url := webURLRegex.FindString(text); url == "" || containsEmoji(url) {
+	if url := webURLRegex.FindString(text); url == "" || strings.ContainsFunc(url, emojirunes.Is) {
 		return false
 	} else if atNameRegex.MatchString(text) && !postURLRegex.MatchString(text) {
 		return false
@@ -59,7 +55,7 @@ func isLinkText(text string) bool {
 func findLinks(text string) []string {
 	var links []string
 	for _, url := range webURLRegex.FindAllString(text, -1) {
-		if !containsEmoji(url) {
+		if !strings.ContainsFunc(url, emojirunes.Is) {
 			links = append(links, url)
 		}
 	}
