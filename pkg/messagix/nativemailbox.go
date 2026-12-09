@@ -384,6 +384,9 @@ func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fat
 	var frames atomic.Int64
 	liveStep := newNativeMailboxStep("live")
 	liveStep.onClose = func() {
+		if frames.Load() == 0 {
+			state.setCursor("", "")
+		}
 		fatalError(errors.New("native mailbox live stream closed"))
 	}
 	runCtx := ctx
