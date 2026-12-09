@@ -128,6 +128,10 @@ func (push *nativeMailboxPush) complete() bool {
 	return len(push.unresolved) == 0 && len(push.unknown) == 0 && push.nextCursor != ""
 }
 
+func (push *nativeMailboxPush) dropped() bool {
+	return !push.complete() && (len(push.calls) > 0 || len(push.unresolved) > 0 || len(push.unknown) > 0)
+}
+
 func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 	var program datascript.Program
 	if err := thrift.Unmarshal(payload, &program); err != nil {
