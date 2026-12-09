@@ -141,13 +141,15 @@ func (ic *IGClient) fetchNativeIGIDs(ctx context.Context, fbid int64) (*instameo
 	} else if userIGID == "" {
 		return nil, fmt.Errorf("%w (no IG thread or user ID for %d)", instameow.ErrThreadNotFound, fbid)
 	}
-	thread, err := ic.Client.FetchNativeThreadByParticipants(ctx, userIGID)
+	resp, err := ic.Client.FetchNativeThreadByParticipants(ctx, userIGID)
 	if err != nil {
 		return nil, err
-	} else if err = ic.saveNativeThreadMappings(ctx, *thread); err != nil {
+	} else if resp.Thread == nil {
+		return nil, fmt.Errorf("%w (no DM with IG user %s)", instameow.ErrThreadNotFound, userIGID)
+	} else if err = ic.saveNativeThreadMappings(ctx, *resp.Thread); err != nil {
 		return nil, err
 	}
-	return &instameow.ThreadIGIDs{LongID: thread.ThreadID, ShortID: thread.ThreadV2ID}, nil
+	return &instameow.ThreadIGIDs{LongID: resp.Thread.ThreadID, ShortID: resp.Thread.ThreadV2ID}, nil
 }
 
 func (ic *IGClient) ensureIGID(ctx context.Context, portal *bridgev2.Portal) (*metaid.PortalMetadata, error) {

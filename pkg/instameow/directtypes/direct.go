@@ -46,6 +46,7 @@ type InboxResponse struct {
 
 type ThreadResponse struct {
 	Thread *Thread `json:"thread"`
+	Users  []*User `json:"users"`
 	Status string  `json:"status"`
 }
 

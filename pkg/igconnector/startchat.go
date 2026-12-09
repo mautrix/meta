@@ -133,23 +133,19 @@ func (ic *IGClient) resolveNativeDM(ctx context.Context, userFBID int64) (*bridg
 	} else if userIGID == "" {
 		return nil, nil, bridgev2.WrapRespErr(fmt.Errorf("unknown Instagram user ID for %d", userFBID), mautrix.MNotFound)
 	}
-	thread, err := ic.Client.FetchNativeThreadByParticipants(ctx, userIGID)
-	if errors.Is(err, instameow.ErrThreadNotFound) {
+	resp, err := ic.Client.FetchNativeThreadByParticipants(ctx, userIGID)
+	if err != nil {
+		return nil, nil, wrapInstagramRespError(fmt.Errorf("failed to get DM thread with %d: %w", userFBID, err))
+	} else if resp.Thread == nil {
 		var userInfo *bridgev2.UserInfo
-		user, err := ic.Client.FetchNativeUser(ctx, userIGID)
-		if err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get user info for new DM")
-		} else {
-			userInfo = ic.wrapUserInfo(user.ToSlide())
-			userInfo.IsBot = nil
+		if len(resp.Users) == 1 && resp.Users[0].InteropMessagingUserFBID == userFBID {
+			userInfo = ic.wrapUserInfo(resp.Users[0].ToSlide())
 		}
 		return ic.makeMinimalDMInfo(userFBID), userInfo, nil
-	} else if err != nil {
-		return nil, nil, wrapInstagramRespError(fmt.Errorf("failed to get DM thread with %d: %w", userFBID, err))
-	} else if err = ic.saveNativeThreadMappings(ctx, *thread); err != nil {
+	} else if err = ic.saveNativeThreadMappings(ctx, *resp.Thread); err != nil {
 		return nil, nil, err
 	}
-	chatInfo := ic.wrapChatInfo(thread.ToSlide(ctx, ic.nativeViewer()))
+	chatInfo := ic.wrapChatInfo(resp.Thread.ToSlide(ctx, ic.nativeViewer()))
 	var userInfo *bridgev2.UserInfo
 	if chatInfo.Members != nil {
 		userInfo = chatInfo.Members.MemberMap[metaid.MakeUserID(userFBID)].UserInfo

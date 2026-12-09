@@ -592,23 +592,7 @@ func (c *Client) searchNativeRecipients(ctx context.Context, query string) (*sli
 	return &resp, nil
 }
 
-func (c *Client) FetchNativeUser(ctx context.Context, userID string) (*directtypes.User, error) {
-	body, err := c.makeNativeRequest(ctx, http.MethodGet, "users/"+userID+"/info/", nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch user info: %w", err)
-	}
-	var resp struct {
-		User *directtypes.User `json:"user"`
-	}
-	if err = json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("failed to parse user info: %w", err)
-	} else if resp.User == nil || resp.User.InteropMessagingUserFBID == 0 {
-		return nil, errors.New("user info response has no messaging user ID")
-	}
-	return resp.User, nil
-}
-
-func (c *Client) FetchNativeThreadByParticipants(ctx context.Context, userIDs ...string) (*directtypes.Thread, error) {
+func (c *Client) FetchNativeThreadByParticipants(ctx context.Context, userIDs ...string) (*directtypes.ThreadResponse, error) {
 	userIDsJSON, err := json.Marshal(userIDs)
 	if err != nil {
 		return nil, err
@@ -622,8 +606,8 @@ func (c *Client) FetchNativeThreadByParticipants(ctx context.Context, userIDs ..
 	var resp directtypes.ThreadResponse
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("failed to parse thread by participants: %w", err)
-	} else if resp.Thread == nil || resp.Thread.ThreadID == "" || resp.Thread.MessagingThreadKey == 0 {
-		return nil, ErrThreadNotFound
+	} else if resp.Thread != nil && (resp.Thread.ThreadID == "" || resp.Thread.MessagingThreadKey == 0) {
+		resp.Thread = nil
 	}
-	return resp.Thread, nil
+	return &resp, nil
 }
