@@ -260,11 +260,12 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 }
 
 type nativeMailboxStep struct {
-	name   string
-	stream *dgw.PersistentStream
-	first  chan []byte
-	closed chan struct{}
-	once   sync.Once
+	name    string
+	stream  *dgw.PersistentStream
+	first   chan []byte
+	closed  chan struct{}
+	once    sync.Once
+	onClose func()
 }
 
 func newNativeMailboxStep(name string) *nativeMailboxStep {
@@ -325,6 +326,9 @@ func (conn *nativeMailboxConn) open(ctx context.Context, s *dgw.Socket, step *na
 		FrameHandler: handler,
 		OnClose: func(dgw.EndOfDataReason) {
 			close(step.closed)
+			if step.onClose != nil {
+				step.onClose()
+			}
 		},
 	})
 	return err
@@ -379,13 +383,21 @@ func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fat
 	}
 	var frames atomic.Int64
 	liveStep := newNativeMailboxStep("live")
+	liveStep.onClose = func() {
+		fatalError(errors.New("native mailbox live stream closed"))
+	}
+	runCtx := ctx
 	err = conn.open(ctx, s, liveStep, cursor, nil, func(ctx context.Context, frame []byte) error {
 		n := frames.Add(1)
 		push, err := conn.c.handleNativeMailboxFrame(ctx, frame)
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Int64("frame", n).Msg("Failed to handle native mailbox frame")
+			conn.c.scheduleMailboxResnapshot(runCtx)
 			return nil
-		} else if push.nextCursor == "" {
+		} else if push.dropped() && len(push.sequenceIDs) == 0 {
+			conn.c.scheduleMailboxResnapshot(runCtx)
+		}
+		if push.nextCursor == "" {
 			return nil
 		} else if n == 1 && push.nextCursor == sentinel {
 			state.setCursor("", "")
