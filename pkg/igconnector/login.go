@@ -212,7 +212,7 @@ func loginWithCookies(
 	}
 	if nativeSession == nil {
 		conn.saveInstagramWebDevice(ctx, bridgeUser, c)
-	} else if err = conn.DB.DeleteInstagramLoginDevice(ctx, bridgeUser.MXID); err != nil {
+	} else if err = conn.DB.DeleteInstagramLoginDevice(ctx, bridgeUser.MXID, nativeSession.Device.DeviceID); err != nil {
 		log.Err(err).Msg("Failed to clear pending Instagram app installation identity")
 	}
 	if beforeClientStart != nil {

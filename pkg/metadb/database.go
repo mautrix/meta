@@ -112,10 +112,10 @@ func (db *MetaDB) PutInstagramLoginDevice(ctx context.Context, userID id.UserID,
 	return err
 }
 
-func (db *MetaDB) DeleteInstagramLoginDevice(ctx context.Context, userID id.UserID) error {
+func (db *MetaDB) DeleteInstagramLoginDevice(ctx context.Context, userID id.UserID, deviceID string) error {
 	_, err := db.Exec(ctx, `
-		DELETE FROM meta_instagram_login_device WHERE bridge_id = $1 AND user_mxid = $2
-	`, db.BridgeID, userID)
+		DELETE FROM meta_instagram_login_device WHERE bridge_id = $1 AND user_mxid = $2 AND device_id = $3
+	`, db.BridgeID, userID, deviceID)
 	return err
 }
 
