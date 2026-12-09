@@ -172,6 +172,8 @@ func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 				if id == nativeMailboxUpsertSequenceID {
 					if resolved := nativeMailboxSequenceProcedure.resolve(frame, args[1:]); resolved != nil {
 						push.sequenceIDs = append(push.sequenceIDs, resolved[0].(int64))
+					} else {
+						push.unresolved = append(push.unresolved, id)
 					}
 				} else if proc, ok := nativeMailboxProcedures[id]; ok {
 					if resolved := proc.resolve(frame, args[1:]); resolved != nil {
@@ -328,6 +330,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 	tbl, rows := push.table()
 	complete := push.complete()
 	push.covered = complete && !hasAdminMessage(tbl)
+	c.nativeMailbox.notePush(push)
 	zerolog.Ctx(ctx).Debug().
 		Int("payload_bytes", len(payload)).
 		Ints64("procedures", push.procedures).
