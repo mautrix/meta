@@ -462,6 +462,17 @@ func (c *Client) HideNativeThread(ctx context.Context, threadID string) error {
 	return err
 }
 
+func (c *Client) ApproveNativeThread(ctx context.Context, threadID string) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	_, err := c.makeNativeFormRequest(ctx, session, "direct_v2/threads/"+threadID+"/approve/",
+		"folder", "0",
+	)
+	return err
+}
+
 func (c *Client) LeaveNativeThread(ctx context.Context, threadID string) error {
 	session := c.GetInstagramNativeSession()
 	if session == nil {

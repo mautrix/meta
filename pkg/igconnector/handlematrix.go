@@ -491,6 +491,9 @@ func (ic *IGClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *b
 		return err
 	}
 
+	if ic.Client.HasNativeSession() {
+		return wrapInstagramError(ic.Client.ApproveNativeThread(ctx, meta.IGThreadID))
+	}
 	_, err = ic.Client.AcceptMessageRequest(ctx, &slidetypes.AcceptMessageRequestRequest{
 		ThreadID:           meta.IGID,
 		IGInboxFolder:      nil,
