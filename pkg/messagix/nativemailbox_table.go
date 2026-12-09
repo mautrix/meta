@@ -3,6 +3,7 @@ package messagix
 import (
 	"context"
 	"errors"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -17,10 +18,13 @@ import (
 )
 
 const (
-	datascriptOpCallProcedure = 86
-	datascriptOpSetRegister   = 91
-	datascriptOpPushArguments = 114
-	datascriptCursorRegister  = 2
+	datascriptOpBinaryOperation = 51
+	datascriptOpCallProcedure   = 86
+	datascriptOpEndCall         = 87
+	datascriptOpPushRegister    = 90
+	datascriptOpSetRegister     = 91
+	datascriptOpPushArguments   = 114
+	datascriptCursorRegister    = 2
 )
 
 type nativeMailboxProcedure struct {
@@ -35,6 +39,10 @@ type nativeMailboxCall struct {
 }
 
 type datascriptRegister int8
+
+// datascriptUnknown is a value the client computes while running the program, like the ID it
+// allocates for a new attachment CTA. It only satisfies parameters that aren't mapped to a column.
+type datascriptUnknown struct{}
 
 func nativeMailboxParamAccepts(param string, arg any) bool {
 	typ, nullability, _ := strings.Cut(param, "-")
@@ -58,14 +66,21 @@ func (p *nativeMailboxProcedure) accepts(args []any) bool {
 		return false
 	}
 	for i, param := range params {
-		if !nativeMailboxParamAccepts(param, args[i]) {
+		if _, unknown := args[i].(datascriptUnknown); unknown {
+			if i >= len(p.indexes) || p.indexes[i] >= 0 {
+				return false
+			}
+		} else if !nativeMailboxParamAccepts(param, args[i]) {
 			return false
 		}
 	}
 	return true
 }
 
-func (p *nativeMailboxProcedure) resolve(frame, literals []any) []any {
+// resolve finds the procedure's arguments. Most calls take literals and the values pushed with
+// datascriptOpPushArguments since the previous call. Calls that also read registers are matched
+// against the stack, which only holds values pushed since the last operation that isn't modelled.
+func (p *nativeMailboxProcedure) resolve(frame, stack, literals []any) []any {
 	reversed := slices.Clone(literals)
 	slices.Reverse(reversed)
 	candidates := [][]any{reversed}
@@ -79,6 +94,11 @@ func (p *nativeMailboxProcedure) resolve(frame, literals []any) []any {
 	}
 	for _, args := range candidates {
 		if p.accepts(args) {
+			return args
+		}
+	}
+	if len(stack) > 0 {
+		if args := slices.Concat(stack, reversed); p.accepts(args) {
 			return args
 		}
 	}
@@ -138,7 +158,8 @@ func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 		return nil, err
 	}
 	push := &nativeMailboxPush{}
-	var frame []any
+	var frame, stack []any
+	registers := make(map[int64]any)
 	for _, block := range program.Blocks {
 		if block == nil {
 			continue
@@ -149,11 +170,24 @@ func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 			}
 			switch op.Code {
 			case datascriptOpSetRegister:
-				if len(op.Arguments) != 2 {
+				reg, ok := datascriptValue(nthArgument(op.Arguments, 0)).(int64)
+				if !ok {
+					stack = nil
+					clear(registers)
 					continue
 				}
-				if reg, ok := datascriptValue(op.Arguments[0]).(int64); ok && reg == datascriptCursorRegister {
-					push.nextCursor, _ = datascriptValue(op.Arguments[1]).(string)
+				if len(op.Arguments) == 1 {
+					if len(stack) > 0 {
+						registers[reg] = stack[len(stack)-1]
+						stack = stack[:len(stack)-1]
+					} else {
+						delete(registers, reg)
+					}
+					continue
+				}
+				registers[reg] = datascriptValue(op.Arguments[1])
+				if len(op.Arguments) == 2 && reg == datascriptCursorRegister {
+					push.nextCursor, _ = registers[reg].(string)
 				}
 			case datascriptOpPushArguments:
 				if len(op.Arguments) < 2 {
@@ -162,8 +196,30 @@ func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 				nulls, _ := datascriptValue(op.Arguments[0]).(int64)
 				vals := datascriptValues(op.Arguments[1:])
 				slices.Reverse(vals)
+				vals = append(vals, make([]any, nulls)...)
 				frame = append(frame, vals...)
-				frame = append(frame, make([]any, nulls)...)
+				stack = append(stack, vals...)
+			case datascriptOpPushRegister:
+				reg, ok := datascriptValue(nthArgument(op.Arguments, 0)).(int64)
+				if !ok {
+					stack = nil
+					continue
+				}
+				vals := datascriptValues(op.Arguments[1:])
+				slices.Reverse(vals)
+				stack = append(stack, vals...)
+				if val, known := registers[reg]; known {
+					stack = append(stack, val)
+				} else {
+					stack = append(stack, datascriptUnknown{})
+				}
+			case datascriptOpBinaryOperation:
+				if len(stack) >= 2 {
+					stack = append(stack[:len(stack)-2], datascriptUnknown{})
+				} else {
+					stack = nil
+				}
+			case datascriptOpEndCall:
 			case datascriptOpCallProcedure:
 				args := datascriptValues(op.Arguments)
 				if len(args) == 0 {
@@ -174,13 +230,13 @@ func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 					push.procedures = append(push.procedures, id)
 				}
 				if id == nativeMailboxUpsertSequenceID {
-					if resolved := nativeMailboxSequenceProcedure.resolve(frame, args[1:]); resolved != nil {
+					if resolved := nativeMailboxSequenceProcedure.resolve(frame, stack, args[1:]); resolved != nil {
 						push.sequenceIDs = append(push.sequenceIDs, resolved[0].(int64))
 					} else {
 						push.unresolved = append(push.unresolved, id)
 					}
 				} else if proc, ok := nativeMailboxProcedures[id]; ok {
-					if resolved := proc.resolve(frame, args[1:]); resolved != nil {
+					if resolved := proc.resolve(frame, stack, args[1:]); resolved != nil {
 						push.calls = append(push.calls, nativeMailboxCall{procedure: proc, args: resolved})
 					} else {
 						push.unresolved = append(push.unresolved, id)
@@ -189,10 +245,22 @@ func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 					push.unknown = append(push.unknown, id)
 				}
 				frame = nil
+				stack = nil
+				clear(registers)
+			default:
+				stack = nil
+				clear(registers)
 			}
 		}
 	}
 	return push, nil
+}
+
+func nthArgument(args []*datascript.Value, n int) *datascript.Value {
+	if n < len(args) {
+		return args[n]
+	}
+	return nil
 }
 
 func nativeMailboxNextCursor(payload []byte) (string, error) {
@@ -293,7 +361,29 @@ func (push *nativeMailboxPush) table() (tbl *table.LSTable, rows int) {
 		list.Set(reflect.Append(list, row))
 		rows++
 	}
+	for _, cta := range tbl.LSInsertAttachmentCta {
+		cta.ActionUrl = nativeMailboxWebActionURL(cta.ActionUrl)
+	}
 	return tbl, rows
+}
+
+// nativeMailboxWebActionURL rewrites the native app's external link CTA
+// (fbrpc://nativethirdparty/f?target_url=...) into the l.php link web sends, which is what the
+// message converter recognizes as a URL preview.
+func nativeMailboxWebActionURL(actionURL string) string {
+	parsed, err := url.Parse(actionURL)
+	if err != nil || parsed.Scheme != "fbrpc" || parsed.Host != "nativethirdparty" {
+		return actionURL
+	}
+	target, err := url.Parse(parsed.Query().Get("target_url"))
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
+		return actionURL
+	}
+	if query := target.Query(); query.Has("fbclid") {
+		query.Del("fbclid")
+		target.RawQuery = query.Encode()
+	}
+	return "https://l.facebook.com/l.php?u=" + url.QueryEscape(target.String())
 }
 
 func hasAdminMessage(tbl *table.LSTable) bool {
