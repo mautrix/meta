@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -56,6 +57,10 @@ var (
 
 var nativeProbeDone sync.Map
 
+var nativeProbeCursorRegex = regexp.MustCompile(`HCx[A-Za-z0-9_-]{30,}`)
+
+const nativeProbeMaxFollowUps = 30
+
 type nativeProbeQuery struct {
 	Database                 string `json:"database"`
 	EpochID                  int64  `json:"epoch_id"`
@@ -102,8 +107,26 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 	}
 	traceID := fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32())
 	regionHint := c.configs.BrowserConfigTable.MessengerWebRegion.Region
-	var frames atomic.Int64
+	var frames, followUps atomic.Int64
+	var stream atomic.Pointer[dgw.PersistentStream]
+	var lastCursor atomic.Pointer[string]
+	lastCursor.Store(&cursor)
 	startedAt := time.Now()
+	makeRequest := func(requestID uint16, cursor string, failureCount string) ([]byte, string, error) {
+		payload, err := json.Marshal(&nativeProbeQuery{
+			Database:                 "1",
+			EpochID:                  methods.GenerateEpochID(),
+			Format:                   "flatbuffer",
+			LastAppliedCursor:        cursor,
+			NetworkEpochFailureCount: failureCount,
+			Version:                  nativeProbeLSVersion,
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		dataTraceID := strconv.FormatUint(uint64(rand.Uint32()), 10)
+		return marshalNativeProbeRequest(requestID, userID, dataTraceID, payload), dataTraceID, nil
+	}
 	s := dgw.NewSocket(dgw.SocketOptions{
 		Log:      log,
 		Facebook: true,
@@ -115,27 +138,19 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 			},
 		},
 		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
-			payload, err := json.Marshal(&nativeProbeQuery{
-				Database:                 "1",
-				EpochID:                  methods.GenerateEpochID(),
-				Format:                   "flatbuffer",
-				LastAppliedCursor:        cursor,
-				NetworkEpochFailureCount: "0",
-				Version:                  nativeProbeLSVersion,
-			})
+			initReq, dataTraceID, err := makeRequest(1, cursor, "0")
 			if err != nil {
 				return err
 			}
-			dataTraceID := strconv.FormatUint(uint64(rand.Uint32()), 10)
 			params, err := json.Marshal(map[string]string{
 				"x-dgw-streamtraceid": dataTraceID + "_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
 			})
 			if err != nil {
 				return err
 			}
-			_, err = s.EstablishStream(ctx, dgw.StreamInit{
+			st, err := s.EstablishStream(ctx, dgw.StreamInit{
 				Parameters:  params,
-				InitPayload: marshalNativeProbeRequest(1, userID, dataTraceID, payload),
+				InitPayload: initReq,
 				LogName:     "native db 1 probe",
 				FrameHandler: func(ctx context.Context, frame []byte) error {
 					n := frames.Add(1)
@@ -149,6 +164,30 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 					if dir := os.Getenv("NATIVE_PROBE_DUMP_DIR"); dir != "" {
 						_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("frame-%d-%03d.bin", startedAt.Unix(), n)), frame, 0o600)
 					}
+					next := nativeProbeCursorRegex.Find(frame)
+					if next == nil || string(next) == *lastCursor.Load() || followUps.Load() >= nativeProbeMaxFollowUps {
+						return nil
+					}
+					nextCursor := string(next)
+					lastCursor.Store(&nextCursor)
+					num := followUps.Add(1)
+					go func() {
+						req, _, err := makeRequest(uint16(num+1), nextCursor, "0")
+						if err == nil {
+							var st *dgw.PersistentStream
+							for i := 0; i < 20 && st == nil; i++ {
+								if st = stream.Load(); st == nil {
+									time.Sleep(100 * time.Millisecond)
+								}
+							}
+							if st != nil {
+								err = st.SendData(ctx, req)
+							} else {
+								err = fmt.Errorf("stream not stored yet")
+							}
+						}
+						log.Info().Err(err).Int64("follow_up", num).Str("cursor", nextCursor).Msg("Native probe follow-up request")
+					}()
 					return nil
 				},
 				OnClose: func(reason dgw.EndOfDataReason) {
@@ -159,6 +198,7 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 			if err != nil {
 				return err
 			}
+			stream.Store(st)
 			log.Info().Str("cursor", cursor).Str("region_hint", regionHint).Msg("Native probe stream established")
 			return nil
 		},
