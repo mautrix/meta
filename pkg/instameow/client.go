@@ -352,7 +352,6 @@ var ErrClientIsNil = errors.New("client is nil")
 var ErrMailboxMissing = errors.New("mailbox missing from response")
 var ErrInboxMissingViewer = errors.New("inbox page didn't include the logged-in viewer")
 var ErrNativeSessionMissing = errors.New("native Instagram session missing")
-var ErrNativeUserNotFound = errors.New("native Instagram user not found")
 
 func (c *Client) LoadState(state json.RawMessage) error {
 	if c == nil {
