@@ -374,6 +374,7 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 	if err != nil {
 		return nil, err
 	}
+	ic.resolveNativePollVoters(ctx, fbids, directtypes.ItemPollVoterPKs(items))
 	viewerFBID := metaid.ParseUserLoginID(ic.UserLogin.ID)
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
@@ -414,6 +415,23 @@ func (ic *IGClient) resolveNativeUsers(ctx context.Context, pks []int64) (map[in
 		fbids[pk] = fbid
 	}
 	return fbids, nil
+}
+
+func (ic *IGClient) resolveNativePollVoters(ctx context.Context, fbids map[int64]int64, pks []int64) {
+	for _, pk := range pks {
+		if _, ok := fbids[pk]; ok {
+			continue
+		}
+		igid := strconv.FormatInt(pk, 10)
+		fbid, err := ic.Main.DB.GetFBIDForIGUser(ctx, igid)
+		if err == nil && fbid == 0 {
+			fbid, err = ic.fetchNativeUserFBID(ctx, igid)
+		}
+		if err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Int64("ig_user_id", pk).Msg("Failed to resolve native poll voter, marking their options as truncated")
+		}
+		fbids[pk] = fbid
+	}
 }
 
 func (ic *IGClient) fetchNativeUserFBID(ctx context.Context, igid string) (int64, error) {
