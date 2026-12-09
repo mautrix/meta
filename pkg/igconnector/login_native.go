@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -43,15 +44,17 @@ const (
 	FlowIDAndroidNative = "android"
 	FlowIDWebNative     = "instagram-password"
 
-	LoginStepIDCredentials  = "fi.mau.meta.instagram.credentials"
-	LoginStepIDWebTwoFactor = "fi.mau.meta.instagram.web_two_factor"
-	LoginStepIDWebChallenge = "fi.mau.meta.instagram.web_challenge"
-	loginStepIDCAAPassword  = "fi.mau.meta.instagram.caa.password"
-	loginStepIDCAADialog    = "fi.mau.meta.instagram.caa.dialog"
+	LoginStepIDCredentials        = "fi.mau.meta.instagram.credentials"
+	LoginStepIDWebTwoFactor       = "fi.mau.meta.instagram.web_two_factor"
+	LoginStepIDWebTwoFactorMethod = "fi.mau.meta.instagram.web_two_factor_method"
+	LoginStepIDWebChallenge       = "fi.mau.meta.instagram.web_challenge"
+	loginStepIDCAAPassword        = "fi.mau.meta.instagram.caa.password"
+	loginStepIDCAADialog          = "fi.mau.meta.instagram.caa.dialog"
 
-	loginFieldIdentifier       = "username"
-	loginFieldPassword         = "password"
-	loginFieldWebTwoFactorCode = "verification_code"
+	loginFieldIdentifier         = "username"
+	loginFieldPassword           = "password"
+	loginFieldWebTwoFactorCode   = "verification_code"
+	loginFieldWebTwoFactorMethod = "verification_method"
 )
 
 var loginFlowInstagramNative = bridgev2.LoginFlow{
@@ -293,6 +296,10 @@ func (m *MetaNativeLogin) SubmitUserInput(
 		return m.continueWebAuthPlatform(ctx, input)
 	}
 	if m.webTwoFactor != nil {
+		method := input[loginFieldWebTwoFactorMethod]
+		if len(m.webTwoFactor.Methods) > 1 && (m.webTwoFactor.Method == "" || method != "" && method != m.webTwoFactor.Method) {
+			return m.selectWebTwoFactorMethod(ctx, method)
+		}
 		verificationCode := strings.TrimSpace(input[loginFieldWebTwoFactorCode])
 		if verificationCode == "" {
 			return instagramWebTwoFactorStep(
@@ -429,6 +436,24 @@ func (m *MetaNativeLogin) submitWebCredentials(
 	}
 	m.webSessionReady = true
 	return m.continueWebAccountManager(ctx, map[string]string{})
+}
+
+func (m *MetaNativeLogin) selectWebTwoFactorMethod(ctx context.Context, method string) (*bridgev2.LoginStep, error) {
+	if !slices.Contains(m.webTwoFactor.Methods, method) {
+		return instagramWebTwoFactorStep(m.webTwoFactor, l10n.Message{}), nil
+	}
+	challenge, err := m.client.SelectInstagramWebTwoFactorMethod(ctx, method)
+	if err != nil {
+		if httpclient.IsClientHTTPError(err) || errors.Is(err, instameow.ErrInstagramWebCheckpointRequestFailed) {
+			m.User.Log.Warn().Err(err).Msg("Instagram web two-factor method switch failed on the client")
+			return instagramWebTwoFactorStep(m.webTwoFactor, msgStepCredentialsRetryInstructions.Message()), nil
+		} else if errors.Is(err, httpclient.ErrRateLimited) {
+			return nil, loginerrors.WithMessage(loginerrors.RateLimited, "Instagram is temporarily limiting verification attempts. Wait a while before starting a new login.")
+		}
+		return nil, wrapInstagramRespError(fmt.Errorf("failed to switch Instagram web two-factor method: %w", err))
+	}
+	m.webTwoFactor = challenge
+	return instagramWebTwoFactorStep(challenge, l10n.Message{}), nil
 }
 
 func (m *MetaNativeLogin) startWebChallenge(ctx context.Context, challenge *instameow.InstagramWebTwoFactorChallenge) (*bridgev2.LoginStep, error) {
@@ -835,10 +860,55 @@ func instagramCredentialsStep(instructions l10n.Message) *bridgev2.LoginStep {
 	}
 }
 
+func instagramWebTwoFactorMethodField(challenge *instameow.InstagramWebTwoFactorChallenge) bridgev2.LoginInputDataField {
+	methods := slices.Clone(challenge.Methods)
+	if index := slices.Index(methods, challenge.Method); index > 0 {
+		methods = append([]string{challenge.Method}, slices.Delete(methods, index, index+1)...)
+	}
+	phone := l10n.Params{"phone": challenge.MaskedPhoneNumber}
+	options := make([]bridgev2.LoginInputOption, 0, len(methods))
+	for _, method := range methods {
+		var label l10n.Message
+		switch {
+		case method == "TOTP":
+			label = msgFieldTwoFactorMethodOptionTOTP.Message()
+		case method == "SMS" && challenge.MaskedPhoneNumber != "":
+			label = msgFieldTwoFactorMethodOptionSMSTo.Render(phone)
+		case method == "SMS":
+			label = msgFieldTwoFactorMethodOptionSMS.Message()
+		case method == "WHATSAPP" && challenge.MaskedPhoneNumber != "":
+			label = msgFieldTwoFactorMethodOptionWhatsAppTo.Render(phone)
+		case method == "WHATSAPP":
+			label = msgFieldTwoFactorMethodOptionWhatsApp.Message()
+		}
+		options = append(options, bridgev2.LoginInputOption{Value: method, Label: label})
+	}
+	return bridgev2.LoginInputDataField{
+		Type:         bridgev2.LoginInputFieldTypeSelect,
+		ID:           loginFieldWebTwoFactorMethod,
+		Name:         msgFieldTwoFactorMethodName.Message(),
+		DefaultValue: challenge.Method,
+		Options:      options,
+	}
+}
+
 func instagramWebTwoFactorStep(
 	challenge *instameow.InstagramWebTwoFactorChallenge,
 	instructions l10n.Message,
 ) *bridgev2.LoginStep {
+	if challenge != nil && challenge.Method == "" && len(challenge.Methods) > 1 {
+		if instructions.IsZero() {
+			instructions = msgStepTwoFactorMethodInstructions.Message()
+		}
+		return &bridgev2.LoginStep{
+			Type:         bridgev2.LoginStepTypeUserInput,
+			StepID:       LoginStepIDWebTwoFactorMethod,
+			Instructions: instructions,
+			UserInputParams: &bridgev2.LoginUserInputParams{
+				Fields: []bridgev2.LoginInputDataField{instagramWebTwoFactorMethodField(challenge)},
+			},
+		}
+	}
 	if instructions.IsZero() {
 		switch {
 		case challenge != nil && challenge.TOTP:
@@ -859,20 +929,23 @@ func instagramWebTwoFactorStep(
 	if challenge != nil && challenge.TOTP {
 		autofillDomain = "instagram.com"
 	}
-	return &bridgev2.LoginStep{
-		Type:         bridgev2.LoginStepTypeUserInput,
-		StepID:       LoginStepIDWebTwoFactor,
-		Instructions: instructions,
-		UserInputParams: &bridgev2.LoginUserInputParams{
-			Fields: []bridgev2.LoginInputDataField{
-				{
-					Type:           bridgev2.LoginInputFieldType2FACode,
-					ID:             loginFieldWebTwoFactorCode,
-					Name:           msgFieldVerificationCodeName.Message(),
-					Description:    msgFieldVerificationCodeDescription.Message(),
-					AutofillDomain: autofillDomain,
-				},
-			},
+	fields := []bridgev2.LoginInputDataField{
+		{
+			Type:           bridgev2.LoginInputFieldType2FACode,
+			ID:             loginFieldWebTwoFactorCode,
+			Name:           msgFieldVerificationCodeName.Message(),
+			Description:    msgFieldVerificationCodeDescription.Message(),
+			AutofillDomain: autofillDomain,
 		},
+	}
+	if challenge != nil && len(challenge.Methods) > 1 {
+		fields[0].Optional = true
+		fields = append(fields, instagramWebTwoFactorMethodField(challenge))
+	}
+	return &bridgev2.LoginStep{
+		Type:            bridgev2.LoginStepTypeUserInput,
+		StepID:          LoginStepIDWebTwoFactor,
+		Instructions:    instructions,
+		UserInputParams: &bridgev2.LoginUserInputParams{Fields: fields},
 	}
 }
