@@ -184,17 +184,27 @@ type StickerTrayResponse struct {
 }
 
 type StickerTraySection struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Type   string `json:"type"`
-	IconV2 struct {
-		LightSelected string `json:"light_selected"`
-	} `json:"icon_v2"`
+	ID       string          `json:"id"`
+	Title    string          `json:"title"`
+	Type     string          `json:"type"`
+	IconV2   StickerTrayIcon `json:"icon_v2"`
+	IconV3   StickerTrayIcon `json:"icon_v3"`
 	Stickers struct {
 		Edges []struct {
 			Node *TraySticker `json:"node"`
 		} `json:"edges"`
 	} `json:"stickers"`
+}
+
+type StickerTrayIcon struct {
+	LightSelected string `json:"light_selected"`
+}
+
+func (section *StickerTraySection) IconURL() string {
+	if section.IconV2.LightSelected != "" {
+		return section.IconV2.LightSelected
+	}
+	return section.IconV3.LightSelected
 }
 
 type TraySticker struct {

@@ -278,6 +278,20 @@ type StickerTrayRequest struct {
 	SearchQuery string `json:"search_query"`
 }
 
+type NativeStickerTrayRequest struct {
+	Data NativeStickerTrayQuery `json:"data"`
+}
+
+type NativeStickerTrayQuery struct {
+	StickerTypes        []string          `json:"sticker_types"`
+	PreferredSizeConfig StickerSizeConfig `json:"preferred_size_config"`
+	RequestSurface      string            `json:"request_surface"`
+}
+
+type StickerSizeConfig struct {
+	Full int `json:"full"`
+}
+
 type CreateGroupRequest struct {
 	RecipientFBIDs     []string `json:"recipient_eimu_fbids"`
 	OfflineThreadingID string   `json:"offline_threading_id"`

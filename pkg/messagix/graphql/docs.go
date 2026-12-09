@@ -156,6 +156,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		ClientDocID:  "52232106014967282544118369806",
 		FriendlyName: "IGRealtimeRegionHintQuery",
 	},
+	"IGStickerConsolidatedQuery": {
+		ClientDocID:  "33864784116382645727617285904",
+		FriendlyName: "IGStickerConsolidatedQuery",
+	},
 	"PolarisDirectInboxQuery": {
 		DocID:        "27262915580045003",
 		FriendlyName: "PolarisDirectInboxQuery",
