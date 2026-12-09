@@ -348,7 +348,7 @@ func (ic *IGClient) handleNativeEdit(ctx context.Context, thread nativeThread, i
 	if msg == nil {
 		return bridgev2.EventHandlingResultIgnored, nil
 	}
-	edit := &slidetypes.EditMessageEvent{MessageID: msgID}
+	edit := &slidetypes.EditMessageEvent{MessageID: msgID, EditCount: item.EditCount}
 	switch content := msg.Content.Content.(type) {
 	case *slidetypes.MessageContentText:
 		edit.TextBody = content.TextBody

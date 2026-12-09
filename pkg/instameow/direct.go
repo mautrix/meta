@@ -475,11 +475,17 @@ func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *di
 	if err != nil {
 		return fmt.Errorf("failed to edit message: %w", err)
 	}
-	var resp graphql.Response[json.RawMessage]
+	var resp graphql.Response[struct {
+		Edited bool `json:"direct_edit_message"`
+	}]
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return fmt.Errorf("failed to parse edit response: %w", err)
+	} else if err = resp.AsError(); err != nil {
+		return err
+	} else if !resp.Data.Edited {
+		return errors.New("edit response wasn't true")
 	}
-	return resp.AsError()
+	return nil
 }
 
 type itemSeenVariables struct {
