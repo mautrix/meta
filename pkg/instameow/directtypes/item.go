@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -157,7 +158,14 @@ type Media struct {
 	ImageVersions2 *struct {
 		Candidates []*Version `json:"candidates"`
 	} `json:"image_versions2"`
-	VideoVersions []*Version `json:"video_versions"`
+	VideoVersions []*Version     `json:"video_versions"`
+	FileVersions  []*FileVersion `json:"file_versions"`
+}
+
+type FileVersion struct {
+	TitleText           string `json:"title_text"`
+	PlayableURL         string `json:"playable_url"`
+	PlayableURLFallback string `json:"playable_url_fallback"`
 }
 
 type Version struct {
@@ -370,6 +378,9 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 		return &slidetypes.MessageContentText{TextBody: item.Text}
 	case "media", "media_share", "clip", "felix_share":
 		media := item.sharedMedia()
+		if media != nil && len(media.FileVersions) > 0 {
+			return media.FileVersions[0].file(media.ID.String())
+		}
 		att := media.attachment()
 		if att == nil {
 			return nil
@@ -554,6 +565,20 @@ func (media *Media) attachment() *slidetypes.Attachment {
 		att.AttachmentFBID = media.ID.String()
 	}
 	return att
+}
+
+func (fv *FileVersion) file(fbid string) slidetypes.MessageContent {
+	fileURL := fv.PlayableURL
+	if parsed, err := url.Parse(fileURL); err == nil && parsed.Host == "l.facebook.com" {
+		fileURL = parsed.Query().Get("u")
+	}
+	if fileURL == "" {
+		return nil
+	}
+	return &slidetypes.MessageContentFile{
+		Attachment: &slidetypes.Attachment{AttachmentFBID: fbid, AttachmentCDNURL: fileURL, IGFallbackURL: fv.PlayableURLFallback},
+		FileName:   fv.TitleText,
+	}
 }
 
 func bestVersion(versions []*Version) *Version {
