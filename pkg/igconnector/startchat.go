@@ -142,10 +142,12 @@ func (ic *IGClient) resolveNativeDM(ctx context.Context, userFBID int64) (*bridg
 			userInfo = ic.wrapUserInfo(resp.Users[0].ToSlide())
 		}
 		return ic.makeMinimalDMInfo(userFBID), userInfo, nil
-	} else if err = ic.saveNativeThreadMappings(ctx, *resp.Thread); err != nil {
+	}
+	thread := resp.Thread.ToSlide(ctx, ic.nativeViewer())
+	if err = ic.saveThreadMappings(ctx, thread); err != nil {
 		return nil, nil, err
 	}
-	chatInfo := ic.wrapChatInfo(resp.Thread.ToSlide(ctx, ic.nativeViewer()))
+	chatInfo := ic.wrapChatInfo(thread)
 	var userInfo *bridgev2.UserInfo
 	if chatInfo.Members != nil {
 		userInfo = chatInfo.Members.MemberMap[metaid.MakeUserID(userFBID)].UserInfo
@@ -158,14 +160,14 @@ func (ic *IGClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreat
 	ic.pendingGroupCreations.Add(otid)
 	defer ic.pendingGroupCreations.Remove(otid)
 	var threadID string
-	var nativeThread *slidetypes.ThreadInfo
+	var nativeThread *directtypes.Thread
 	if ic.Client.HasNativeSession() {
-		thread, err := ic.createNativeGroup(ctx, otid, params.Participants)
+		var err error
+		nativeThread, err = ic.createNativeGroup(ctx, otid, params.Participants)
 		if err != nil {
 			return nil, err
 		}
-		nativeThread = thread.ToSlide(ctx, ic.nativeViewer())
-		threadID = nativeThread.ID
+		threadID = nativeThread.ThreadV2ID
 	} else {
 		resp, err := ic.Client.CreateGroup(ctx, &slidetypes.CreateGroupRequest{
 			RecipientFBIDs:     exslices.CastToString[string](params.Participants),
@@ -197,10 +199,8 @@ func (ic *IGClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreat
 	}
 	if nativeThread == nil {
 		_, err = ic.getAndResyncThread(ctx, threadID, "group create")
-	} else if err = ic.saveThreadMappings(ctx, nativeThread); err == nil {
-		if res := ic.UserLogin.QueueRemoteEvent(ic.wrapChatResync(nativeThread, true, "group create")); !res.Success {
-			err = res.Error
-		}
+	} else {
+		_, err = ic.queueNativeThread(ctx, nativeThread, "group create")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to sync thread after creating group: %w", err)

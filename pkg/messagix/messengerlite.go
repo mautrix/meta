@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -531,7 +532,18 @@ func (m *MessengerLiteMethods) DoLoginSteps(ctx context.Context, userInput map[s
 			m.client.Logger.Warn().Err(err).
 				Str("credential_type", loginRespPayload.CredentialType).
 				Msg("Failed to exchange access token for session cookies")
-			return nil, nil, loginerrors.TokenExchange
+			switch {
+			case errors.Is(err, httpclient.ErrCheckpointRequired):
+				return nil, nil, loginerrors.Checkpoint
+			case errors.Is(err, httpclient.ErrTokenInvalidated):
+				return nil, nil, loginerrors.TokenInvalidated
+			case errors.Is(err, httpclient.ErrRateLimited):
+				return nil, nil, loginerrors.RateLimited
+			case httpclient.IsClientHTTPError(err):
+				return nil, nil, loginerrors.ClientHTTPFailed.WithInternalError(err)
+			default:
+				return nil, nil, loginerrors.TokenExchange
+			}
 		}
 		if loginRespPayload.UID != 0 && newCookies.GetUserID() != loginRespPayload.UID {
 			return nil, nil, loginerrors.TokenExchange

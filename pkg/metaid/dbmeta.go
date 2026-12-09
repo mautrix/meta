@@ -18,10 +18,12 @@ import (
 )
 
 type MessageMetadata struct {
-	FBThreadKey   int64  `json:"fb_thread_key,omitempty"`
-	IGItemID      string `json:"ig_item_id,omitempty"`
-	ViewLimit     int    `json:"view_limit,omitzero"`
-	EditTimestamp int64  `json:"edit_timestamp,omitempty"`
+	FBThreadKey     int64  `json:"fb_thread_key,omitempty"`
+	IGItemID        string `json:"ig_item_id,omitempty"`
+	IGClientContext string `json:"ig_client_context,omitempty"`
+	IGItemType      string `json:"ig_item_type,omitempty"`
+	ViewLimit       int    `json:"view_limit,omitzero"`
+	EditTimestamp   int64  `json:"edit_timestamp,omitempty"`
 	// Default direct media meta. Used for blob media, whatsapp media and old XMA media
 	DirectMediaMeta json.RawMessage `json:"direct_media_meta,omitempty"`
 	// New XMA direct media meta.

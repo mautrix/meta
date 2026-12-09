@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 	"time"
@@ -46,6 +47,8 @@ type Item struct {
 	VisualMedia       *VisualMedia       `json:"visual_media"`
 	AuxiliaryText     string             `json:"auxiliary_text"`
 	OriginalMediaIGID int64              `json:"original_media_igid"`
+	MediaShare        *Media             `json:"media_share"`
+	Profile           *User              `json:"profile"`
 	Link              *struct {
 		Text        string `json:"text"`
 		LinkContext *struct {
@@ -74,34 +77,39 @@ type Item struct {
 		IsSticker bool   `json:"is_sticker"`
 		AltText   string `json:"alt_text"`
 	} `json:"animated_media"`
-	ActionLog       *ActionLog   `json:"action_log"`
-	VideoCallEvent  *ActionLog   `json:"video_call_event"`
-	DirectGroupPoll []*GroupPoll `json:"direct_group_poll_v1"`
-	Placeholder     *struct {
-		Title   string `json:"title"`
-		Message string `json:"message"`
-	} `json:"placeholder"`
+	ActionLog          *ActionLog   `json:"action_log"`
+	VideoCallEvent     *ActionLog   `json:"video_call_event"`
+	DirectGroupPoll    []*GroupPoll `json:"direct_group_poll_v1"`
+	Placeholder        *Placeholder `json:"placeholder"`
+	ExpiredPlaceholder *Placeholder `json:"expired_placeholder"`
+	Clip               *struct {
+		Clip *Media `json:"clip"`
+	} `json:"clip"`
+	FelixShare *struct {
+		Video *Media `json:"video"`
+	} `json:"felix_share"`
 	StoreSticker *struct {
 		ImageURL    string `json:"image_url"`
 		ImageWidth  int    `json:"image_width"`
 		ImageHeight int    `json:"image_height"`
 		AltText     string `json:"alt_text"`
 	} `json:"store_sticker"`
-	AvatarSticker []*XMA `json:"avatar_sticker"`
-	XMAMediaShare []*XMA `json:"xma_media_share"`
-	XMAClip       []*XMA `json:"xma_clip"`
-	XMAStoryShare []*XMA `json:"xma_story_share"`
-	XMAReelShare  []*XMA `json:"xma_reel_share"`
-	XMAProfile    []*XMA `json:"xma_profile"`
-	XMALink       []*XMA `json:"xma_link"`
-	GenericXMA    []*XMA `json:"generic_xma"`
-	Reactions     *struct {
+	Like      string `json:"like"`
+	Reaction  string `json:"reaction"`
+	LegacyXMA *XMA   `json:"xma"`
+	XMA       []*XMA `json:"-"`
+	Reactions *struct {
 		Emojis []*struct {
 			Timestamp jsontime.UnixMicro `json:"timestamp"`
 			SenderID  int64              `json:"sender_id"`
 			Emoji     string             `json:"emoji"`
 		} `json:"emojis"`
 	} `json:"reactions"`
+}
+
+type Placeholder struct {
+	Title   string `json:"title"`
+	Message string `json:"message"`
 }
 
 type ActionLog struct {
@@ -131,9 +139,10 @@ type XMA struct {
 
 type MentionedEntity struct {
 	FBID            string `json:"fbid"`
-	InteropUserType int    `json:"interop_user_type"`
 	Offset          int    `json:"offset"`
 	Length          int    `json:"length"`
+	InteropUserType int    `json:"interop_user_type"`
+	IGID            string `json:"igid"`
 }
 
 type Media struct {
@@ -255,6 +264,10 @@ func (gp *GroupPoll) toSlide(userFBIDs map[int64]int64) *slidetypes.MessageConte
 	return poll
 }
 
+func ItemIDAt(ts time.Time) string {
+	return new(big.Int).Lsh(big.NewInt(ts.UnixMilli()*1000), 64).String()
+}
+
 func ItemUserPKs(items []*Item) []int64 {
 	var pks []int64
 	for _, item := range items {
@@ -287,10 +300,12 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 		return nil
 	}
 	msg := &slidetypes.Message{
-		ID:          item.MessageID,
-		SenderFBID:  userFBIDs[item.UserID],
-		TimestampMS: jsontime.UnixMilliString{Time: item.Timestamp.Truncate(time.Millisecond)},
-		IGItemID:    item.ItemID,
+		ID:                 item.MessageID,
+		SenderFBID:         userFBIDs[item.UserID],
+		TimestampMS:        jsontime.UnixMilliString{Time: item.Timestamp.Truncate(time.Millisecond)},
+		OfflineThreadingID: item.ClientContext,
+		IGItemID:           item.ItemID,
+		IGItemType:         item.ItemType,
 	}
 	if item.IsSentByViewer {
 		msg.SenderFBID = viewerFBID
@@ -333,15 +348,16 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 	switch item.ItemType {
 	case "text":
 		return &slidetypes.MessageContentText{TextBody: item.Text}
-	case "media":
-		att := item.Media.attachment()
+	case "media", "media_share", "clip", "felix_share":
+		media := item.sharedMedia()
+		att := media.attachment()
 		if att == nil {
 			return nil
-		} else if item.Media.MediaType == 2 {
+		} else if media.MediaType == 2 {
 			return &slidetypes.MessageContentVideo{Videos: []*slidetypes.Attachment{att}}
 		}
 		return &slidetypes.MessageContentImage{Attachments: []*slidetypes.Attachment{att}}
-	case "raven_media":
+	case "raven_media", "visual_media":
 		if item.VisualMedia == nil {
 			return nil
 		}
@@ -415,11 +431,23 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 			}
 			return &slidetypes.MessageContentAdminText{}
 		}
-	case "placeholder":
-		if item.Placeholder != nil {
+	case "like":
+		return &slidetypes.MessageContentText{TextBody: item.Like}
+	case "reaction":
+		return &slidetypes.MessageContentText{TextBody: item.Reaction}
+	case "placeholder", "expired_placeholder":
+		if ph := cmp.Or(item.Placeholder, item.ExpiredPlaceholder); ph != nil {
 			return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
-				TitleText:       item.Placeholder.Title,
-				CaptionBodyText: item.Placeholder.Message,
+				TitleText:       ph.Title,
+				CaptionBodyText: ph.Message,
+			}}
+		}
+	case "profile":
+		if item.Profile != nil && item.Profile.Username != "" {
+			return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
+				TargetURL:    "https://www.instagram.com/" + item.Profile.Username + "/",
+				TitleText:    cmp.Or(item.Profile.FullName, item.Profile.Username),
+				PreviewImage: previewImage(item.Profile.ProfilePicURL, 0, 0),
 			}}
 		}
 	case "store_sticker":
@@ -433,15 +461,15 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 			PreviewHeight: item.StoreSticker.ImageHeight,
 		}
 	case "avatar_sticker":
-		if len(item.AvatarSticker) > 0 && item.AvatarSticker[0] != nil {
-			if img := item.AvatarSticker[0].previewImage(); img != nil {
+		if len(item.XMA) > 0 && item.XMA[0] != nil {
+			if img := item.XMA[0].previewImage(); img != nil {
 				return &slidetypes.MessageContentSticker{PreviewURL: img.URL, PreviewWidth: img.Width, PreviewHeight: img.Height}
 			}
 		}
 	case "generic_xma":
-		if len(item.GenericXMA) > 0 && item.GenericXMA[0] != nil && item.GenericXMA[0].XMALayoutType == 9 {
+		if len(item.XMA) > 0 && item.XMA[0] != nil && item.XMA[0].XMALayoutType == 9 {
 			content := &slidetypes.MessageContentMultiMedia{}
-			for _, xma := range item.GenericXMA {
+			for _, xma := range item.XMA {
 				if att := xma.attachment(); att != nil {
 					content.Attachments = append(content.Attachments, att)
 				}
@@ -453,8 +481,12 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 		}
 		fallthrough
 	default:
-		if xmas := item.xmaList(); len(xmas) > 0 && xmas[0] != nil {
-			return &slidetypes.MessageContentXMA{XMA: xmas[0].toSlide(item), XMATextBody: item.Text}
+		xma := item.LegacyXMA
+		if xma == nil && len(item.XMA) > 0 {
+			xma = item.XMA[0]
+		}
+		if xma != nil {
+			return &slidetypes.MessageContentXMA{XMA: xma.toSlide(item), XMATextBody: item.Text}
 		}
 	}
 	return nil
@@ -471,6 +503,16 @@ func (vm *VisualMedia) viewMode() slidetypes.RavenViewMode {
 	default:
 		return slidetypes.RavenViewMode(-1)
 	}
+}
+
+func (item *Item) sharedMedia() *Media {
+	switch {
+	case item.Clip != nil:
+		return item.Clip.Clip
+	case item.FelixShare != nil:
+		return item.FelixShare.Video
+	}
+	return cmp.Or(item.Media, item.MediaShare)
 }
 
 func (media *Media) attachment() *slidetypes.Attachment {
@@ -501,13 +543,41 @@ func (v *Version) attachment() *slidetypes.Attachment {
 	return &slidetypes.Attachment{AttachmentCDNURL: v.URL, PreviewWidth: v.Width, PreviewHeight: v.Height}
 }
 
-func (item *Item) xmaList() []*XMA {
-	for _, xmas := range [][]*XMA{
-		item.XMAMediaShare, item.XMAClip, item.XMAStoryShare, item.XMAReelShare, item.XMAProfile, item.XMALink, item.GenericXMA,
-	} {
-		if len(xmas) > 0 {
-			return xmas
-		}
+var xmaItemTypes = []string{
+	"xma_media_share", "xma_clip", "xma_story_share", "xma_reel_share", "xma_reel_mention", "xma_profile", "xma_link",
+	"xma_live_viewer_invite", "xma_product_share", "xma_felix_share", "xma_ar_effect", "generic_xma", "generic_template",
+	"hscroll_share", "ig_rooms_xma", "location_share_xma", "comment_reshare", "reels_audio_share", "music", "ig_ai_music_clip",
+	"shop_share", "shops_collection_share", "collections_share", "public_collections_share", "appointment_booking",
+	"book_now_link_share", "p2p_payment", "p2b_order", "fbpay_referral", "fundraiser", "info_center", "info_center_fact",
+	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker",
+}
+
+var ignoredItemTypes = []string{
+	"e2ee_notice", "encrypted", "instamadillo_action_log", "opaque_message", "null_state", "generic_fallback", "stack",
+	"permish_transparency_notice", "avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction",
+	"story_share", "status_reply", "note_reply", "comment_mention", "media_mention", "clips_mention", "clips_preview_share",
+	"comment_reshare", "repost_reply", "repost_share", "wall_post_reply", "friend_map_presence_reply", "profile_card",
+	"receiver_profile_card", "direct_headmoji", "selfie_sticker", "viewer_avatar_sticker", "cutout_sticker", "ify_content",
+	"ai_group_activity", "ai_agent_screenshot", "blend_invite", "invite_contact", "collaborator_invite",
+	"collab_post_invite_coauthor", "collab_post_coauthor_accept", "channel_invite_link", "channel_challenge",
+	"channel_screenshot_and_invite_link", "thread_share_link", "guide_share", "daily_prompt", "direct_daily_snapshot",
+	"faceswap_share", "faceswap_share_xma", "interop_permanent_media_list", "xma_meta_ai_app_upsell",
+}
+
+func (item *Item) Ignored() bool {
+	return slices.Contains(ignoredItemTypes, item.ItemType)
+}
+
+func (item *Item) UnmarshalJSON(data []byte) error {
+	type plainItem Item
+	if err := json.Unmarshal(data, (*plainItem)(item)); err != nil || !slices.Contains(xmaItemTypes, item.ItemType) {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	} else if json.Unmarshal(fields[item.ItemType], &item.XMA) != nil {
+		item.XMA = nil
 	}
 	return nil
 }
