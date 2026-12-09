@@ -305,6 +305,7 @@ func (ic *IGClient) wrapBackfillMessages(
 }
 
 var errNativePageNeedsWeb = errors.New("native thread page has item types without a native conversion")
+var errNativeUserWithoutFBID = errors.New("native user has no messaging FBID")
 
 func nativeBackfillCursor(params bridgev2.FetchMessagesParams) string {
 	if cursor, ok := strings.CutPrefix(string(params.Cursor), instameow.NativeCursorPrefix); ok {
@@ -374,6 +375,8 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 		} else if msg == nil {
 			zerolog.Ctx(ctx).Warn().Str("item_type", item.ItemType).Msg("Skipping native item without a message ID")
 			continue
+		} else if msg.SenderFBID == 0 {
+			return nil, fmt.Errorf("%w (%s item %s from IG user %d)", errNativeUserWithoutFBID, item.ItemType, item.MessageID, item.UserID)
 		}
 		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
 	}
@@ -399,14 +402,12 @@ func (ic *IGClient) resolveNativeUsers(ctx context.Context, pks []int64) (map[in
 			return nil, fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
 		} else if fbid == 0 {
 			user, err := ic.Client.FetchNativeUser(ctx, igid)
-			if errors.Is(err, instameow.ErrNativeUserNotFound) {
-				zerolog.Ctx(ctx).Debug().Int64("ig_user_id", pk).Msg("Native user no longer exists, bridging their items without a sender")
-			} else if err != nil {
+			if err != nil {
 				return nil, fmt.Errorf("failed to fetch IG user %d: %w", pk, err)
-			} else if fbid = user.InteropMessagingUserFBID; fbid != 0 {
-				if err = ic.Main.DB.PutFBIDForIGUser(ctx, igid, fbid); err != nil {
-					return nil, fmt.Errorf("failed to save FBID for IG user %d: %w", pk, err)
-				}
+			} else if fbid = user.InteropMessagingUserFBID; fbid == 0 {
+				return nil, fmt.Errorf("%w (IG user %d)", errNativeUserWithoutFBID, pk)
+			} else if err = ic.Main.DB.PutFBIDForIGUser(ctx, igid, fbid); err != nil {
+				return nil, fmt.Errorf("failed to save FBID for IG user %d: %w", pk, err)
 			}
 		}
 		fbids[pk] = fbid
