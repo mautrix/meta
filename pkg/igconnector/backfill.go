@@ -65,12 +65,7 @@ func (ic *IGClient) fetchForwardBackfill(ctx context.Context, params bridgev2.Fe
 	case *slidetypes.ThreadInfo:
 		thread, native = bundle, false
 	}
-	resp, err := ic.fetchForwardBackfillFrom(ctx, params, meta, thread, native)
-	if native && errors.Is(err, errNativePageNeedsWeb) {
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("Native thread page has unconverted item types, retrying through the web path")
-		resp, err = ic.fetchForwardBackfillFrom(ctx, params, meta, nil, false)
-	}
-	return resp, err
+	return ic.fetchForwardBackfillFrom(ctx, params, meta, thread, native)
 }
 
 func (ic *IGClient) fetchForwardBackfillFrom(
@@ -184,14 +179,7 @@ const BackfillCursorPrefix = "ig:"
 
 func (ic *IGClient) fetchBackwardBackfill(ctx context.Context, params bridgev2.FetchMessagesParams, meta *metaid.PortalMetadata) (*bridgev2.FetchMessagesResponse, error) {
 	if ic.Client.HasNativeSession() {
-		resp, err := ic.fetchNativeBackwardBackfill(ctx, params, meta, nativeBackfillCursor(params))
-		if !errors.Is(err, errNativePageNeedsWeb) {
-			return resp, err
-		} else if params.AnchorMessage == nil {
-			return nil, err
-		}
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("Native thread page has unconverted item types, retrying through the web path")
-		params.Cursor = ""
+		return ic.fetchNativeBackwardBackfill(ctx, params, meta, nativeBackfillCursor(params))
 	}
 	cursorVal, ok := strings.CutPrefix(string(params.Cursor), BackfillCursorPrefix)
 	var beforeMessageID *string
@@ -304,7 +292,6 @@ func (ic *IGClient) wrapBackfillMessages(
 	return out
 }
 
-var errNativePageNeedsWeb = errors.New("native thread page has item types without a native conversion")
 var errNativeUserWithoutFBID = errors.New("native user has no messaging FBID")
 
 func nativeBackfillCursor(params bridgev2.FetchMessagesParams) string {
@@ -369,11 +356,15 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 	viewerFBID := metaid.ParseUserLoginID(ic.UserLogin.ID)
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
+		if item.Ignored() {
+			continue
+		}
 		msg := item.ToSlide(fbids, viewerFBID)
-		if msg == nil && item.MessageID != "" {
-			return nil, fmt.Errorf("%w (%s item %s)", errNativePageNeedsWeb, item.ItemType, item.MessageID)
-		} else if msg == nil {
-			zerolog.Ctx(ctx).Warn().Str("item_type", item.ItemType).Msg("Skipping native item without a message ID")
+		if msg == nil {
+			zerolog.Ctx(ctx).Warn().
+				Str("item_type", item.ItemType).
+				Str("message_id", item.MessageID).
+				Msg("Skipping native item without a native conversion")
 			continue
 		} else if msg.SenderFBID == 0 {
 			return nil, fmt.Errorf("%w (%s item %s from IG user %d)", errNativeUserWithoutFBID, item.ItemType, item.MessageID, item.UserID)

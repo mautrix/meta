@@ -17,6 +17,7 @@
 package directtypes
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,8 @@ type Item struct {
 	VisualMedia       *VisualMedia       `json:"visual_media"`
 	AuxiliaryText     string             `json:"auxiliary_text"`
 	OriginalMediaIGID int64              `json:"original_media_igid"`
+	MediaShare        *Media             `json:"media_share"`
+	Profile           *User              `json:"profile"`
 	Link              *struct {
 		Text        string `json:"text"`
 		LinkContext *struct {
@@ -79,10 +82,14 @@ type Item struct {
 	DirectGroupPoll []*struct {
 		ActionLog *ActionLog `json:"action_log"`
 	} `json:"direct_group_poll_v1"`
-	Placeholder *struct {
-		Title   string `json:"title"`
-		Message string `json:"message"`
-	} `json:"placeholder"`
+	Placeholder        *Placeholder `json:"placeholder"`
+	ExpiredPlaceholder *Placeholder `json:"expired_placeholder"`
+	Clip               *struct {
+		Clip *Media `json:"clip"`
+	} `json:"clip"`
+	FelixShare *struct {
+		Video *Media `json:"video"`
+	} `json:"felix_share"`
 	StoreSticker *struct {
 		ImageURL    string `json:"image_url"`
 		ImageWidth  int    `json:"image_width"`
@@ -90,6 +97,7 @@ type Item struct {
 		AltText     string `json:"alt_text"`
 	} `json:"store_sticker"`
 	Like      string `json:"like"`
+	Reaction  string `json:"reaction"`
 	LegacyXMA *XMA   `json:"xma"`
 	XMA       []*XMA `json:"-"`
 	Reactions *struct {
@@ -99,6 +107,11 @@ type Item struct {
 			Emoji     string             `json:"emoji"`
 		} `json:"emojis"`
 	} `json:"reactions"`
+}
+
+type Placeholder struct {
+	Title   string `json:"title"`
+	Message string `json:"message"`
 }
 
 type ActionLog struct {
@@ -260,15 +273,16 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 	switch item.ItemType {
 	case "text":
 		return &slidetypes.MessageContentText{TextBody: item.Text}
-	case "media":
-		att := item.Media.attachment()
+	case "media", "media_share", "clip", "felix_share":
+		media := item.sharedMedia()
+		att := media.attachment()
 		if att == nil {
 			return nil
-		} else if item.Media.MediaType == 2 {
+		} else if media.MediaType == 2 {
 			return &slidetypes.MessageContentVideo{Videos: []*slidetypes.Attachment{att}}
 		}
 		return &slidetypes.MessageContentImage{Attachments: []*slidetypes.Attachment{att}}
-	case "raven_media":
+	case "raven_media", "visual_media":
 		if item.VisualMedia == nil {
 			return nil
 		}
@@ -341,11 +355,21 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 		}
 	case "like":
 		return &slidetypes.MessageContentText{TextBody: item.Like}
-	case "placeholder":
-		if item.Placeholder != nil {
+	case "reaction":
+		return &slidetypes.MessageContentText{TextBody: item.Reaction}
+	case "placeholder", "expired_placeholder":
+		if ph := cmp.Or(item.Placeholder, item.ExpiredPlaceholder); ph != nil {
 			return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
-				TitleText:       item.Placeholder.Title,
-				CaptionBodyText: item.Placeholder.Message,
+				TitleText:       ph.Title,
+				CaptionBodyText: ph.Message,
+			}}
+		}
+	case "profile":
+		if item.Profile != nil && item.Profile.Username != "" {
+			return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
+				TargetURL:    "https://www.instagram.com/" + item.Profile.Username + "/",
+				TitleText:    cmp.Or(item.Profile.FullName, item.Profile.Username),
+				PreviewImage: previewImage(item.Profile.ProfilePicURL, 0, 0),
 			}}
 		}
 	case "store_sticker":
@@ -364,10 +388,6 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 				return &slidetypes.MessageContentSticker{PreviewURL: img.URL, PreviewWidth: img.Width, PreviewHeight: img.Height}
 			}
 		}
-	case "xma":
-		if item.LegacyXMA != nil {
-			return &slidetypes.MessageContentXMA{XMA: item.LegacyXMA.toSlide(item), XMATextBody: item.Text}
-		}
 	case "generic_xma":
 		if len(item.XMA) > 0 && item.XMA[0] != nil && item.XMA[0].XMALayoutType == 9 {
 			content := &slidetypes.MessageContentMultiMedia{}
@@ -383,8 +403,12 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 		}
 		fallthrough
 	default:
-		if len(item.XMA) > 0 && item.XMA[0] != nil {
-			return &slidetypes.MessageContentXMA{XMA: item.XMA[0].toSlide(item), XMATextBody: item.Text}
+		xma := item.LegacyXMA
+		if xma == nil && len(item.XMA) > 0 {
+			xma = item.XMA[0]
+		}
+		if xma != nil {
+			return &slidetypes.MessageContentXMA{XMA: xma.toSlide(item), XMATextBody: item.Text}
 		}
 	}
 	return nil
@@ -401,6 +425,16 @@ func (vm *VisualMedia) viewMode() slidetypes.RavenViewMode {
 	default:
 		return slidetypes.RavenViewMode(-1)
 	}
+}
+
+func (item *Item) sharedMedia() *Media {
+	switch {
+	case item.Clip != nil:
+		return item.Clip.Clip
+	case item.FelixShare != nil:
+		return item.FelixShare.Video
+	}
+	return cmp.Or(item.Media, item.MediaShare)
 }
 
 func (media *Media) attachment() *slidetypes.Attachment {
@@ -437,8 +471,23 @@ var xmaItemTypes = []string{
 	"hscroll_share", "ig_rooms_xma", "location_share_xma", "comment_reshare", "reels_audio_share", "music", "ig_ai_music_clip",
 	"shop_share", "shops_collection_share", "collections_share", "public_collections_share", "appointment_booking",
 	"book_now_link_share", "p2p_payment", "p2b_order", "fbpay_referral", "fundraiser", "info_center", "info_center_fact",
-	"destination", "ify_content", "ai_group_activity", "avatar_sticker", "animated_avatar_sticker", "ai_sticker",
-	"memu_sticker", "cutout_sticker",
+	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker",
+}
+
+var ignoredItemTypes = []string{
+	"e2ee_notice", "encrypted", "instamadillo_action_log", "opaque_message", "null_state", "generic_fallback", "stack",
+	"permish_transparency_notice", "avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction",
+	"story_share", "status_reply", "note_reply", "comment_mention", "media_mention", "clips_mention", "clips_preview_share",
+	"comment_reshare", "repost_reply", "repost_share", "wall_post_reply", "friend_map_presence_reply", "profile_card",
+	"receiver_profile_card", "direct_headmoji", "selfie_sticker", "viewer_avatar_sticker", "cutout_sticker", "ify_content",
+	"ai_group_activity", "ai_agent_screenshot", "blend_invite", "invite_contact", "collaborator_invite",
+	"collab_post_invite_coauthor", "collab_post_coauthor_accept", "channel_invite_link", "channel_challenge",
+	"channel_screenshot_and_invite_link", "thread_share_link", "guide_share", "daily_prompt", "direct_daily_snapshot",
+	"faceswap_share", "faceswap_share_xma", "interop_permanent_media_list", "xma_meta_ai_app_upsell",
+}
+
+func (item *Item) Ignored() bool {
+	return slices.Contains(ignoredItemTypes, item.ItemType)
 }
 
 func (item *Item) UnmarshalJSON(data []byte) error {
