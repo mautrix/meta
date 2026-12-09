@@ -20,6 +20,22 @@ func MakeUserID(user int64) networkid.UserID {
 	return networkid.UserID(strconv.FormatInt(user, 10))
 }
 
+func MakeIGUserID(igid int64) networkid.UserID {
+	if igid == 0 {
+		return ""
+	}
+	return networkid.UserID("ig-" + strconv.FormatInt(igid, 10))
+}
+
+func ParseIGUserID(user networkid.UserID) int64 {
+	igid, ok := strings.CutPrefix(string(user), "ig-")
+	if !ok {
+		return 0
+	}
+	i, _ := strconv.ParseInt(igid, 10, 64)
+	return i
+}
+
 func ParseIDFromString(id string) (int64, error) {
 	if strings.HasPrefix(id, "+") || strings.HasPrefix(id, "-") {
 		return 0, fmt.Errorf("identifier can't have a sign")

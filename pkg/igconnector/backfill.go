@@ -264,7 +264,7 @@ func (ic *IGClient) wrapBackfillMessages(
 			return nil, nil
 		}
 		msgID := metaid.MakeFBMessageID(msg.Node.ID)
-		sender := ic.makeEventSender(msg.Node.SenderFBID)
+		sender := ic.makeMessageSender(msg.Node)
 		intent, ok := portal.GetIntentFor(ctx, sender, ic.UserLogin, bridgev2.RemoteEventBackfill)
 		if !ok {
 			intent = ic.Main.Bridge.Bot
@@ -312,7 +312,6 @@ func (ic *IGClient) wrapBackfillMessages(
 }
 
 var errNativePageNeedsWeb = errors.New("native thread page has item types without a native conversion")
-var errNativeUserWithoutFBID = errors.New("native user has no messaging FBID")
 
 func nativeBackfillCursor(params bridgev2.FetchMessagesParams) string {
 	if cursor, ok := strings.CutPrefix(string(params.Cursor), instameow.NativeCursorPrefix); ok {
@@ -375,6 +374,7 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 	if err != nil {
 		return nil, err
 	}
+	ic.resolveNativePollVoters(ctx, fbids, directtypes.ItemPollVoterPKs(items))
 	viewerFBID := metaid.ParseUserLoginID(ic.UserLogin.ID)
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
@@ -384,8 +384,6 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 		} else if msg == nil {
 			zerolog.Ctx(ctx).Warn().Str("item_type", item.ItemType).Msg("Skipping native item without a message ID")
 			continue
-		} else if msg.SenderFBID == 0 {
-			return nil, fmt.Errorf("%w (%s item %s from IG user %d)", errNativeUserWithoutFBID, item.ItemType, item.MessageID, item.UserID)
 		}
 		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
 	}
@@ -410,18 +408,46 @@ func (ic *IGClient) resolveNativeUsers(ctx context.Context, pks []int64) (map[in
 		if err != nil {
 			return nil, fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
 		} else if fbid == 0 {
-			user, err := ic.Client.FetchNativeUser(ctx, igid)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch IG user %d: %w", pk, err)
-			} else if fbid = user.InteropMessagingUserFBID; fbid == 0 {
-				return nil, fmt.Errorf("%w (IG user %d)", errNativeUserWithoutFBID, pk)
-			} else if err = ic.Main.DB.PutFBIDForIGUser(ctx, igid, fbid); err != nil {
-				return nil, fmt.Errorf("failed to save FBID for IG user %d: %w", pk, err)
+			if fbid, err = ic.fetchNativeUserFBID(ctx, igid); err != nil {
+				return nil, err
 			}
 		}
 		fbids[pk] = fbid
 	}
 	return fbids, nil
+}
+
+func (ic *IGClient) resolveNativePollVoters(ctx context.Context, fbids map[int64]int64, pks []int64) {
+	for _, pk := range pks {
+		if _, ok := fbids[pk]; ok {
+			continue
+		}
+		igid := strconv.FormatInt(pk, 10)
+		fbid, err := ic.Main.DB.GetFBIDForIGUser(ctx, igid)
+		if err == nil && fbid == 0 {
+			fbid, err = ic.fetchNativeUserFBID(ctx, igid)
+		}
+		if err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Int64("ig_user_id", pk).Msg("Failed to resolve native poll voter, marking their options as truncated")
+		}
+		fbids[pk] = fbid
+	}
+}
+
+func (ic *IGClient) fetchNativeUserFBID(ctx context.Context, igid string) (int64, error) {
+	user, err := ic.Client.FetchNativeUser(ctx, igid)
+	if errors.Is(err, instameow.ErrNativeUserNotFound) {
+		zerolog.Ctx(ctx).Debug().Str("ig_user_id", igid).Msg("Native user doesn't exist")
+		return 0, nil
+	} else if err != nil {
+		return 0, fmt.Errorf("failed to fetch IG user %s: %w", igid, err)
+	} else if user.InteropMessagingUserFBID == 0 {
+		zerolog.Ctx(ctx).Debug().Str("ig_user_id", igid).Msg("Native user has no messaging FBID")
+		return 0, nil
+	} else if err = ic.Main.DB.PutFBIDForIGUser(ctx, igid, user.InteropMessagingUserFBID); err != nil {
+		return 0, fmt.Errorf("failed to save FBID for IG user %s: %w", igid, err)
+	}
+	return user.InteropMessagingUserFBID, nil
 }
 
 func (ic *IGClient) nativeViewer() *directtypes.User {
