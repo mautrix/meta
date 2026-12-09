@@ -890,7 +890,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			case "com.bloks.www.two_step_verification.entrypoint":
 				newState = b.profile.twoStepEntrypointState(page)
 				b.profile.logTwoStepEntrypoint(log, page, newState)
-				b.MFACanGoBack = hasTryAnotherWay(page)
+				b.MFACanGoBack = tryAnotherWayButton(page) != nil
 				b.MFAMethod, b.MFAMethods = "", nil
 			case "com.bloks.www.two_step_verification.enter_text_captcha_code",
 				"com.bloks.www.caa.ar.sms_captcha",
@@ -2295,15 +2295,15 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			_, err := b.CurrentPage.Interpreter.Evaluate(InterpBindThis(ctx, mount), &script.AST)
 			if err != nil {
 				if strings.Contains(err.Error(), "We can't send a code right now") {
-					btn := b.CurrentPage.
-						FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).
-						FindContainingButton()
+					btn := tryAnotherWayButton(b.CurrentPage)
 					if !b.MFACanGoBack || btn == nil {
 						return nil, b.profile.errors.NoSMSAvailable
 					}
 					log.Debug().Msg("SMS code couldn't be sent, opening the other two-factor methods")
 					if err = btn.TapButton(ctx, b.CurrentPage.Interpreter); err != nil {
 						return nil, fmt.Errorf("tapping try another way button: %w", err)
+					} else if b.State == StateSMSPage {
+						return nil, b.profile.errors.NoSMSAvailable
 					}
 					break
 				}
@@ -2635,9 +2635,7 @@ func (b *Browser) CancelLoginStep(ctx context.Context) error {
 	if !b.MFACanGoBack || b.State != StateAFADPageWaiting {
 		return fmt.Errorf("current login step cannot be cancelled")
 	}
-	btn := b.CurrentPage.
-		FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).
-		FindContainingButton()
+	btn := tryAnotherWayButton(b.CurrentPage)
 	if btn == nil {
 		return fmt.Errorf("couldn't find try another way button")
 	}
@@ -2649,70 +2647,43 @@ func (b *Browser) CancelLoginStep(ctx context.Context) error {
 }
 
 func (b *Browser) codeStepFields(codeField bridgev2.LoginInputDataField) []bridgev2.LoginInputDataField {
-	if !b.MFACanGoBack || !hasTryAnotherWay(b.CurrentPage) {
+	if !b.MFACanGoBack || tryAnotherWayButton(b.CurrentPage) == nil {
 		return []bridgev2.LoginInputDataField{codeField}
 	}
-	current := b.currentMFAMethod()
-	options := []bridgev2.LoginInputOption{{Value: current, Label: l10n.Unlocalized(current)}}
-	if current == authCodeActionEnter {
-		options[0].Label = msgFieldCodeActionOptionEnter.Message()
-	}
-	if others := slices.DeleteFunc(slices.Clone(b.MFAMethods), func(method string) bool { return method == current }); len(others) > 0 {
-		options = append(options, bridgev2.UnlocalizedOptions(others...)...)
-	} else {
-		options = append(options, bridgev2.LoginInputOption{Value: authCodeActionAnother, Label: msgFieldCodeActionOptionAnother.Message()})
-	}
-	codeField.Optional = true
-	return []bridgev2.LoginInputDataField{codeField, {
+	methodField := bridgev2.LoginInputDataField{
 		ID:           "mfatype",
 		Name:         msgFieldMFATypeName.Message(),
 		Type:         bridgev2.LoginInputFieldTypeSelect,
-		DefaultValue: current,
-		Options:      options,
-	}}
-}
-
-func (b *Browser) currentMFAMethod() string {
-	method := authCodeActionEnter
-	switch b.State {
-	case StateTOTPPage:
-		method = "Authentication app"
-	case StateSMSPageAfterSend:
-		method = "Text message"
-	case StateWhatsAppPageAfterSend:
-		method = "WhatsApp"
-	case StateBackupCodePage:
-		method = "Backup code"
+		DefaultValue: authCodeActionEnter,
+		Options: []bridgev2.LoginInputOption{
+			{Value: authCodeActionEnter, Label: msgFieldCodeActionOptionEnter.Message()},
+			{Value: authCodeActionAnother, Label: msgFieldCodeActionOptionAnother.Message()},
+		},
 	}
-	if b.MFAMethod != "" && !slices.Contains(b.MFAMethods, method) {
-		return b.MFAMethod
+	if b.MFAMethod != "" {
+		others := slices.DeleteFunc(slices.Clone(b.MFAMethods), func(method string) bool { return method == b.MFAMethod })
+		methodField.DefaultValue = b.MFAMethod
+		methodField.Options = bridgev2.UnlocalizedOptions(append([]string{b.MFAMethod}, others...)...)
 	}
-	return method
+	codeField.Optional = true
+	return []bridgev2.LoginInputDataField{codeField, methodField}
 }
 
 func (b *Browser) switchMFAMethod(ctx context.Context, userInput map[string]string) (bool, error) {
 	method := userInput["mfatype"]
 	delete(userInput, "mfatype")
-	if method == "" || method == authCodeActionEnter || method == b.currentMFAMethod() || !b.MFACanGoBack {
-		return false, nil
-	}
-	btn := b.CurrentPage.
-		FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).
-		FindContainingButton()
-	if btn == nil {
+	btn := tryAnotherWayButton(b.CurrentPage)
+	if method == "" || method == authCodeActionEnter || method == b.MFAMethod || !b.MFACanGoBack || btn == nil {
 		return false, nil
 	}
 	clear(userInput)
 	log := zerolog.Ctx(ctx)
 	log.Info().Str("mfatype", method).Msg("Switching MFA method from code page")
 	b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
-	prevState := b.State
 	if err := btn.TapButton(ctx, b.CurrentPage.Interpreter); err != nil {
 		return true, fmt.Errorf("tapping try another way button: %w", err)
 	}
-	if b.State != prevState {
-		b.MFACanGoBack = false
-	}
+	b.MFACanGoBack = false
 	if b.State == StateChooseMFAPage && method != authCodeActionAnother {
 		if foundMethods, _, _ := b.profile.findMFAMethods(b.CurrentPage, log); foundMethods[method] != nil {
 			userInput["mfatype"] = method
@@ -2774,6 +2745,7 @@ func (b *Browser) handleAuthenticationCodeOptions(
 		}
 		return field, false, nil
 	case choice == authCodeActionAnother && another != nil:
+		clear(userInput)
 		b.LastError = msgErrCodeAnotherFailed.Message()
 		if err = another.TapButton(ctx, b.CurrentPage.Interpreter); err != nil {
 			return nil, true, fmt.Errorf("tapping try another way button: %w", err)
@@ -3034,11 +3006,11 @@ func (profile browserPlatformProfile) twoStepEntrypointState(page *BloksBundle) 
 	return StateMFALandingPage
 }
 
-func hasTryAnotherWay(page *BloksBundle) bool {
+func tryAnotherWayButton(page *BloksBundle) *BloksTreeComponent {
 	if page == nil {
-		return false
+		return nil
 	}
-	return page.FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).FindContainingButton() != nil
+	return page.FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).FindContainingButton()
 }
 
 func isPasskeyPrompt(page *BloksBundle) bool {
