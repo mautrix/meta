@@ -116,6 +116,7 @@ func (ic *IGClient) ensureIGClient() {
 			EventHandler:      ic.handleIGEvent,
 			DisableTyping:     ic.Main.Config.DisableTyping,
 			NativeSession:     ic.LoginMeta.InstagramNativeSession,
+			OwnFBID:           metaid.ParseUserLoginID(ic.UserLogin.ID),
 			SaveNativeSession: ic.saveNativeSession,
 
 			LogRedactedLoginResponses: ic.Main.Config.LogRedactedLoginResponses,

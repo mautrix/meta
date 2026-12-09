@@ -103,22 +103,28 @@ func (c *Client) FetchNativeItem(ctx context.Context, threadID, messageID string
 }
 
 func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
+	mailbox, _, snapshotAt, err := c.fetchNativeMailbox(ctx)
+	return mailbox, snapshotAt, err
+}
+
+func (c *Client) fetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, *directtypes.User, time.Time, error) {
 	inbox, err := c.fetchInbox(ctx, "inbox", "initial_snapshot")
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, nil, time.Time{}, err
 	} else if inbox.Viewer == nil || inbox.Viewer.InteropMessagingUserFBID == 0 {
-		return nil, time.Time{}, errors.New("native inbox has no viewer")
+		return nil, nil, time.Time{}, ErrInboxMissingViewer
 	} else if session := c.GetInstagramNativeSession(); session == nil || strconv.FormatInt(inbox.Viewer.PK, 10) != session.UserID {
-		return nil, time.Time{}, fmt.Errorf("native inbox viewer %d doesn't match the native session", inbox.Viewer.PK)
+		return nil, nil, time.Time{}, fmt.Errorf("native inbox viewer %d doesn't match the native session", inbox.Viewer.PK)
 	} else if ownFBID := c.GetOwnFBID(); ownFBID != 0 && inbox.Viewer.InteropMessagingUserFBID != ownFBID {
-		return nil, time.Time{}, fmt.Errorf("native inbox viewer %d doesn't match the logged-in user %d", inbox.Viewer.InteropMessagingUserFBID, ownFBID)
+		return nil, nil, time.Time{}, fmt.Errorf("native inbox viewer %d doesn't match the logged-in user %d", inbox.Viewer.InteropMessagingUserFBID, ownFBID)
 	} else if inbox.SeqID == 0 {
-		return nil, time.Time{}, errors.New("native inbox has no seq ID")
+		return nil, nil, time.Time{}, errors.New("native inbox has no seq ID")
 	}
+	c.ownFBID.CompareAndSwap(0, inbox.Viewer.InteropMessagingUserFBID)
 	mailbox := &slidetypes.Mailbox{UQSeqID: inbox.SeqID, Native: true}
 	mailbox.ThreadsByFolder = nativeThreadList(ctx, inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
 	mailbox.ThreadsByFolder.PageInfo.HasNextPage = inbox.Inbox.HasOlder
-	return mailbox, inbox.SnapshotAtMS.Time, nil
+	return mailbox, inbox.Viewer, inbox.SnapshotAtMS.Time, nil
 }
 
 func (c *Client) FetchNativeRequests(ctx context.Context) ([]*directtypes.Thread, error) {

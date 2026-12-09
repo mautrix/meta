@@ -215,6 +215,9 @@ func (c *Client) SetUserBlocked(ctx context.Context, userID string, blocked bool
 type noResp = json.RawMessage
 
 func (c *Client) checkAccountNotice(ctx context.Context) {
+	if c.HasNativeSession() {
+		return
+	}
 	c.noticeCheckLock.Lock()
 	if time.Since(c.lastNoticeCheck) < 8*time.Hour {
 		c.noticeCheckLock.Unlock()
@@ -239,6 +242,7 @@ func makeGraphQLRequest[T any](ctx context.Context, c *Client, name string, req 
 		err = ErrClientIsNil
 		return
 	}
+	allowReload = allowReload && !c.HasNativeSession()
 	_, respData, err := c.http.MakeGraphQLRequest(ctx, name, req)
 	if err != nil {
 		c.checkResponseError(err)

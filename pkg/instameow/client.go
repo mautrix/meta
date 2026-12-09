@@ -81,6 +81,8 @@ type Client struct {
 	streamControllerStopped   *exsync.Event
 	streamControllerConnected atomic.Bool
 
+	ownFBID atomic.Int64
+
 	loadIndexLock        sync.Mutex
 	lastReload           time.Time
 	lastViewerlessReload time.Time
@@ -118,6 +120,7 @@ type ClientParams struct {
 	EventHandler  EventHandler
 	DisableTyping bool
 	NativeSession *types.InstagramNativeSession
+	OwnFBID       int64
 
 	LogRedactedLoginResponses bool
 
@@ -160,6 +163,7 @@ func NewClient(params ClientParams) *Client {
 		c.mobileLoginDevice = &device
 	}
 	c.seqID.Store(params.SeqID)
+	c.ownFBID.Store(params.OwnFBID)
 	c.SetInstagramNativeSession(params.NativeSession)
 	c.SetEventHandler(params.EventHandler)
 	c.configs = httpclient.NewConfigs(c)
@@ -227,7 +231,14 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 	}
 	c.loadIndexLock.Lock()
 	defer c.loadIndexLock.Unlock()
-	if time.Since(c.lastReload) < 15*time.Minute {
+	if c.HasNativeSession() {
+		if _, _, _, err := c.fetchNativeMailbox(ctx); err != nil {
+			return false, err
+		} else if c.socket.Load() == nil {
+			c.makeNewSocket()
+		}
+		return true, nil
+	} else if time.Since(c.lastReload) < 15*time.Minute {
 		zerolog.Ctx(ctx).Debug().
 			Time("last_reload", c.lastReload).
 			Msg("Not reloading again as last reload was recent")
@@ -265,6 +276,8 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 	defer c.loadIndexLock.Unlock()
 	if !c.cookies.IsLoggedIn() {
 		return nil, nil, httpclient.ErrTokenInvalidated
+	} else if c.HasNativeSession() {
+		return c.loadNativeInbox(ctx)
 	}
 	if time.Since(c.lastReload) < 5*time.Minute {
 		zerolog.Ctx(ctx).Debug().
@@ -277,17 +290,6 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 		}
 	}
 	c.makeNewSocket()
-	if c.HasNativeSession() {
-		mailbox, snapshotAt, err := c.FetchNativeMailbox(ctx)
-		if err == nil {
-			c.seqID.Store(mailbox.UQSeqID)
-			c.seqIDTS = cmp.Or(snapshotAt, time.Now())
-			return &c.configs.BrowserConfigTable.PolarisViewer, mailbox, nil
-		} else if isAccountError(err) {
-			return nil, nil, err
-		}
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch native inbox, falling back to web mailbox")
-	}
 	mailbox, err := c.GetMailbox(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get mailbox: %w", err)
@@ -299,7 +301,29 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 	return &c.configs.BrowserConfigTable.PolarisViewer, mailbox.Mailbox, nil
 }
 
+func (c *Client) loadNativeInbox(ctx context.Context) (*types.PolarisViewer, *slidetypes.Mailbox, error) {
+	c.makeNewSocket()
+	mailbox, viewer, snapshotAt, err := c.fetchNativeMailbox(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.seqID.Store(mailbox.UQSeqID)
+	c.seqIDTS = cmp.Or(snapshotAt, time.Now())
+	return &types.PolarisViewer{
+		ID: strconv.FormatInt(viewer.PK, 10),
+		Data: types.ViewerData{
+			Fbid:          strconv.FormatInt(viewer.InteropMessagingUserFBID, 10),
+			FullName:      viewer.FullName,
+			Username:      viewer.Username,
+			ProfilePicURL: viewer.ProfilePicURL,
+		},
+	}, mailbox, nil
+}
+
 func (c *Client) GetOwnFBID() int64 {
+	if c != nil && c.HasNativeSession() {
+		return c.ownFBID.Load()
+	}
 	if c == nil || c.configs == nil ||
 		c.configs.BrowserConfigTable.CurrentUserInitialData.IGUserEIMU == "" ||
 		c.configs.BrowserConfigTable.PolarisViewer.Data.Fbid != c.configs.BrowserConfigTable.CurrentUserInitialData.NonFacebookUserID {
