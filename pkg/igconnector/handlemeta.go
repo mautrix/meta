@@ -463,7 +463,7 @@ func (ic *IGClient) makeMessageEventMeta(portalKey networkid.PortalKey, msg *sli
 	return simplevent.EventMeta{
 		Type:         evtType,
 		PortalKey:    portalKey,
-		Sender:       ic.makeEventSender(msg.SenderFBID),
+		Sender:       ic.makeMessageSender(msg),
 		CreatePortal: true,
 		Timestamp:    msg.TimestampMS.Time,
 		StreamOrder:  msg.TimestampMS.UnixMilli(),
