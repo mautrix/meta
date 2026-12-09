@@ -158,6 +158,11 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		return c.Int64("otid", otid)
 	})
 	log.Debug().Msg("Sending Matrix message to Meta")
+	if msg.ReplyTo != nil && msg.Content.MsgType.IsText() && cli.HasNativeSession() {
+		if _, err = ic.ensureNativeItem(ctx, msg.Portal, msg.ReplyTo); err != nil {
+			return nil, err
+		}
+	}
 	converted, err := ic.Main.MsgConv.ToInstagram(ctx, cli, msg.Event, msg.Content, msg.ReplyTo, otid, msg.OrigSender != nil, msg.Portal, ic.getTrayStickerID(ctx, msg))
 	if err != nil {
 		if state := ic.errorToBridgeState(ctx, err); state != nil {
@@ -172,6 +177,8 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 	switch req := converted.(type) {
 	case *slidetypes.SendTextRequest:
 		resp, err = cli.SendMessage(ctx, req)
+	case *directtypes.SendTextRequest:
+		resp, err = cli.SendNativeText(ctx, req)
 	case *slidetypes.SendMediaRequest:
 		resp, err = retryFieldException(ctx, "media send", func() (*slidetypes.SendMediaResponse, error) {
 			return cli.SendMedia(ctx, req)
@@ -188,13 +195,44 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 	}
 
 	respMsg := resp.GetMessage()
+	dbMsg := &database.Message{
+		ID:        metaid.MakeFBMessageID(respMsg.ID),
+		SenderID:  networkid.UserID(ic.UserLogin.ID),
+		Timestamp: respMsg.TimestampMS.Time,
+	}
+	if respMsg.IGItemID != "" {
+		dbMsg.Metadata = &metaid.MessageMetadata{
+			IGItemID:        respMsg.IGItemID,
+			IGClientContext: respMsg.IGClientContext,
+			IGItemType:      respMsg.IGItemType,
+		}
+	}
 	return &bridgev2.MatrixMessageResponse{
-		DB: &database.Message{
-			ID:        metaid.MakeFBMessageID(respMsg.ID),
-			SenderID:  networkid.UserID(ic.UserLogin.ID),
-			Timestamp: respMsg.TimestampMS.Time,
-		},
+		DB:          dbMsg,
 		StreamOrder: respMsg.TimestampMS.UnixMilli(),
+	}, nil
+}
+
+func (ic *IGClient) ensureNativeItem(ctx context.Context, portal *bridgev2.Portal, msg *database.Message) (*directtypes.ItemRef, error) {
+	msgMeta := msg.Metadata.(*metaid.MessageMetadata)
+	if msgMeta.IGItemType == "" {
+		msgID, ok := metaid.ParseMessageID(msg.ID).(metaid.ParsedFBMessageID)
+		if !ok {
+			return nil, fmt.Errorf("unexpected parsed message ID type")
+		}
+		item, err := ic.Client.FetchNativeItem(ctx, portal.Metadata.(*metaid.PortalMetadata).IGThreadID, msgID.ID, msg.Timestamp)
+		if err != nil {
+			return nil, wrapInstagramError(fmt.Errorf("failed to fetch native item: %w", err))
+		}
+		msgMeta.IGItemID, msgMeta.IGClientContext, msgMeta.IGItemType = item.ItemID, item.ClientContext, item.ItemType
+		if err = ic.Main.Bridge.DB.Message.Update(ctx, msg); err != nil {
+			return nil, fmt.Errorf("failed to save native item: %w", err)
+		}
+	}
+	return &directtypes.ItemRef{
+		ItemID:        msgMeta.IGItemID,
+		ClientContext: msgMeta.IGClientContext,
+		ItemType:      msgMeta.IGItemType,
 	}, nil
 }
 
@@ -242,6 +280,15 @@ func (ic *IGClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Matr
 	if err != nil {
 		return nil, err
 	}
+	if ic.Client.HasNativeSession() {
+		target, err := ic.ensureNativeItem(ctx, msg.Portal, msg.TargetMessage)
+		if err != nil {
+			return nil, err
+		} else if err = ic.Client.SendNativeReaction(ctx, meta.IGThreadID, target, msg.PreHandleResp.Emoji, false); err != nil {
+			return nil, wrapInstagramError(err)
+		}
+		return &database.Reaction{}, nil
+	}
 	msgID, ok := metaid.ParseMessageID(msg.TargetMessage.ID).(metaid.ParsedFBMessageID)
 	if !ok {
 		return nil, fmt.Errorf("unexpected parsed message ID type")
@@ -275,6 +322,9 @@ func (ic *IGClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev
 	if ic.LoginMeta.Cookies == nil {
 		return bridgev2.ErrNotLoggedIn
 	}
+	if ic.Client.HasNativeSession() {
+		return ic.removeNativeReaction(ctx, msg)
+	}
 	meta := msg.Portal.Metadata.(*metaid.PortalMetadata)
 	if meta.IGID == "" {
 		// TODO fetch?
@@ -294,6 +344,24 @@ func (ic *IGClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev
 	return wrapInstagramError(err)
 }
 
+func (ic *IGClient) removeNativeReaction(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
+	meta, err := ic.ensureIGID(ctx, msg.Portal)
+	if err != nil {
+		return err
+	}
+	targetMsg, err := ic.Main.Bridge.DB.Message.GetPartByID(ctx, msg.Portal.Receiver, msg.TargetReaction.MessageID, msg.TargetReaction.MessagePartID)
+	if err != nil {
+		return fmt.Errorf("failed to get reaction target: %w", err)
+	} else if targetMsg == nil {
+		return fmt.Errorf("reaction target not found")
+	}
+	target, err := ic.ensureNativeItem(ctx, msg.Portal, targetMsg)
+	if err != nil {
+		return err
+	}
+	return wrapInstagramError(ic.Client.SendNativeReaction(ctx, meta.IGThreadID, target, msg.TargetReaction.Emoji, true))
+}
+
 func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixEdit) error {
 	if ic.LoginMeta.Cookies == nil {
 		return bridgev2.ErrNotLoggedIn
@@ -302,12 +370,22 @@ func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixE
 	if err != nil {
 		return err
 	}
+	text, _ := ic.Main.MsgConv.HTMLParser.Parse(ctx, edit.Content, edit.Portal)
+	if ic.Client.HasNativeSession() {
+		target, err := ic.ensureNativeItem(ctx, edit.Portal, edit.EditTarget)
+		if err != nil {
+			return err
+		} else if err = ic.Client.EditNativeItem(ctx, meta.IGThreadID, target, text); err != nil {
+			return wrapInstagramError(err)
+		}
+		edit.EditTarget.EditCount++
+		return nil
+	}
 	otid := getOTID(edit.InputTransactionID)
 	messageID, ok := metaid.ParseMessageID(edit.EditTarget.ID).(metaid.ParsedFBMessageID)
 	if !ok {
 		return fmt.Errorf("unexpected parsed message ID type")
 	}
-	text, _ := ic.Main.MsgConv.HTMLParser.Parse(ctx, edit.Content, edit.Portal)
 	req := &slidetypes.EditMessageRequest{
 		ThreadID:           meta.IGID,
 		TargetItemID:       "",
@@ -332,6 +410,13 @@ func (ic *IGClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2
 	meta, err := ic.ensureIGID(ctx, msg.Portal)
 	if err != nil {
 		return err
+	}
+	if ic.Client.HasNativeSession() {
+		target, err := ic.ensureNativeItem(ctx, msg.Portal, msg.TargetMessage)
+		if err != nil {
+			return err
+		}
+		return wrapInstagramError(ic.Client.DeleteNativeItem(ctx, meta.IGThreadID, target))
 	}
 	messageID, ok := metaid.ParseMessageID(msg.TargetMessage.ID).(metaid.ParsedFBMessageID)
 	if !ok {
@@ -368,6 +453,13 @@ func (ic *IGClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridge
 		} else if readUpTo == nil {
 			return fmt.Errorf("last read message not found")
 		}
+	}
+	if ic.Client.HasNativeSession() {
+		target, err := ic.ensureNativeItem(ctx, receipt.Portal, readUpTo)
+		if err != nil {
+			return err
+		}
+		return wrapInstagramError(ic.Client.MarkNativeItemSeen(ctx, meta.IGThreadID, target.ItemID))
 	}
 	messageID, ok := metaid.ParseMessageID(readUpTo.ID).(metaid.ParsedFBMessageID)
 	if !ok {

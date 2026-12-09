@@ -60,6 +60,22 @@ type SendRavenRequest struct {
 	Video         bool
 }
 
+type SendTextRequest struct {
+	ThreadID         string
+	RecipientID      string
+	ClientContext    string
+	Text             string
+	MentionedUserIDs []string
+	ReplyTo          *ItemRef
+	ReplyToUserID    string
+}
+
+type ItemRef struct {
+	ItemID        string
+	ClientContext string
+	ItemType      string
+}
+
 type Thread struct {
 	ThreadID           string             `json:"thread_id"`
 	ThreadV2ID         string             `json:"thread_v2_id"`
