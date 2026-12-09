@@ -553,6 +553,12 @@ func (ic *IGClient) handleEdit(portalKey networkid.PortalKey, evt *slidetypes.Ed
 					Int("existing_count", len(existing)).
 					Msg("Multiple existing messages found for edit event, using the first one")
 			}
+			if evt.EditCount > 0 {
+				if existing[0].EditCount >= evt.EditCount {
+					return nil, bridgev2.ErrIgnoringRemoteEvent
+				}
+				existing[0].EditCount = evt.EditCount
+			}
 			return &bridgev2.ConvertedEdit{
 				ModifiedParts: []*bridgev2.ConvertedEditPart{{
 					Part:    existing[0],

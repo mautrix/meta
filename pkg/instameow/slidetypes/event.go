@@ -105,6 +105,7 @@ type EditMessageEvent struct {
 	SlideEditHistoryEntry struct {
 		TimestampMS jsontime.UnixMilliString `json:"timestamp_ms"`
 	} `json:"slide_edit_history_entry"`
+	EditCount int `json:"-"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
