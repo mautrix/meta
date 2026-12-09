@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/rs/zerolog"
@@ -202,12 +203,25 @@ func (mc *MessageConverter) toNativeText(
 		}
 	}
 	for _, mention := range mentions {
-		if mention.Type == socket.MentionTypePerson {
-			userID, err := mc.nativeUserID(ctx, client, mention.ID)
-			if err != nil {
+		switch mention.Type {
+		case socket.MentionTypePerson:
+			req.MentionedEntities = append(req.MentionedEntities, directtypes.MentionedEntity{
+				FBID:   strconv.FormatInt(mention.ID, 10),
+				Offset: mention.Offset,
+				Length: mention.Length,
+			})
+		case socket.MentionTypeThread:
+			utf16Text := textfmt.NewUTF16String(req.Text)
+			req.Text = slices.Concat(utf16Text[:mention.Offset+1], textfmt.UTF16String{0x200d}, utf16Text[mention.Offset+1:]).String()
+			for i, entity := range req.MentionedEntities {
+				if entity.Offset > mention.Offset {
+					req.MentionedEntities[i].Offset++
+				}
+			}
+			req.Commands = []directtypes.Command{{Offset: mention.Offset, Length: mention.Length + 1, Type: directtypes.CommandTypeEveryone}}
+			if req.MentionedUserIDs, err = mc.nativeParticipantIDs(ctx, client, portal); err != nil {
 				return nil, err
 			}
-			req.MentionedUserIDs = append(req.MentionedUserIDs, userID)
 		}
 	}
 	if replyTo != nil {
@@ -222,6 +236,27 @@ func (mc *MessageConverter) toNativeText(
 		}
 	}
 	return req, nil
+}
+
+func (mc *MessageConverter) nativeParticipantIDs(ctx context.Context, client *instameow.Client, portal *bridgev2.Portal) ([]string, error) {
+	members, err := portal.Bridge.Matrix.GetMembers(ctx, portal.MXID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get room members: %w", err)
+	}
+	var userIDs []string
+	for mxid, member := range members {
+		ghostID, ok := portal.Bridge.Matrix.ParseGhostMXID(mxid)
+		if !ok || member.Membership != event.MembershipJoin {
+			continue
+		} else if fbid := metaid.ParseUserID(ghostID); fbid != client.GetOwnFBID() {
+			userID, err := mc.nativeUserID(ctx, client, fbid)
+			if err != nil {
+				return nil, err
+			}
+			userIDs = append(userIDs, userID)
+		}
+	}
+	return userIDs, nil
 }
 
 func (mc *MessageConverter) nativeUserID(ctx context.Context, client *instameow.Client, fbid int64) (string, error) {

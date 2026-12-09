@@ -25,7 +25,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -331,8 +330,6 @@ func parseItemAck(body []byte, itemType string) (msg slidetypes.SentMessage, err
 	}, nil
 }
 
-var linkRegex = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"]+[^\s<>"'.,;:!?)\]]`)
-
 func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRequest) (*slidetypes.SendTextResponse, error) {
 	session := c.GetInstagramNativeSession()
 	if session == nil {
@@ -344,9 +341,9 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 	}
 	itemType := "text"
 	var form []string
-	if links := linkRegex.FindAllString(req.Text, -1); len(links) > 0 && req.ReplyTo == nil && len(req.MentionedUserIDs) == 0 {
+	if req.ReplyTo == nil && isLinkText(req.Text) {
 		itemType = "link"
-		linksJSON, _ := json.Marshal(links)
+		linksJSON, _ := json.Marshal(findLinks(req.Text))
 		form = slices.Concat([]string{
 			"action", "send_item",
 			"is_x_transport_forward", "false",
@@ -374,18 +371,19 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 		"_uuid", session.Device.DeviceID,
 		"offline_threading_id", req.ClientContext,
 	)
-	if len(req.MentionedUserIDs) > 0 {
-		mentionsJSON, _ := json.Marshal(req.MentionedUserIDs)
-		form = append(form, "mentioned_user_ids", string(mentionsJSON))
-	}
-	if req.ReplyTo != nil {
-		form = append(form,
-			"replied_to_client_context", req.ReplyTo.ClientContext,
-			"replied_to_action_source", "long_press",
-			"replied_to_item_id", req.ReplyTo.ItemID,
-			"replied_to_target_type", req.ReplyTo.ItemType,
-			"replied_to_user_id", req.ReplyToUserID,
-		)
+	if itemType == "text" {
+		form = appendJSONField(form, "mentioned_user_ids", req.MentionedUserIDs)
+		if req.ReplyTo != nil {
+			form = append(form,
+				"replied_to_client_context", req.ReplyTo.ClientContext,
+				"replied_to_action_source", "long_press",
+				"replied_to_item_id", req.ReplyTo.ItemID,
+				"replied_to_target_type", req.ReplyTo.ItemType,
+				"replied_to_user_id", req.ReplyToUserID,
+			)
+		}
+		form = appendJSONField(form, "mentioned_entities", req.MentionedEntities)
+		form = appendJSONField(form, "commands", req.Commands)
 	}
 	body, err := c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/"+itemType+"/", orderedQuery(form...))
 	if err != nil {
@@ -396,6 +394,14 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 		return nil, fmt.Errorf("failed to parse %s send response: %w", itemType, err)
 	}
 	return &slidetypes.SendTextResponse{Message: msg}, nil
+}
+
+func appendJSONField[T any](form []string, key string, value []T) []string {
+	if len(value) == 0 {
+		return form
+	}
+	valueJSON, _ := json.Marshal(value)
+	return append(form, key, string(valueJSON))
 }
 
 func (c *Client) SendNativeReaction(ctx context.Context, threadID string, target *directtypes.ItemRef, emoji string, remove bool) error {

@@ -131,9 +131,10 @@ type XMA struct {
 
 type MentionedEntity struct {
 	FBID            string `json:"fbid"`
-	InteropUserType int    `json:"interop_user_type"`
 	Offset          int    `json:"offset"`
 	Length          int    `json:"length"`
+	InteropUserType int    `json:"interop_user_type"`
+	IGID            string `json:"igid"`
 }
 
 type Media struct {
