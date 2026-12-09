@@ -234,17 +234,18 @@ func (ic *IGClient) ensureNativeItem(ctx context.Context, portal *bridgev2.Porta
 	}, nil
 }
 
-func (ic *IGClient) fillNativeTextRequest(ctx context.Context, msg *bridgev2.MatrixMessage, req *directtypes.SendTextRequest) (err error) {
+func (ic *IGClient) fillNativeTextRequest(ctx context.Context, msg *bridgev2.MatrixMessage, req *directtypes.SendTextRequest) error {
 	if msg.ReplyTo != nil {
+		var err error
 		if req.ReplyTo, err = ic.ensureNativeItem(ctx, msg.Portal, msg.ReplyTo); err != nil {
-			return err
-		}
-		if msg.ReplyTo.SenderID == networkid.UserID(ic.UserLogin.ID) {
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to find reply target item, sending without reply")
+			req.ReplyTo = nil
+		} else if msg.ReplyTo.SenderID == networkid.UserID(ic.UserLogin.ID) {
 			req.ReplyToUserID = ic.Client.GetInstagramNativeSession().UserID
 		} else if igid := metaid.ParseIGUserID(msg.ReplyTo.SenderID); igid != 0 {
 			req.ReplyToUserID = strconv.FormatInt(igid, 10)
 		} else if req.ReplyToUserID, err = ic.Main.DB.GetIGUserForFBID(ctx, metaid.ParseUserID(msg.ReplyTo.SenderID)); err != nil {
-			return fmt.Errorf("failed to get IGID of reply target sender: %w", err)
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get IGID of reply target sender")
 		}
 	}
 	if len(req.Commands) > 0 {
