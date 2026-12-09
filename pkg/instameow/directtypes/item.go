@@ -125,6 +125,7 @@ type XMA struct {
 	ImageVersions2  *struct {
 		Candidates []*Version `json:"candidates"`
 	} `json:"image_versions2"`
+	CTAButtons []*slidetypes.CTAButton `json:"cta_buttons"`
 }
 
 type MentionedEntity struct {
@@ -463,6 +464,12 @@ func (xma *XMA) toSlide(item *Item) *slidetypes.XMAContent {
 		SubtitleText:    xma.SubtitleText,
 		CaptionBodyText: xma.CaptionBodyText,
 		PreviewImage:    xma.previewImage(),
+		CTAButtons:      xma.CTAButtons,
+	}
+	for _, cta := range xma.CTAButtons {
+		if content.TargetURL == "" && cta != nil && cta.CTAType == "xma_ig_comment_media_action_url" {
+			content.TargetURL = cta.ActionURL
+		}
 	}
 	switch item.ItemType {
 	case "xma_story_share":
