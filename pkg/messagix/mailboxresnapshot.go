@@ -2,7 +2,6 @@ package messagix
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"reflect"
 	"sync"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 )
@@ -131,71 +129,28 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	tbl, err := c.http.MakeLSRequest(ctx, &graphql.LSPlatformGraphQLLightspeedVariables{
-		Database:   1,
-		SyncParams: c.syncManager.getSyncParams(1, socket.MailBox),
-		Version:    c.configs.VersionID,
-	}, 1)
-	if ctx.Err() != nil {
-		return
-	} else if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to resnapshot mailbox")
-		return
-	}
-	block := mailboxSyncBlock(tbl)
-	changed := c.mailboxResnapshot.updateActivity(tbl.LSDeleteThenInsertThread)
-	changedKeys := make([]int64, 0, len(changed))
-	for key := range changed {
-		changedKeys = append(changedKeys, key)
-	}
-	zerolog.Ctx(ctx).Debug().
-		Int("thread_count", len(tbl.LSDeleteThenInsertThread)).
-		Ints64("changed_threads", changedKeys).
-		Msg("Resnapshotted mailbox")
-	if len(changed) > 0 {
-		filterTableThreads(tbl, changed)
-		tbl.LSExecuteFirstBlockForSyncTransactionV4 = nil
-		tbl.LSExecuteFirstBlockForSyncTransaction = nil
-		tbl.LSExecuteFinallyBlockForSyncTransaction = nil
-		tbl.LSUpsertSyncGroupThreadsRange = nil
-		c.HandleEvent(ctx, tbl)
-	} else if block != nil && block.NextCursor != "" {
-		c.mailboxResnapshot.expectEcho(block.NextCursor)
-	} else {
-		c.mailboxResnapshot.expectEcho(c.syncManager.GetCursor(1))
-	}
-	err = c.resubscribeMailbox(ctx, block)
+	err := c.syncManager.ResyncDatabase(ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) {
+		changed := c.mailboxResnapshot.updateActivity(tbl.LSDeleteThenInsertThread)
+		changedKeys := make([]int64, 0, len(changed))
+		for key := range changed {
+			changedKeys = append(changedKeys, key)
+		}
+		zerolog.Ctx(ctx).Debug().
+			Int("thread_count", len(tbl.LSDeleteThenInsertThread)).
+			Ints64("changed_threads", changedKeys).
+			Msg("Resnapshotted mailbox")
+		if len(changed) > 0 {
+			filterTableThreads(tbl, changed)
+			tbl.LSExecuteFirstBlockForSyncTransactionV4 = nil
+			tbl.LSExecuteFirstBlockForSyncTransaction = nil
+			tbl.LSExecuteFinallyBlockForSyncTransaction = nil
+			tbl.LSUpsertSyncGroupThreadsRange = nil
+			c.HandleEvent(ctx, tbl)
+		} else {
+			c.mailboxResnapshot.expectEcho(cursor)
+		}
+	})
 	if err != nil && ctx.Err() == nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to resubscribe to mailbox after resnapshot")
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to resync mailbox")
 	}
-}
-
-func mailboxSyncBlock(tbl *table.LSTable) *table.LSExecuteFirstBlockForSyncTransactionV4 {
-	for _, block := range tbl.GetLSExecuteFirstBlockForSyncTransactionV4() {
-		if block.DatabaseID == 1 {
-			return block
-		}
-	}
-	return nil
-}
-
-func (c *Client) resubscribeMailbox(ctx context.Context, block *table.LSExecuteFirstBlockForSyncTransactionV4) error {
-	stream, ok := c.syncManager.streams.Get(1)
-	if !ok {
-		return fmt.Errorf("mailbox stream isn't open")
-	}
-	if block != nil && block.NextCursor != "" {
-		err := c.syncManager.SyncTransactions([]*table.LSExecuteFirstBlockForSyncTransactionV4{block})
-		if err != nil {
-			return err
-		}
-	} else {
-		zerolog.Ctx(ctx).Warn().Msg("Mailbox snapshot didn't include a cursor, resubscribing from the last known one")
-	}
-	mailbox := *c.syncManager.store[1]
-	if mailbox.LastAppliedCursor == nil || *mailbox.LastAppliedCursor == "" {
-		return fmt.Errorf("no mailbox cursor to resubscribe from")
-	}
-	zerolog.Ctx(ctx).Debug().Str("cursor", *mailbox.LastAppliedCursor).Msg("Resubscribing to mailbox after resnapshot")
-	return c.syncManager.recursivelySyncSocketData(ctx, 1, &mailbox, stream, c.socket)
 }
