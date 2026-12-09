@@ -356,7 +356,11 @@ func (c *Client) makeNativePostRequest(ctx context.Context, path, body string) (
 }
 
 func (c *Client) makeNativeGetRequest(ctx context.Context, path, query string) ([]byte, error) {
-	resp, respBody, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	reqURL := instagramMobileAPIBase + path
+	if query != "" {
+		reqURL += "?" + query
+	}
+	resp, respBody, err := c.http.MakeRequest(ctx, reqURL, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
 	if err != nil {
 		c.checkResponseError(err)
 		return nil, err
@@ -611,9 +615,6 @@ type storeStickerVariables struct {
 }
 
 func (c *Client) SendNativeStoreSticker(ctx context.Context, req *directtypes.SendStoreStickerRequest) error {
-	if !c.HasNativeSession() {
-		return ErrNativeSessionMissing
-	}
 	var vars storeStickerVariables
 	vars.Data.StickerID = req.StickerID
 	vars.Data.IGThreadIGID = req.ThreadID
@@ -622,21 +623,7 @@ func (c *Client) SendNativeStoreSticker(ctx context.Context, req *directtypes.Se
 		vars.Data.RepliedToClientContext = &req.ReplyTo.ClientContext
 		vars.Data.RepliedToItemID = &req.ReplyTo.ItemID
 	}
-	body, err := c.makeIGraphQLRequest(ctx, "IGDirectStoreStickerSendMutationPando", "xig_direct_store_sticker_send", &vars)
-	if err != nil {
-		return fmt.Errorf("failed to send sticker: %w", err)
-	}
-	var resp graphql.Response[struct {
-		Sent bool `json:"xig_direct_store_sticker_send"`
-	}]
-	if err = json.Unmarshal(body, &resp); err != nil {
-		return fmt.Errorf("failed to parse sticker send response: %w", err)
-	} else if err = resp.AsError(); err != nil {
-		return err
-	} else if !resp.Data.Sent {
-		return errors.New("sticker send response wasn't true")
-	}
-	return nil
+	return c.makeNativeMutation(ctx, "IGDirectStoreStickerSendMutationPando", "xig_direct_store_sticker_send", &vars)
 }
 
 func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenRequest) (*slidetypes.SendMediaResponse, error) {
