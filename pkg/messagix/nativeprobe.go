@@ -28,7 +28,25 @@ import (
 const (
 	nativeProbeURL       = "https://gateway.facebook.com/lightspeed"
 	nativeProbeLSVersion = "29333564316281648"
-	nativeProbeAppVer    = useragent.MessengerLiteAndroidMajorVersion + ".0.0.54.96"
+)
+
+type nativeProbeIdentity struct {
+	AppID      string
+	AppVersion string
+	UserAgent  string
+}
+
+var (
+	nativeProbeAndroid = nativeProbeIdentity{
+		AppID:      useragent.MessengerLiteAndroidAppID,
+		AppVersion: useragent.MessengerLiteAndroidMajorVersion + ".0.0.54.96",
+		UserAgent:  useragent.MessengerLiteAndroidUserAgent,
+	}
+	nativeProbeIOS = nativeProbeIdentity{
+		AppID:      useragent.MessengerLiteIOSAppID,
+		AppVersion: "586.0.0.32.108",
+		UserAgent:  useragent.MessengerLiteIOSUserAgent,
+	}
 )
 
 var nativeProbeDone sync.Map
@@ -43,7 +61,16 @@ type nativeProbeQuery struct {
 }
 
 func (c *Client) startNativeProbe(ctx context.Context) {
-	if c.Platform != types.MessengerLiteAndroid || c.MessengerLite == nil {
+	var identity nativeProbeIdentity
+	switch c.Platform {
+	case types.MessengerLiteAndroid:
+		identity = nativeProbeAndroid
+	case types.MessengerLiteIOS:
+		identity = nativeProbeIOS
+	default:
+		return
+	}
+	if c.MessengerLite == nil {
 		return
 	}
 	session := c.MessengerLite.GetNativeSession()
@@ -57,10 +84,10 @@ func (c *Client) startNativeProbe(ctx context.Context) {
 	if _, already := nativeProbeDone.LoadOrStore(userID, true); already {
 		return
 	}
-	go c.runNativeProbe(ctx, session, userID)
+	go c.runNativeProbe(ctx, session, identity, userID)
 }
 
-func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSession, userID int64) {
+func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSession, identity nativeProbeIdentity, userID int64) {
 	log := c.Logger.With().Str("socket", "native_probe").Logger()
 	ctx = log.WithContext(ctx)
 	cursor := c.syncManager.GetCursor(1)
@@ -79,7 +106,7 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 			GetClient: c.http.GetHTTPClient,
 			URL:       nativeProbeURL,
 			GetHeaders: func() (http.Header, error) {
-				return nativeProbeHeaders(session, userID, traceID, regionHint), nil
+				return nativeProbeHeaders(session, identity, userID, traceID, regionHint), nil
 			},
 		},
 		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
@@ -128,7 +155,7 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 			return nil
 		},
 	})
-	log.Info().Msg("Starting native db 1 probe")
+	log.Info().Str("app_id", identity.AppID).Msg("Starting native db 1 probe")
 	go func() {
 		<-ctx.Done()
 		s.Disconnect()
@@ -156,15 +183,15 @@ func parseNativeProbeResponse(frame []byte) (resp *lightspeed.Response, ok bool)
 	return lightspeed.GetRootAsResponse(frame, 0), true
 }
 
-func nativeProbeHeaders(session *types.NativeSession, userID int64, traceID, regionHint string) http.Header {
+func nativeProbeHeaders(session *types.NativeSession, identity nativeProbeIdentity, userID int64, traceID, regionHint string) http.Header {
 	headers := http.Header{
 		"Authorization":               {"OAuth " + session.AccessToken},
-		"User-Agent":                  {useragent.MessengerLiteAndroidUserAgent},
+		"User-Agent":                  {identity.UserAgent},
 		"Content-Type":                {"application/dgw-stream"},
 		"X-Dgw-Authtype":              {"1:0"},
 		"X-Dgw-Uuid":                  {strconv.FormatInt(userID, 10)},
-		"X-Dgw-Appid":                 {useragent.MessengerLiteAndroidAppID},
-		"X-Dgw-Appversion":            {nativeProbeAppVer},
+		"X-Dgw-Appid":                 {identity.AppID},
+		"X-Dgw-Appversion":            {identity.AppVersion},
 		"X-Dgw-Deviceid":              {session.DeviceID.String()},
 		"X-Dgw-Fdid":                  {session.FamilyDeviceID.String()},
 		"X-Dgw-Version":               {"9"},
@@ -173,7 +200,7 @@ func nativeProbeHeaders(session *types.NativeSession, userID int64, traceID, reg
 		"X-Dgw-App-Stream-Group":      {"lightspeed"},
 		"X-Fb-Friendly-Name":          {"StreamGroup:establishStream"},
 		"X-Fb-Http-Engine":            {"Tigon/MNS/TCP"},
-		"X-Fb-Request-Analytics-Tags": {`{"network_tags":{"product":"` + useragent.MessengerLiteAndroidAppID + `","purpose":"none","retry_attempt":"0"},"application_tags":"distribgw"}`},
+		"X-Fb-Request-Analytics-Tags": {`{"network_tags":{"product":"` + identity.AppID + `","purpose":"none","retry_attempt":"0"},"application_tags":"distribgw"}`},
 		"X-Fb-Client-Ip":              {"True"},
 		"X-Fb-Server-Cluster":         {"True"},
 	}
