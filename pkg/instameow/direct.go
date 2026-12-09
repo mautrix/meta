@@ -721,16 +721,11 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 		form = sendItemForm(session, req)
 		form.Set("meta_gallery_media_info", "[]")
 		form.Set("is_duplicate_attachment", "false")
-		switch {
-		case strings.HasPrefix(req.MimeType, "video/"):
+		if strings.HasPrefix(req.MimeType, "video/") {
 			namespace, path = "messenger_video", "video_attachment/"
 			headers["video_type"] = "FILE_ATTACHMENT"
 			form.Set("video_result", "")
-		case req.MimeType == "image/gif":
-			namespace, path = "messenger_gif", "animated_image_attachment/"
-			headers["image_type"] = "FILE_ATTACHMENT"
-			form.Set("allow_full_aspect_ratio", "true")
-		default:
+		} else {
 			namespace, path = "messenger_image", "photo_attachment/"
 			headers["image_type"] = "FILE_ATTACHMENT"
 			headers["X-Instagram-Rupload-Params"] = `{"is_optimistic_upload":"true"}`
