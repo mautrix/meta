@@ -193,6 +193,11 @@ func initCaps() {
 		viewLimited.ID += "+view_limited"
 		viewLimited.File[event.MsgImage].ViewLimitedTypes = igViewLimitedTypes
 		viewLimited.File[event.MsgVideo].ViewLimitedTypes = igViewLimitedTypes
+		viewLimited.File[event.MsgFile] = &event.FileFeatures{
+			MimeTypes: map[string]event.CapabilitySupportLevel{"*/*": event.CapLevelFullySupported},
+			Caption:   event.CapLevelDropped,
+			MaxSize:   MaxFileSize,
+		}
 		igCapsViewLimited[caps] = viewLimited
 	}
 }
