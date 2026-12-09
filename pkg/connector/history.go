@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/whatsmeow/types"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
@@ -20,7 +20,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
-var errEncryptedHistoryUnavailable = bridgev2.RespError{Err: "Encrypted history backfill not set up", ErrCode: "FI.MAU.META.ENCRYPTED_HISTORY_UNAVAILABLE", StatusCode: http.StatusNotFound}
+var errEncryptedHistoryUnavailable = bridgev2.RespError(mautrix.MNotFound.WithMessage("Encrypted history backfill not set up"))
 
 type historyReadState struct {
 	readWatermark int64
