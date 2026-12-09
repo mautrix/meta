@@ -17,12 +17,10 @@
 package instameow
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -345,24 +343,6 @@ func (c *Client) makeNativeSignedRequest(ctx context.Context, session *types.Ins
 	return c.makeNativePostRequest(ctx, path, "signed_body=SIGNATURE."+url.QueryEscape(string(payloadJSON)))
 }
 
-func (c *Client) makeNativeFormRequest(ctx context.Context, session *types.InstagramNativeSession, path string, form url.Values) ([]byte, error) {
-	form.Set("_uuid", session.Device.DeviceID)
-	pairs := make([]string, 0, len(form)*2)
-	for _, key := range slices.SortedFunc(maps.Keys(form), func(a, b string) int {
-		return cmp.Compare(javaStringHash(a), javaStringHash(b))
-	}) {
-		pairs = append(pairs, key, form.Get(key))
-	}
-	return c.makeNativePostRequest(ctx, path, orderedQuery(pairs...))
-}
-
-func javaStringHash(s string) (hash int32) {
-	for i := range len(s) {
-		hash = 31*hash + int32(s[i])
-	}
-	return
-}
-
 func (c *Client) makeNativePostRequest(ctx context.Context, path, body string) ([]byte, error) {
 	endpoint, _, _ := strings.Cut(path, "?")
 	resp, respBody, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodPost, c.nativeAPIHeaders(endpoint), []byte(body), types.FORM)
@@ -470,17 +450,7 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 	)
 	if itemType == "text" {
 		form = appendJSONField(form, "mentioned_user_ids", req.MentionedUserIDs)
-		if req.ReplyTo != nil {
-			form = append(form,
-				"replied_to_client_context", req.ReplyTo.ClientContext,
-				"replied_to_action_source", "long_press",
-				"replied_to_item_id", req.ReplyTo.ItemID,
-				"replied_to_target_type", req.ReplyTo.ItemType,
-			)
-			if req.ReplyToUserID != "" {
-				form = append(form, "replied_to_user_id", req.ReplyToUserID)
-			}
-		}
+		form = appendReplyFields(form, req.ReplyTo, req.ReplyToUserID)
 		form = appendJSONField(form, "mentioned_entities", req.MentionedEntities)
 		form = appendJSONField(form, "commands", req.Commands)
 	}
@@ -493,6 +463,22 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 		return nil, fmt.Errorf("failed to parse %s send response: %w", itemType, err)
 	}
 	return &slidetypes.SendTextResponse{Message: msg}, nil
+}
+
+func appendReplyFields(form []string, replyTo *directtypes.ItemRef, replyToUserID string) []string {
+	if replyTo == nil {
+		return form
+	}
+	form = append(form,
+		"replied_to_client_context", replyTo.ClientContext,
+		"replied_to_action_source", "long_press",
+		"replied_to_item_id", replyTo.ItemID,
+		"replied_to_target_type", replyTo.ItemType,
+	)
+	if replyToUserID != "" {
+		form = append(form, "replied_to_user_id", replyToUserID)
+	}
+	return form
 }
 
 func appendJSONField[T any](form []string, key string, value []T) []string {
@@ -707,26 +693,6 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 	return &slidetypes.SendMediaResponse{Message: msg}, nil
 }
 
-func sendItemForm(session *types.InstagramNativeSession, req *directtypes.SendMediaRequest) url.Values {
-	form := url.Values{
-		"action":               {"send_item"},
-		"thread_ids":           {"[" + req.ThreadID + "]"},
-		"client_context":       {req.ClientContext},
-		"offline_threading_id": {req.ClientContext},
-		"mutation_token":       {req.ClientContext},
-		"device_id":            {session.Device.AndroidDeviceID},
-		"send_attribution":     {"inbox"},
-	}
-	if req.ReplyTo != nil {
-		form.Set("replied_to_client_context", req.ReplyTo.ClientContext)
-		form.Set("replied_to_action_source", "long_press")
-		form.Set("replied_to_item_id", req.ReplyTo.ItemID)
-		form.Set("replied_to_target_type", req.ReplyTo.ItemType)
-		form.Set("replied_to_user_id", req.ReplyToUserID)
-	}
-	return form
-}
-
 func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMediaRequest) (*slidetypes.SendMediaResponse, error) {
 	session := c.GetInstagramNativeSession()
 	if session == nil {
@@ -734,54 +700,87 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 	}
 	uploadID := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	var namespace, path, itemType string
-	var form url.Values
 	headers := map[string]string{}
 	switch {
-	case req.VoiceWaveform != nil:
+	case len(req.Waveform) > 0:
 		namespace, path, itemType = "messenger_audio", "voice_attachment/", "voice_media"
 		headers["audio_type"] = "FILE_ATTACHMENT"
-		amplitudes := make([]string, len(req.VoiceWaveform.Amplitudes))
-		for i, amp := range req.VoiceWaveform.Amplitudes {
-			amplitudes[i] = javaFloatString(amp)
-		}
-		form = sendItemForm(session, req)
-		form.Set("upload_id", uploadID)
-		form.Set("waveform", "["+strings.Join(amplitudes, ",")+"]")
-		form.Set("waveform_sampling_frequency_hz", strconv.Itoa(req.VoiceWaveform.SamplingFrequency))
-	case strings.HasPrefix(req.MimeType, "image/") || strings.HasPrefix(req.MimeType, "video/"):
-		itemType = "media"
-		form = sendItemForm(session, req)
-		form.Set("meta_gallery_media_info", "[]")
-		form.Set("is_duplicate_attachment", "false")
-		if strings.HasPrefix(req.MimeType, "video/") {
-			namespace, path = "messenger_video", "video_attachment/"
-			headers["video_type"] = "FILE_ATTACHMENT"
-			form.Set("video_result", "")
-		} else {
-			namespace, path = "messenger_image", "photo_attachment/"
-			headers["image_type"] = "FILE_ATTACHMENT"
-			headers["X-Instagram-Rupload-Params"] = `{"is_optimistic_upload":"true"}`
-			form.Set("allow_full_aspect_ratio", "true")
-			if req.MimeType == "image/gif" {
-				itemType = "animated_media"
-			}
+	case !req.IsFile && strings.HasPrefix(req.MimeType, "video/"):
+		namespace, path, itemType = "messenger_video", "video_attachment/", "media"
+		headers["video_type"] = "FILE_ATTACHMENT"
+	case !req.IsFile && strings.HasPrefix(req.MimeType, "image/"):
+		namespace, path, itemType = "messenger_image", "photo_attachment/", "media"
+		headers["image_type"] = "FILE_ATTACHMENT"
+		headers["X-Instagram-Rupload-Params"] = `{"is_optimistic_upload":"true"}`
+		if req.MimeType == "image/gif" {
+			itemType = "animated_media"
 		}
 	default:
 		namespace, path, itemType = "messenger_file", "file_attachment/", "media"
 		headers["file_type"] = "FILE_ATTACHMENT"
-		headers["x-entity-name"] = req.FileName
-		form = url.Values{
-			"thread_id":        {req.ThreadID},
-			"mutation_token":   {req.ClientContext},
-			"send_attribution": {"inbox"},
-		}
+		headers["x-entity-name"] = strings.Map(func(r rune) rune {
+			if r < ' ' || r == 0x7f {
+				return -1
+			}
+			return r
+		}, req.FileName)
 	}
 	attachmentFBID, err := c.uploadNativeMedia(ctx, uploadID, namespace, req.Data, req.MimeType, headers)
 	if err != nil {
 		return nil, err
 	}
-	form.Set("attachment_fbid", attachmentFBID)
-	body, err := c.makeNativeFormRequest(ctx, session, "direct_v2/threads/broadcast/"+path, form)
+	var form []string
+	switch path {
+	case "file_attachment/":
+		form = []string{
+			"thread_id", req.ThreadID,
+			"send_attribution", "inbox",
+			"attachment_fbid", attachmentFBID,
+			"mutation_token", req.ClientContext,
+			"_uuid", session.Device.DeviceID,
+		}
+	case "voice_attachment/":
+		waveform, _ := json.Marshal(req.Waveform)
+		form = []string{
+			"action", "send_item",
+			"thread_ids", "[" + req.ThreadID + "]",
+			"send_attribution", "inbox",
+			"client_context", req.ClientContext,
+			"attachment_fbid", attachmentFBID,
+			"device_id", session.Device.AndroidDeviceID,
+			"mutation_token", req.ClientContext,
+			"_uuid", session.Device.DeviceID,
+			"waveform", string(waveform),
+			"waveform_sampling_frequency_hz", strconv.Itoa(req.WaveformFrequency),
+			"upload_id", uploadID,
+			"offline_threading_id", req.ClientContext,
+		}
+		form = appendReplyFields(form, req.ReplyTo, req.ReplyToUserID)
+	default:
+		form = []string{
+			"action", "send_item",
+			"thread_ids", "[" + req.ThreadID + "]",
+			"send_attribution", "inbox",
+			"client_context", req.ClientContext,
+			"is_duplicate_attachment", "false",
+			"attachment_fbid", attachmentFBID,
+			"meta_gallery_media_info", "[]",
+		}
+		if path == "video_attachment/" {
+			form = append(form, "video_result", "")
+		}
+		form = append(form,
+			"device_id", session.Device.AndroidDeviceID,
+			"mutation_token", req.ClientContext,
+			"_uuid", session.Device.DeviceID,
+		)
+		if path == "photo_attachment/" {
+			form = append(form, "allow_full_aspect_ratio", "true")
+		}
+		form = append(form, "offline_threading_id", req.ClientContext)
+		form = appendReplyFields(form, req.ReplyTo, req.ReplyToUserID)
+	}
+	body, err := c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/"+path, orderedQuery(form...))
 	if err != nil {
 		return nil, fmt.Errorf("failed to send media: %w", err)
 	}
@@ -790,14 +789,6 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 		return nil, fmt.Errorf("failed to parse media send response: %w", err)
 	}
 	return &slidetypes.SendMediaResponse{Message: msg}, nil
-}
-
-func javaFloatString(f float64) string {
-	str := strconv.FormatFloat(f, 'f', -1, 32)
-	if !strings.Contains(str, ".") {
-		str += ".0"
-	}
-	return str
 }
 
 func (c *Client) uploadNativeMedia(ctx context.Context, uploadID, namespace string, data []byte, mimeType string, extraHeaders map[string]string) (string, error) {
@@ -812,7 +803,7 @@ func (c *Client) uploadNativeMedia(ctx context.Context, uploadID, namespace stri
 	for key, value := range extraHeaders {
 		headers.Set(key, value)
 	}
-	resp, body, err := c.http.MakeRequest(ctx, "https://rupload.facebook.com/"+namespace+"/"+entityName, http.MethodPost, headers, data, types.NONE)
+	resp, body, err := c.http.MakeUploadRequest(ctx, "https://rupload.facebook.com/"+namespace+"/"+entityName, headers, data)
 	if err != nil {
 		c.checkResponseError(err)
 		return "", fmt.Errorf("failed to upload media: %w", err)

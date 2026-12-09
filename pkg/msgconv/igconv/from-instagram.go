@@ -113,6 +113,12 @@ func (mc *MessageConverter) ToMatrix(
 			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "audio", i, mc.audioReuploadParams(att)))
 		}
 	case *slidetypes.MessageContentFile:
+		if att := content.Attachment; att.AttachmentCDNURL == "" && att.IGFallbackURL != "" {
+			var err error
+			if att.AttachmentCDNURL, err = client.FetchMediaFallback(ctx, att.IGFallbackURL); err != nil {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch file through its fallback URL")
+			}
+		}
 		params := mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeFile)
 		params.FileName = content.FileName
 		cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "file", 0, params))

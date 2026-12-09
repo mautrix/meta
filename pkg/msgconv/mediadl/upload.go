@@ -77,14 +77,18 @@ func VoiceWaveform(content *event.MessageEventContent) *httpclient.WaveformData 
 	if content.MSC3245Voice == nil {
 		return nil
 	}
-	return makeWaveformData(GetAudioInfo(content))
+	waveform, duration := GetAudioInfo(content)
+	if len(waveform) == 0 {
+		return nil
+	}
+	return makeRUploadWaveformData(waveform, duration)
 }
 
 const MaxGIFDimension = 2048
 
 var gifScaleFilter = fmt.Sprintf("scale=%[1]d:%[1]d:force_original_aspect_ratio=decrease:flags=lanczos", MaxGIFDimension)
 
-func downscaleGIF(ctx context.Context, data []byte) ([]byte, error) {
+func DownscaleGIF(ctx context.Context, data []byte) ([]byte, error) {
 	cfg, err := gif.DecodeConfig(bytes.NewReader(data))
 	if err != nil || max(cfg.Width, cfg.Height) <= MaxGIFDimension || !ffmpeg.Supported() {
 		return data, nil
@@ -190,7 +194,7 @@ func ReuploadFileToMeta(
 		mime = http.DetectContentType(data)
 	}
 	if mime == "image/gif" {
-		data, err = downscaleGIF(ctx, data)
+		data, err = DownscaleGIF(ctx, data)
 		if err != nil {
 			return 0, fmt.Errorf("%w (downscale gif): %w", bridgev2.ErrMediaConvertFailed, err)
 		}
