@@ -447,10 +447,13 @@ func (m *MetaNativeLogin) selectWebTwoFactorMethod(ctx context.Context, method s
 		if httpclient.IsClientHTTPError(err) || errors.Is(err, instameow.ErrInstagramWebCheckpointRequestFailed) {
 			m.User.Log.Warn().Err(err).Msg("Instagram web two-factor method switch failed on the client")
 			return instagramWebTwoFactorStep(m.webTwoFactor, msgStepCredentialsRetryInstructions.Message()), nil
-		} else if errors.Is(err, httpclient.ErrRateLimited) {
-			return nil, loginerrors.WithMessage(loginerrors.RateLimited, "Instagram is temporarily limiting verification attempts. Wait a while before starting a new login.")
+		} else if errors.Is(err, httpclient.ErrAccountSuspended) {
+			return nil, loginerrors.AccountSuspended
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		return nil, wrapInstagramRespError(fmt.Errorf("failed to switch Instagram web two-factor method: %w", err))
+		m.User.Log.Warn().Err(err).Str("challenge_type", method).Msg("Failed to send Instagram web two-factor code")
+		return instagramWebTwoFactorStep(m.webTwoFactor, msgStepTwoFactorSendFailedInstructions.Message()), nil
 	}
 	m.webTwoFactor = challenge
 	return instagramWebTwoFactorStep(challenge, l10n.Message{}), nil

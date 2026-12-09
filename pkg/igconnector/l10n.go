@@ -50,6 +50,7 @@ var (
 	msgStepTwoFactorResentInstructions        = L.Define("login.step.instagram.web_two_factor_resent.instructions", "Instagram rejected that code. A fresh SMS code was requested. Enter it when it arrives.")
 	msgStepTwoFactorRejectedInstructions      = L.Define("login.step.instagram.web_two_factor_rejected.instructions", "Instagram did not accept that code. Check that it is the latest code from Instagram, then try again.")
 	msgStepTwoFactorMethodInstructions        = L.Define("login.step.instagram.web_two_factor_method.instructions", "Choose how you want to get your Instagram verification code.")
+	msgStepTwoFactorSendFailedInstructions    = L.Define("login.step.instagram.web_two_factor_send_failed.instructions", "Instagram couldn't send a code that way right now. Choose another method or try again later.")
 	msgFieldTwoFactorMethodName               = L.Define("login.field.instagram.verification_method.name", "Verification method")
 	msgFieldTwoFactorMethodOptionTOTP         = L.Define("login.field.instagram.verification_method.option.totp", "Authentication app")
 	msgFieldTwoFactorMethodOptionSMS          = L.Define("login.field.instagram.verification_method.option.sms", "Text message")
