@@ -49,7 +49,7 @@ var nativeMailboxProcedures = map[int64]*nativeMailboxProcedure{
 	2917688784008883606: {
 		table:   "LSInsertBlobAttachment",
 		params:  "3-n,1-n,0-nn,3-n,3-n,1-n,3-n,3-n,3-n,3-n,1-n,3-n,1-n,3-n,0-n,0-n,1-n,3-n,3-n,3-n,1-n,3-n,1-n,0-nn,3-n,0-n,3-n,0-n,0-nn,1-nn,0-nn,0-nn,3-n,1-nn,3-nn,3-n,3-nn,0-nn,0-n,0-n,3-n,3-n,3-n,3-n,1-n,1-nn,0-n,0-n,3-n,3-n,3-n,1-n,0-n,3-n,3-n,0-n,3-n,3-n,3-n,3-n,3-n,1-n,0-n,0-n,3-n,0-n,3-n,3-n,0-n,2-n,0-nn",
-		indexes: []int16{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, -1, -1, 27, -1, 29, -1, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, -1, -1, 44, -1, -1, -1, -1, 46, 47, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 48},
+		indexes: []int16{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, -1, -1, 27, -1, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, -1, -1, 44, -1, -1, -1, -1, 46, 47, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 48},
 	},
 	7082282369694001792: {
 		table:   "LSInsertNewMessageRange",
@@ -130,6 +130,7 @@ var nativeMailboxSequenceProcedure = &nativeMailboxProcedure{params: "1-nn,1-n,0
 var nativeMailboxIgnoredProcedures = map[int64]string{
 	6639924097096004198: "appendDataTraceAddon",
 	8287474598008557581: "assertViewerUserID",
+	4382383019900726566: "blobAttachmentNativeCallback",
 	4143676051545072652: "checkAuthoritativeMessageExists",
 	7065447627657592675: "clearPinnedMessages",
 	2474792486067453424: "countRecentAttachmentsWithFbid",
