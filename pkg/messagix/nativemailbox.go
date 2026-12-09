@@ -28,6 +28,7 @@ const (
 	nativeMailboxStepTimeout  = 30 * time.Second
 	nativeMailboxMaxBackoff   = 5 * time.Minute
 	nativeMailboxStableAfter  = 5 * time.Minute
+	nativeMailboxPushWindow   = 3 * time.Second
 	nativeMailboxResnapParams = `{"bloks_version":"b8294ead91549c7c4c09ca35bbe02e6743aa5dc1c4a039cfac8c262df0f9f1d0","full_height":2560,"full_width":1600,"gif_mime_type":"image/gif","graphql_doc_id":"26090498395391582247978222509","graphql_variables":"{\"enable_tpq_dff_payloads\":true,\"enable_new_message_payloads\":false,\"enable_new_group_thread_payloads\":false,\"enable_unphased_deltas\":false,\"enable_folder_thread_lists\":false}","is_delta_message_delivery_processing_enabled":false,"is_total_message_visibility_enabled":true,"is_unified_message_query":true,"locale":"en_US","mdcore_features":{"mdcore_variant":"THREAD_SETTINGS_UI","only_send_subscription_callback":false,"resnapshot_immediately":false,"should_suppress_mps_handled_deltas":true},"mi_sot_group_feature_admin_messages_enabled":false,"preview_height":960,"preview_width":720,"scale":1.75,"snapshot_graphql_client_doc_id":null,"snapshot_graphql_variables":null,"sticker_height":768,"sticker_width":480,"xma_blob_rollout_status":0}`
 )
 
@@ -59,6 +60,8 @@ type nativeMailboxState struct {
 	requestID  atomic.Uint32
 	bumpSeen   atomic.Bool
 	bump       chan struct{}
+	lastPush   atomic.Int64
+	lastGap    atomic.Int64
 }
 
 func (s *nativeMailboxState) noteSequenceBump() {
@@ -67,6 +70,23 @@ func (s *nativeMailboxState) noteSequenceBump() {
 	case s.bump <- struct{}{}:
 	default:
 	}
+}
+
+func (s *nativeMailboxState) notePush(covered bool) {
+	now := time.Now().UnixNano()
+	s.lastPush.Store(now)
+	if !covered {
+		s.lastGap.Store(now)
+	}
+}
+
+func (s *nativeMailboxState) gapSince(since time.Time) string {
+	if s.lastPush.Load() < since.UnixNano() {
+		return "no native mailbox push"
+	} else if s.lastGap.Load() >= since.UnixNano() {
+		return "native mailbox push not covered"
+	}
+	return ""
 }
 
 func (s *nativeMailboxState) getCursor() (cursor, sentinel string) {
@@ -301,10 +321,13 @@ func (conn *nativeMailboxConn) bootstrap(ctx context.Context, s *dgw.Socket) (cu
 		return "", "", err
 	}
 	resnapStep.end(ctx)
-	if cursor, err = conn.c.handleNativeMailboxPayload(ctx, payload); err != nil {
+	var covered bool
+	if cursor, covered, err = conn.c.handleNativeMailboxPayload(ctx, payload); err != nil {
 		return "", "", fmt.Errorf("native mailbox resnapshot response: %w", err)
 	} else if cursor == "" || cursor == sentinel {
 		return "", "", errors.New("native mailbox resnapshot didn't return a new cursor")
+	} else if !covered {
+		conn.c.scheduleMailboxResnapshot(ctx)
 	}
 	return cursor, sentinel, nil
 }
@@ -324,14 +347,17 @@ func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fat
 	liveStep := newNativeMailboxStep("live")
 	err := conn.open(ctx, s, liveStep, cursor, nil, func(ctx context.Context, frame []byte) error {
 		n := frames.Add(1)
-		next, err := conn.c.handleNativeMailboxFrame(ctx, frame)
+		next, covered, err := conn.c.handleNativeMailboxFrame(ctx, frame)
 		if err != nil {
+			state.notePush(false)
 			zerolog.Ctx(ctx).Warn().Err(err).Int64("frame", n).Msg("Failed to handle native mailbox frame")
 			return nil
 		}
 		if next == "" {
 			return nil
-		} else if n == 1 && next == sentinel {
+		}
+		state.notePush(covered)
+		if n == 1 && next == sentinel {
 			state.setCursor("", "")
 			fatalError(errors.New("native mailbox cursor was rejected"))
 			return nil
