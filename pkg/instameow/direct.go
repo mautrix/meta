@@ -737,7 +737,7 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 			form.Set("allow_full_aspect_ratio", "true")
 		}
 	default:
-		namespace, path, itemType = "messenger_file", "file_attachment/", "file"
+		namespace, path, itemType = "messenger_file", "file_attachment/", "media"
 		headers["file_type"] = "FILE_ATTACHMENT"
 		headers["x-entity-name"] = req.FileName
 		form = url.Values{
