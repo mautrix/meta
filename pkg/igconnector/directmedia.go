@@ -38,6 +38,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/mediaproxy"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -181,7 +182,7 @@ func (ic *IGConnector) refreshMediaURL(
 		return refreshedURL, nil
 	} else if mediaInfo.Type == metaid.DirectMediaTypeMetaXMA {
 		return "", fmt.Errorf("can't refresh blob media for XMA type")
-	} else if info.FallbackURL != "" && client.Client.HasNativeSession() {
+	} else if strings.HasPrefix(info.FallbackURL, instameow.NativeMediaFallbackURL) && client.Client.HasNativeSession() {
 		refreshedURL, err := client.Client.FetchMediaFallback(ctx, info.FallbackURL)
 		if err == nil {
 			info.URL = refreshedURL

@@ -128,14 +128,13 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	if c == nil {
 		return nil, ErrClientIsNil
 	}
-	reqURL := fmt.Sprintf(c.GetEndpoint("media_info"), mediaID)
+	var reqURL string
 	var h http.Header
 	if c.HasNativeSession() {
 		path := fmt.Sprintf("media/%s/info/", url.PathEscape(mediaID))
-		reqURL = instagramMobileAPIBase + path
-		h = c.nativeAPIHeaders(path)
+		reqURL, h = instagramMobileAPIBase+path, c.nativeAPIHeaders(path)
 	} else {
-		h = c.webMediaInfoHeaders(mediaShortcode)
+		reqURL, h = fmt.Sprintf(c.GetEndpoint("media_info"), mediaID), c.webMediaInfoHeaders(mediaShortcode)
 	}
 
 	resp, respBody, err := c.http.MakeRequest(ctx, reqURL, http.MethodGet, h, nil, types.NONE)

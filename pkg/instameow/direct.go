@@ -491,6 +491,8 @@ func (c *Client) uploadNativeMedia(ctx context.Context, uploadID, namespace stri
 	return strconv.FormatInt(result.MediaID, 10), nil
 }
 
+const NativeMediaFallbackURL = "https://i.instagram.com/api/v1/direct_v2/media_fallback/"
+
 func (c *Client) FetchMediaFallback(ctx context.Context, fallbackURL string) (string, error) {
 	resp, _, err := c.http.MakeRequestOnceNoRedirect(ctx, fallbackURL, http.MethodGet, c.instagramAccountManagerHeaders(), nil, types.NONE)
 	if err != nil {
