@@ -368,10 +368,7 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 		return &slidetypes.MessageContentText{TextBody: item.Reaction}
 	case "placeholder", "expired_placeholder":
 		if ph := cmp.Or(item.Placeholder, item.ExpiredPlaceholder); ph != nil {
-			return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
-				TitleText:       ph.Title,
-				CaptionBodyText: ph.Message,
-			}}
+			return ph.toSlide()
 		}
 	case "profile":
 		if item.Profile != nil && item.Profile.Username != "" {
@@ -418,9 +415,18 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 		}
 		if xma != nil {
 			return &slidetypes.MessageContentXMA{XMA: xma.toSlide(item), XMATextBody: item.Text}
+		} else if item.Placeholder != nil {
+			return item.Placeholder.toSlide()
 		}
 	}
 	return nil
+}
+
+func (ph *Placeholder) toSlide() *slidetypes.MessageContentXMA {
+	return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
+		TitleText:       ph.Title,
+		CaptionBodyText: ph.Message,
+	}}
 }
 
 func (vm *VisualMedia) viewMode() slidetypes.RavenViewMode {
@@ -477,22 +483,22 @@ func (v *Version) attachment() *slidetypes.Attachment {
 var xmaItemTypes = []string{
 	"xma_media_share", "xma_clip", "xma_story_share", "xma_reel_share", "xma_reel_mention", "xma_profile", "xma_link",
 	"xma_live_viewer_invite", "xma_product_share", "xma_felix_share", "xma_ar_effect", "generic_xma", "generic_template",
-	"hscroll_share", "ig_rooms_xma", "location_share_xma", "comment_reshare", "reels_audio_share", "music", "ig_ai_music_clip",
+	"hscroll_share", "ig_rooms_xma", "location_share_xma", "reels_audio_share", "music", "ig_ai_music_clip",
 	"shop_share", "shops_collection_share", "collections_share", "public_collections_share", "appointment_booking",
 	"book_now_link_share", "p2p_payment", "p2b_order", "fbpay_referral", "fundraiser", "info_center", "info_center_fact",
 	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker",
 }
 
 var ignoredItemTypes = []string{
-	"e2ee_notice", "encrypted", "instamadillo_action_log", "opaque_message", "null_state", "generic_fallback", "stack",
+	"e2ee_notice", "instamadillo_action_log", "opaque_message", "null_state", "generic_fallback", "stack",
 	"permish_transparency_notice", "avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction",
-	"story_share", "status_reply", "note_reply", "comment_mention", "media_mention", "clips_mention", "clips_preview_share",
-	"comment_reshare", "repost_reply", "repost_share", "wall_post_reply", "friend_map_presence_reply", "profile_card",
+	"note_reply", "media_mention", "clips_mention", "clips_preview_share",
+	"comment_reshare", "repost_reply", "wall_post_reply", "profile_card",
 	"receiver_profile_card", "direct_headmoji", "selfie_sticker", "viewer_avatar_sticker", "cutout_sticker", "ify_content",
 	"ai_group_activity", "ai_agent_screenshot", "blend_invite", "invite_contact", "collaborator_invite",
 	"collab_post_invite_coauthor", "collab_post_coauthor_accept", "channel_invite_link", "channel_challenge",
-	"channel_screenshot_and_invite_link", "thread_share_link", "guide_share", "daily_prompt", "direct_daily_snapshot",
-	"faceswap_share", "faceswap_share_xma", "interop_permanent_media_list", "xma_meta_ai_app_upsell",
+	"channel_screenshot_and_invite_link", "thread_share_link", "daily_prompt", "direct_daily_snapshot",
+	"faceswap_share", "faceswap_share_xma", "interop_permanent_media_list",
 }
 
 func (item *Item) Ignored() bool {
