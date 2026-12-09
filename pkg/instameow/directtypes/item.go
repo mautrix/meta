@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 	"time"
@@ -111,6 +112,10 @@ func (list *PandoMessageList) Parse() (items []*Item, olderCursor string, err er
 	return items, olderCursor, nil
 }
 
+func ItemIDAt(ts time.Time) string {
+	return new(big.Int).Lsh(big.NewInt(ts.UnixMilli()*1000), 64).String()
+}
+
 func ItemUserPKs(items []*Item) []int64 {
 	var pks []int64
 	for _, item := range items {
@@ -144,7 +149,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 	}
 	msg.Content.Content = item.slideContent()
 	if msg.Content.Content == nil {
-		return nil
+		msg.Content.Content = slidetypes.MessageContentUnknown{"item_type": item.ItemType}
 	}
 	for _, entity := range item.MentionedEntities {
 		if fbid, _ := strconv.ParseInt(entity.FBID, 10, 64); fbid != 0 && entity.InteropUserType == 0 {
