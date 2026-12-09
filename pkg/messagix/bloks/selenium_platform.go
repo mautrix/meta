@@ -229,7 +229,7 @@ func (profile browserPlatformProfile) finishCodeSubmission(
 	expectedState BrowserState,
 	actionRPCCountBefore uint64,
 ) {
-	if !profile.isInstagram || browser.State != expectedState {
+	if !profile.isInstagram || browser.State != expectedState || !browser.LastError.IsZero() {
 		return
 	}
 	if browser.ActionRPCCount == actionRPCCountBefore {

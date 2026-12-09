@@ -21,6 +21,10 @@ type CheckpointError struct {
 	error
 }
 
+type UserFacingError struct {
+	error
+}
+
 type InterpBridge struct {
 	DeviceID               string
 	FamilyDeviceID         string
@@ -1869,7 +1873,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, UserFacingError{fmt.Errorf("%s", msg)}
 	case "bk.action.callback.Apply":
 		if len(call.Args) < 1 {
 			return nil, fmt.Errorf("callback.Apply needs a callback")
@@ -1912,7 +1916,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, UserFacingError{fmt.Errorf("%s", msg)}
 	case "bk.action.navigation.OpenUrl", "bk.action.navigation.OpenUrlV2", "bk.action.OpenUniversalLink":
 		// V2 has a second argument which is always null in the flows we see,
 		// presumably some kind of navigation options.
