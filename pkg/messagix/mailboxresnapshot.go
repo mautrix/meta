@@ -105,13 +105,24 @@ func filterTableThreads(tbl *table.LSTable, threads map[int64]struct{}) {
 	}
 }
 
-func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
-	if !c.configs.MessengerOpenWrite {
-		return
+func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTable) {
+	c.nativeMailbox.noteSequenceBump()
+	if c.mailboxResnapshot.isEcho(tbl) {
+		zerolog.Ctx(ctx).Debug().Msg("Ignoring mailbox sequence bump caused by resubscribing")
 	} else if c.nativeMailboxLive() {
-		zerolog.Ctx(ctx).Debug().Msg("Not resnapshotting mailbox, the native mailbox stream is live")
-		return
+		since := time.Now().Add(-nativeMailboxPushWindow)
+		time.AfterFunc(nativeMailboxPushWindow, func() {
+			if gap := c.nativeMailbox.gapSince(since); gap != "" {
+				zerolog.Ctx(ctx).Debug().Str("gap", gap).Msg("Native mailbox didn't cover sequence bump")
+				c.scheduleMailboxResnapshot(ctx)
+			}
+		})
+	} else if c.configs.MessengerOpenWrite {
+		c.scheduleMailboxResnapshot(ctx)
 	}
+}
+
+func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 	c.mailboxResnapshot.Lock()
 	defer c.mailboxResnapshot.Unlock()
 	if c.mailboxResnapshot.pending {

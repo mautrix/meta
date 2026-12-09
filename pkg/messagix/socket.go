@@ -66,7 +66,9 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 
 	if reconnect {
 		c.HandleEvent(ctx, &ReconnectedEvent{})
-		c.scheduleMailboxResnapshot(ctx)
+		if c.configs.MessengerOpenWrite {
+			c.scheduleMailboxResnapshot(ctx)
+		}
 	} else {
 		c.HandleEvent(ctx, &ConnectedEvent{})
 	}
@@ -161,16 +163,8 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 	} else {
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
-		isBump := isSequenceOnlyMailboxTransaction(tbl)
-		if isBump {
-			c.nativeMailbox.noteSequenceBump()
-		}
-		if c.configs.MessengerOpenWrite && isBump {
-			if c.mailboxResnapshot.isEcho(tbl) {
-				zerolog.Ctx(ctx).Debug().Msg("Ignoring mailbox sequence bump caused by resubscribing")
-			} else {
-				c.scheduleMailboxResnapshot(ctx)
-			}
+		if isSequenceOnlyMailboxTransaction(tbl) {
+			c.handleMailboxSequenceBump(ctx, tbl)
 		}
 	}
 	return nil

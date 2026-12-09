@@ -100,7 +100,12 @@ type nativeMailboxPush struct {
 	calls      []nativeMailboxCall
 	procedures []int64
 	unresolved []int64
+	unknown    []int64
 	nextCursor string
+}
+
+func (push *nativeMailboxPush) complete() bool {
+	return len(push.unresolved) == 0 && len(push.unknown) == 0
 }
 
 func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
@@ -150,6 +155,8 @@ func parseNativeMailboxPush(payload []byte) (*nativeMailboxPush, error) {
 					} else {
 						push.unresolved = append(push.unresolved, id)
 					}
+				} else if _, ignored := nativeMailboxIgnoredProcedures[id]; !ignored && !slices.Contains(push.unknown, id) {
+					push.unknown = append(push.unknown, id)
 				}
 				frame = nil
 			}
@@ -259,31 +266,54 @@ func (push *nativeMailboxPush) table() (tbl *table.LSTable, rows int) {
 	return tbl, rows
 }
 
-func (c *Client) handleNativeMailboxFrame(ctx context.Context, frame []byte) (string, error) {
+func hasAdminMessage(tbl *table.LSTable) bool {
+	for _, msg := range tbl.LSInsertMessage {
+		if msg.IsAdminMessage {
+			return true
+		}
+	}
+	for _, msg := range tbl.LSUpsertMessage {
+		if msg.IsAdminMessage {
+			return true
+		}
+	}
+	for _, msg := range tbl.LSDeleteThenInsertMessage {
+		if msg.IsAdminMessage {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) handleNativeMailboxFrame(ctx context.Context, frame []byte) (cursor string, covered bool, err error) {
 	resp, ok := parseNativeMailboxResponse(frame)
 	if !ok {
-		return "", errors.New("invalid native mailbox response")
+		return "", false, errors.New("invalid native mailbox response")
 	}
 	return c.handleNativeMailboxPayload(ctx, resp.PayloadBytes())
 }
 
-func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte) (string, error) {
+func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte) (cursor string, covered bool, err error) {
 	if len(payload) == 0 {
-		return "", nil
+		return "", true, nil
 	}
 	push, err := parseNativeMailboxPush(payload)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	tbl, rows := push.table()
+	complete := push.complete()
+	covered = complete && !hasAdminMessage(tbl)
 	zerolog.Ctx(ctx).Debug().
 		Int("payload_bytes", len(payload)).
 		Ints64("procedures", push.procedures).
 		Int("rows", rows).
 		Ints64("unresolved", push.unresolved).
+		Ints64("unknown", push.unknown).
+		Bool("covered", covered).
 		Msg("Received native mailbox push")
-	if rows > 0 {
+	if complete && rows > 0 {
 		c.HandleEvent(ctx, tbl)
 	}
-	return push.nextCursor, nil
+	return push.nextCursor, covered, nil
 }
