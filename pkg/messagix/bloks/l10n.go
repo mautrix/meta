@@ -74,6 +74,7 @@ var (
 	msgErrLoginRejected               = L.Define("login.error.login_rejected", "{service} rejected that login", l10n.WithComment("service is the network name, Facebook or Instagram"))
 	msgErrCaptchaRejected             = L.Define("login.error.captcha_rejected", "{service} rejected that captcha solution", l10n.WithComment("service is the network name, Facebook or Instagram"))
 	msgErrMFAMethodRejected           = L.Define("login.error.mfa_method_rejected", "{service} rejected that method", l10n.WithComment("service is the network name, Facebook or Instagram"))
+	msgErrSMSNotSent                  = L.Define("login.error.sms_not_sent", "{service} can't send a text message code right now", l10n.WithComment("service is the network name, Facebook or Instagram"))
 	msgErrCodeRejected                = L.Define("login.error.code_rejected", "{service} rejected that code", l10n.WithComment("service is the network name, Facebook or Instagram"))
 	msgErrCodeNotSent                 = L.Define("login.error.code_not_sent", "That code was not sent to {service}; please try again", l10n.WithComment("service is the network name, Facebook or Instagram"))
 	msgErrUsernameNotConnected        = L.Define("login.error.username_not_connected", "That username is not connected to a {service} account", l10n.WithComment("service is the network name, Facebook or Instagram"))

@@ -2007,6 +2007,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			chosenMethod = methodNames[0]
 		}
 		if chosenMethod == "" {
+			if b.PreviousState == StateSMSPage && b.LastError.IsZero() {
+				b.LastError = msgErrSMSNotSent.Render(l10n.Params{"service": b.profile.serviceName})
+			}
 			step = &bridgev2.LoginStep{
 				Type:   bridgev2.LoginStepTypeUserInput,
 				StepID: b.stepID("mfa_type"),
@@ -2292,14 +2295,26 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			_, err := b.CurrentPage.Interpreter.Evaluate(InterpBindThis(ctx, mount), &script.AST)
 			if err != nil {
 				if strings.Contains(err.Error(), "We can't send a code right now") {
-					return nil, b.profile.errors.NoSMSAvailable
+					btn := b.CurrentPage.
+						FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).
+						FindContainingButton()
+					if !b.MFACanGoBack || btn == nil {
+						return nil, b.profile.errors.NoSMSAvailable
+					}
+					log.Debug().Msg("SMS code couldn't be sent, opening the other two-factor methods")
+					if err = btn.TapButton(ctx, b.CurrentPage.Interpreter); err != nil {
+						return nil, fmt.Errorf("tapping try another way button: %w", err)
+					}
+					break
 				}
 				return nil, fmt.Errorf("sms on_mount script: %w", err)
 			}
 		}
 
 		// Running the on_mount handlers should have triggered a code to be sent.
-		b.State = StateSMSPageAfterSend
+		if b.State == StateSMSPage {
+			b.State = StateSMSPageAfterSend
+		}
 
 	case StateSilentCaptchaPage:
 		// This is handled the same way as the SMS page, it should
