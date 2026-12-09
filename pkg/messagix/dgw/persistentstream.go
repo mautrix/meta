@@ -228,3 +228,11 @@ func (s *PersistentStream) close(endOfData AnyEndOfDataFrame) {
 		s.onClose(endOfData.GetReason())
 	}
 }
+
+// EndData tells the server the client has finished with the stream.
+func (s *PersistentStream) EndData(ctx context.Context) error {
+	if s.closed.IsSet() {
+		return ErrAlreadyClosed
+	}
+	return writeFrames(ctx, s.conn, &EndOfDataFrame{StreamID: s.id})
+}

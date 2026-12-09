@@ -2,14 +2,13 @@ package messagix
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -19,21 +18,25 @@ import (
 	"github.com/rs/zerolog"
 
 	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
-	igthrift "go.mau.fi/mautrix-meta/pkg/instameow/thrift"
-	"go.mau.fi/mautrix-meta/pkg/instameow/thrift/mqttbypass"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
-// EXPERIMENT (not for merge): listen-only native db 1 subscription that logs frame sizes, to see
+// EXPERIMENT (not for merge): listen-only native db 1 subscription that logs push sizes, to see
 // whether the native Messenger Android protocol delivers open write content that web db 1 only bumps.
+//
+// Native db 1 rejects web cursors (it answers with a sentinel next cursor and never pushes), so the
+// probe bootstraps a native cursor like the app's resnapshot path: web cursor -> sentinel, then
+// sentinel + sync_params -> resnapshot with a native cursor, then a fresh stream with that cursor,
+// which gets live pushes.
 
 const (
-	nativeProbeURL       = "https://gateway.facebook.com/lightspeed"
-	nativeProbeBypassURL = "https://gateway.facebook.com/mqttbypass"
-	nativeProbeLSVersion = "29333564316281648"
+	nativeProbeURL         = "https://gateway.facebook.com/lightspeed"
+	nativeProbeLSVersion   = "29333564316281648"
+	nativeProbeSyncParams  = "{\"bloks_version\":\"b8294ead91549c7c4c09ca35bbe02e6743aa5dc1c4a039cfac8c262df0f9f1d0\",\"full_height\":2560,\"full_width\":1600,\"gif_mime_type\":\"image/gif\",\"graphql_doc_id\":\"26090498395391582247978222509\",\"graphql_variables\":\"{\\\"enable_tpq_dff_payloads\\\":true,\\\"enable_new_message_payloads\\\":false,\\\"enable_new_group_thread_payloads\\\":false,\\\"enable_unphased_deltas\\\":false,\\\"enable_folder_thread_lists\\\":false}\",\"is_delta_message_delivery_processing_enabled\":false,\"is_total_message_visibility_enabled\":true,\"is_unified_message_query\":true,\"locale\":\"en_US\",\"mdcore_features\":{\"mdcore_variant\":\"THREAD_SETTINGS_UI\",\"only_send_subscription_callback\":false,\"resnapshot_immediately\":false,\"should_suppress_mps_handled_deltas\":true},\"mi_sot_group_feature_admin_messages_enabled\":false,\"preview_height\":960,\"preview_width\":720,\"scale\":1.75,\"snapshot_graphql_client_doc_id\":null,\"snapshot_graphql_variables\":null,\"sticker_height\":768,\"sticker_width\":480,\"xma_blob_rollout_status\":0}"
+	nativeProbeStepTimeout = 30 * time.Second
 )
 
 type nativeProbeIdentity struct {
@@ -57,22 +60,11 @@ var (
 
 var nativeProbeDone sync.Map
 
-var nativeProbeCursorRegex = regexp.MustCompile(`HCx[A-Za-z0-9_-]{30,}`)
-
-const nativeProbeMaxFollowUps = 30
-
-var nativeProbeTopics = []string{
-	"/t_rtc", "/mercury", "/t_rtc_log", "/webrtc_response", "/delete_messages_notification", "/pp", "/webrtc",
-	"/quick_promotion_refresh", "/t_omnistore_sync_low_pri", "/get_media_resp", "/t_dr_response",
-	"/disable_presence_reporting", "/t_push", "/rs_resp", "/t_region_hint", "/video_rt_pipe_res",
-	"/orca_message_notifications", "/t_trace", "/sr_res", "/ls_resp", "/t_rtc_multi",
-}
-
 type nativeProbeQuery struct {
 	Database                 string  `json:"database"`
 	EpochID                  int64   `json:"epoch_id"`
 	Format                   string  `json:"format"`
-	LastAppliedCursor        *string `json:"last_applied_cursor"`
+	LastAppliedCursor        string  `json:"last_applied_cursor"`
 	NetworkEpochFailureCount string  `json:"network_epoch_failure_count"`
 	SyncParams               *string `json:"sync_params,omitempty"`
 	Version                  string  `json:"version"`
@@ -105,49 +97,100 @@ func (c *Client) startNativeProbe(ctx context.Context) {
 	go c.runNativeProbe(ctx, session, identity, userID)
 }
 
+type nativeProbeStep struct {
+	name   string
+	stream *dgw.PersistentStream
+	frames atomic.Int64
+	first  chan []byte
+	once   sync.Once
+	closed chan dgw.EndOfDataReason
+}
+
+func newNativeProbeStep(name string) *nativeProbeStep {
+	return &nativeProbeStep{name: name, first: make(chan []byte, 1), closed: make(chan dgw.EndOfDataReason, 1)}
+}
+
 func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSession, identity nativeProbeIdentity, userID int64) {
 	log := c.Logger.With().Str("socket", "native_probe").Logger()
 	ctx = log.WithContext(ctx)
-	cursor := c.syncManager.GetCursor(1)
-	if cursor == "" {
+	webCursor := c.syncManager.GetCursor(1)
+	if webCursor == "" {
 		log.Warn().Msg("Native probe: no db 1 cursor, not starting")
 		return
 	}
 	traceID := fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32())
 	regionHint := c.configs.BrowserConfigTable.MessengerWebRegion.Region
-	var frames, followUps atomic.Int64
-	var stream atomic.Pointer[dgw.PersistentStream]
-	var lastCursor atomic.Pointer[string]
-	lastCursor.Store(&cursor)
 	startedAt := time.Now()
-	makeRequest := func(requestID uint16, cursor string, failureCount string) ([]byte, string, error) {
-		var cursorPtr *string
-		switch os.Getenv("NATIVE_PROBE_CURSOR_MODE") {
-		case "null":
-		case "empty":
-			empty := ""
-			cursorPtr = &empty
-		case "env":
-			envCursor := os.Getenv("NATIVE_PROBE_CURSOR")
-			cursorPtr = &envCursor
-		default:
-			cursorPtr = &cursor
-		}
+	dumpDir := os.Getenv("NATIVE_PROBE_DUMP_DIR")
+	var requestID atomic.Uint32
+	requestID.Store(rand.Uint32N(30000))
+
+	open := func(ctx context.Context, s *dgw.Socket, step *nativeProbeStep, cursor string, syncParams *string) error {
 		payload, err := json.Marshal(&nativeProbeQuery{
 			Database:                 "1",
 			EpochID:                  methods.GenerateEpochID(),
 			Format:                   "flatbuffer",
-			LastAppliedCursor:        cursorPtr,
-			NetworkEpochFailureCount: failureCount,
-			SyncParams:               nativeProbeSyncParams(),
+			LastAppliedCursor:        cursor,
+			NetworkEpochFailureCount: "1",
+			SyncParams:               syncParams,
 			Version:                  nativeProbeLSVersion,
 		})
 		if err != nil {
-			return nil, "", err
+			return err
 		}
-		dataTraceID := strconv.FormatUint(uint64(rand.Uint32()), 10)
-		return marshalNativeProbeRequest(requestID, userID, dataTraceID, payload), dataTraceID, nil
+		params, err := json.Marshal(map[string]string{
+			"x-dgw-streamtraceid": strconv.FormatUint(uint64(rand.Uint32()), 10) + "_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
+		})
+		if err != nil {
+			return err
+		}
+		step.stream, err = s.EstablishStream(ctx, dgw.StreamInit{
+			Parameters:  params,
+			InitPayload: marshalNativeProbeRequest(uint16(requestID.Add(1)), userID, payload),
+			LogName:     "native db 1 probe " + step.name,
+			FrameHandler: func(ctx context.Context, frame []byte) error {
+				n := step.frames.Add(1)
+				evt := log.Info().Str("step", step.name).Int64("frame", n).Int("frame_bytes", len(frame))
+				resp, ok := parseNativeProbeResponse(frame)
+				if ok {
+					p := resp.PayloadBytes()
+					evt = evt.Uint16("request_id", resp.RequestId()).Int("payload_bytes", len(p))
+					if ops, err := countNativeProbeOps(p); err == nil {
+						evt = evt.Int("ops", ops)
+					}
+				}
+				evt.Msg("Native probe frame")
+				if dumpDir != "" {
+					_ = os.WriteFile(filepath.Join(dumpDir, fmt.Sprintf("%s-%d-%03d.bin", step.name, startedAt.Unix(), n)), frame, 0o600)
+				}
+				if ok {
+					step.once.Do(func() { step.first <- resp.PayloadBytes() })
+				}
+				return nil
+			},
+			OnClose: func(reason dgw.EndOfDataReason) {
+				log.Info().Str("step", step.name).Int("reason", int(reason)).Int64("frames", step.frames.Load()).Msg("Native probe stream closed")
+				select {
+				case step.closed <- reason:
+				default:
+				}
+			},
+		})
+		return err
 	}
+	waitFirst := func(ctx context.Context, step *nativeProbeStep) ([]byte, error) {
+		select {
+		case p := <-step.first:
+			return p, nil
+		case reason := <-step.closed:
+			return nil, fmt.Errorf("%s stream closed before responding (reason %d)", step.name, reason)
+		case <-time.After(nativeProbeStepTimeout):
+			return nil, fmt.Errorf("%s stream didn't respond in time", step.name)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
 	s := dgw.NewSocket(dgw.SocketOptions{
 		Log:      log,
 		Facebook: true,
@@ -159,73 +202,17 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 			},
 		},
 		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
-			initReq, dataTraceID, err := makeRequest(1, cursor, "0")
-			if err != nil {
-				return err
-			}
-			params, err := json.Marshal(map[string]string{
-				"x-dgw-streamtraceid": dataTraceID + "_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
-			})
-			if err != nil {
-				return err
-			}
-			st, err := s.EstablishStream(ctx, dgw.StreamInit{
-				Parameters:  params,
-				InitPayload: initReq,
-				LogName:     "native db 1 probe",
-				FrameHandler: func(ctx context.Context, frame []byte) error {
-					n := frames.Add(1)
-					evt := log.Info().Int64("frame", n).Int("frame_bytes", len(frame))
-					if resp, ok := parseNativeProbeResponse(frame); ok {
-						p := resp.PayloadBytes()
-						evt = evt.Uint16("request_id", resp.RequestId()).Int("payload_bytes", len(p)).
-							Str("payload_head", hex.EncodeToString(p[:min(len(p), 8)]))
-					}
-					evt.Msg("Native probe frame")
-					if dir := os.Getenv("NATIVE_PROBE_DUMP_DIR"); dir != "" {
-						_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("frame-%d-%03d.bin", startedAt.Unix(), n)), frame, 0o600)
-					}
-					next := nativeProbeCursorRegex.Find(frame)
-					if next == nil || string(next) == *lastCursor.Load() || followUps.Load() >= nativeProbeMaxFollowUps || os.Getenv("NATIVE_PROBE_NO_FOLLOWUP") == "1" {
-						return nil
-					}
-					nextCursor := string(next)
-					lastCursor.Store(&nextCursor)
-					num := followUps.Add(1)
-					go func() {
-						req, _, err := makeRequest(uint16(num+1), nextCursor, "0")
-						if err == nil {
-							var st *dgw.PersistentStream
-							for i := 0; i < 20 && st == nil; i++ {
-								if st = stream.Load(); st == nil {
-									time.Sleep(100 * time.Millisecond)
-								}
-							}
-							if st != nil {
-								err = st.SendData(ctx, req)
-							} else {
-								err = fmt.Errorf("stream not stored yet")
-							}
-						}
-						log.Info().Err(err).Int64("follow_up", num).Str("cursor", nextCursor).Msg("Native probe follow-up request")
-					}()
-					return nil
-				},
-				OnClose: func(reason dgw.EndOfDataReason) {
-					log.Warn().Int("reason", int(reason)).Int64("frames", frames.Load()).Msg("Native probe stream closed")
-					fatalError(fmt.Errorf("native probe stream closed (reason %d)", reason))
-				},
-			})
-			if err != nil {
-				return err
-			}
-			stream.Store(st)
-			log.Info().Str("cursor", cursor).Str("region_hint", regionHint).Msg("Native probe stream established")
+			go func() {
+				err := c.bootstrapNativeProbe(ctx, s, webCursor, open, waitFirst)
+				if err != nil && ctx.Err() == nil {
+					log.Warn().Err(err).Msg("Native probe bootstrap failed")
+					fatalError(err)
+				}
+			}()
 			return nil
 		},
 	})
-	log.Info().Str("app_id", identity.AppID).Msg("Starting native db 1 probe")
-	go c.runNativeProbeBypass(ctx, session, identity, userID, regionHint)
+	log.Info().Str("app_id", identity.AppID).Str("region_hint", regionHint).Msg("Starting native db 1 probe")
 	go func() {
 		<-ctx.Done()
 		s.Disconnect()
@@ -236,9 +223,62 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 	}
 	log.Warn().Err(err).
 		Bool("unauthorized", dgw.IsUnauthorized(err)).
-		Int64("frames", frames.Load()).
 		Dur("lifetime", time.Since(startedAt)).
 		Msg("Native probe ended, not reconnecting")
+}
+
+func (c *Client) bootstrapNativeProbe(
+	ctx context.Context,
+	s *dgw.Socket,
+	webCursor string,
+	open func(context.Context, *dgw.Socket, *nativeProbeStep, string, *string) error,
+	waitFirst func(context.Context, *nativeProbeStep) ([]byte, error),
+) error {
+	log := zerolog.Ctx(ctx)
+	sentinelStep := newNativeProbeStep("sentinel")
+	if err := open(ctx, s, sentinelStep, webCursor, nil); err != nil {
+		return fmt.Errorf("failed to open sentinel stream: %w", err)
+	}
+	p, err := waitFirst(ctx, sentinelStep)
+	if err != nil {
+		return err
+	}
+	sentinel, err := nativeProbeNextCursor(p)
+	if err != nil {
+		return fmt.Errorf("no next cursor in sentinel response: %w", err)
+	}
+	endNativeProbeStep(ctx, sentinelStep)
+	syncParams := nativeProbeSyncParams
+	resnapStep := newNativeProbeStep("resnapshot")
+	if err = open(ctx, s, resnapStep, sentinel, &syncParams); err != nil {
+		return fmt.Errorf("failed to open resnapshot stream: %w", err)
+	}
+	p, err = waitFirst(ctx, resnapStep)
+	if err != nil {
+		return err
+	}
+	nativeCursor, err := nativeProbeNextCursor(p)
+	if err != nil {
+		return fmt.Errorf("no next cursor in resnapshot: %w", err)
+	} else if nativeCursor == sentinel {
+		return errors.New("resnapshot returned the sentinel cursor again")
+	}
+	endNativeProbeStep(ctx, resnapStep)
+	liveStep := newNativeProbeStep("live")
+	if err = open(ctx, s, liveStep, nativeCursor, nil); err != nil {
+		return fmt.Errorf("failed to open live stream: %w", err)
+	}
+	log.Info().Msg("Native probe live stream opened")
+	return nil
+}
+
+func endNativeProbeStep(ctx context.Context, step *nativeProbeStep) {
+	if step.stream == nil {
+		return
+	}
+	if err := step.stream.EndData(ctx); err != nil && !errors.Is(err, dgw.ErrAlreadyClosed) {
+		zerolog.Ctx(ctx).Debug().Err(err).Str("step", step.name).Msg("Failed to end native probe stream")
+	}
 }
 
 func parseNativeProbeResponse(frame []byte) (resp *lightspeed.Response, ok bool) {
@@ -280,17 +320,15 @@ func nativeProbeHeaders(session *types.NativeSession, identity nativeProbeIdenti
 	return headers
 }
 
-func marshalNativeProbeRequest(requestID uint16, userID int64, dataTraceID string, payload []byte) []byte {
+func marshalNativeProbeRequest(requestID uint16, userID int64, payload []byte) []byte {
 	b := flatbuffers.NewBuilder(len(payload) + 64)
 	body := b.CreateByteString(payload)
-	traceID := b.CreateString(dataTraceID)
 	lightspeed.RequestStart(b)
 	lightspeed.RequestAddRequestId(b, requestID)
 	lightspeed.RequestAddRequestType(b, 2)
 	lightspeed.RequestAddPayload(b, body)
 	lightspeed.RequestAddUserId(b, userID)
 	lightspeed.RequestAddTransport(b, 3)
-	lightspeed.RequestAddDataTraceId(b, traceID)
 	b.Finish(lightspeed.RequestEnd(b))
 	return b.FinishedBytes()
 }
@@ -299,129 +337,201 @@ func logMailboxBump(ctx context.Context, echo bool) {
 	zerolog.Ctx(ctx).Debug().Bool("echo", echo).Msg("Received mailbox sequence bump")
 }
 
-func (c *Client) runNativeProbeBypass(ctx context.Context, session *types.NativeSession, identity nativeProbeIdentity, userID int64, regionHint string) {
-	log := c.Logger.With().Str("socket", "native_probe_bypass").Logger()
-	ctx = log.WithContext(ctx)
-	traceID := fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32())
-	var frames atomic.Int64
-	startedAt := time.Now()
-	s := dgw.NewSocket(dgw.SocketOptions{
-		Log:      log,
-		Facebook: true,
-		HTTPStream: &dgw.HTTPStreamOptions{
-			GetClient: c.http.GetHTTPClient,
-			URL:       nativeProbeBypassURL,
-			GetHeaders: func() (http.Header, error) {
-				h := nativeProbeHeaders(session, identity, userID, traceID, regionHint)
-				h.Set("X-Dgw-App-Stream-Group", "MqttBypass")
-				return h, nil
-			},
-		},
-		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
-			sessionID := int64(rand.Uint32())
-			appInfo, err := json.Marshal(map[string]any{
-				"a":   identity.UserAgent,
-				"aid": identity.AppID,
-				"app_specific_info": map[string]string{
-					"ls_fdid": session.FamilyDeviceID.String(),
-					"ls_sv":   nativeProbeLSVersion,
-				},
-				"chat_on":    1,
-				"cp":         33303,
-				"ct":         "",
-				"d":          session.DeviceID.String(),
-				"dc":         regionHint,
-				"ecp":        90,
-				"fg":         1,
-				"mqtt_sid":   sessionID,
-				"no_auto_fg": 1,
-				"pf":         "jz",
-				"st":         nativeProbeTopics,
-				"u":          userID,
-			})
-			if err != nil {
-				return err
-			}
-			appInfoString := string(appInfo)
-			payload, err := igthrift.Marshal(&mqttbypass.RequestPayload{
-				ConnectRequest: &mqttbypass.ConnectRequest{
-					SessionId:          sessionID,
-					ClientCapabilities: 33303,
-					UserAgent:          identity.UserAgent,
-					DeviceId:           session.DeviceID.String(),
-					FamilyDeviceId:     session.FamilyDeviceID.String(),
-					Subscription:       &mqttbypass.SubscribeRequest{Topics: nativeProbeTopics},
-					AppSpecificInfo:    &appInfoString,
-				},
-			})
-			if err != nil {
-				return err
-			}
-			params, err := json.Marshal(map[string]string{
-				"x-dgw-loggingid":           traceID,
-				"x-dgw-streamtraceid":       fmt.Sprintf("%d%d", rand.Uint32(), rand.Uint32()),
-				"x-dgw-issampledfortracing": "0",
-			})
-			if err != nil {
-				return err
-			}
-			_, err = s.EstablishStream(ctx, dgw.StreamInit{
-				Parameters:  params,
-				InitPayload: payload,
-				LogName:     "native mqttbypass probe",
-				FrameHandler: func(ctx context.Context, frame []byte) error {
-					n := frames.Add(1)
-					evt := log.Info().Int64("frame", n).Int("frame_bytes", len(frame))
-					var resp mqttbypass.ResponsePayload
-					if err := igthrift.Unmarshal(frame, &resp); err == nil {
-						if pub := resp.GetPublishResponse(); pub != nil {
-							evt = evt.Str("topic", pub.GetMqttTopic()).Int("payload_bytes", len(pub.GetPayload()))
-						} else if e := resp.GetErrorResponse(); e != nil {
-							evt = evt.Str("error_code", e.GetCode().String()).Str("error_message", e.GetMessage())
-						}
-					}
-					evt.Msg("Native bypass probe frame")
-					if dir := os.Getenv("NATIVE_PROBE_DUMP_DIR"); dir != "" {
-						_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("bypass-%d-%03d.bin", startedAt.Unix(), n)), frame, 0o600)
-					}
-					return nil
-				},
-				OnClose: func(reason dgw.EndOfDataReason) {
-					log.Warn().Int("reason", int(reason)).Int64("frames", frames.Load()).Msg("Native bypass probe stream closed")
-					fatalError(fmt.Errorf("native bypass probe stream closed (reason %d)", reason))
-				},
-			})
-			if err != nil {
-				return err
-			}
-			log.Info().Msg("Native bypass probe stream established")
-			return nil
-		},
-	})
-	go func() {
-		<-ctx.Done()
-		s.Disconnect()
-	}()
-	err := s.Connect(ctx)
-	if ctx.Err() != nil {
-		return
-	}
-	log.Warn().Err(err).
-		Bool("unauthorized", dgw.IsUnauthorized(err)).
-		Int64("frames", frames.Load()).
-		Dur("lifetime", time.Since(startedAt)).
-		Msg("Native bypass probe ended, not reconnecting")
+// Minimal Thrift compact walker for native datascript payloads:
+// {1: binary, 2: list<block{1: list<op{1: byte opcode, 2: list<arg union{1: i32, 2: i64, 3: binary, 6: json}>}>}>}
+
+type nativeProbeThrift struct {
+	b []byte
+	i int
 }
 
-func nativeProbeSyncParams() *string {
-	path := os.Getenv("NATIVE_PROBE_SYNC_PARAMS_FILE")
-	if path == "" {
-		return nil
+var errNativeProbeShort = errors.New("truncated thrift payload")
+
+func (t *nativeProbeThrift) byte() (byte, error) {
+	if t.i >= len(t.b) {
+		return 0, errNativeProbeShort
 	}
-	data, err := os.ReadFile(path)
+	v := t.b[t.i]
+	t.i++
+	return v, nil
+}
+
+func (t *nativeProbeThrift) varint() (uint64, error) {
+	var r uint64
+	var s uint
+	for {
+		b, err := t.byte()
+		if err != nil {
+			return 0, err
+		}
+		r |= uint64(b&0x7f) << s
+		if b&0x80 == 0 {
+			return r, nil
+		}
+		s += 7
+		if s > 63 {
+			return 0, errors.New("varint too long")
+		}
+	}
+}
+
+func (t *nativeProbeThrift) zigzag() (int64, error) {
+	v, err := t.varint()
+	return int64(v>>1) ^ -int64(v&1), err
+}
+
+// value decodes one value; structs become map[int16]any, lists []any, binary []byte, ints int64.
+func (t *nativeProbeThrift) value(typ byte, depth int) (any, error) {
+	if depth > 32 {
+		return nil, errors.New("thrift nesting too deep")
+	}
+	switch typ {
+	case 1, 2:
+		return typ == 1, nil
+	case 3:
+		b, err := t.byte()
+		return int64(b), err
+	case 4, 5, 6:
+		return t.zigzag()
+	case 7:
+		t.i += 8
+		if t.i > len(t.b) {
+			return nil, errNativeProbeShort
+		}
+		return nil, nil
+	case 8:
+		n, err := t.varint()
+		if err != nil {
+			return nil, err
+		}
+		if uint64(len(t.b)-t.i) < n {
+			return nil, errNativeProbeShort
+		}
+		v := t.b[t.i : t.i+int(n)]
+		t.i += int(n)
+		return v, nil
+	case 9, 10:
+		h, err := t.byte()
+		if err != nil {
+			return nil, err
+		}
+		n := uint64(h >> 4)
+		if n == 15 {
+			if n, err = t.varint(); err != nil {
+				return nil, err
+			}
+		}
+		if n > uint64(len(t.b)) {
+			return nil, errNativeProbeShort
+		}
+		out := make([]any, 0, n)
+		for range n {
+			v, err := t.value(h&0x0f, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	case 11:
+		n, err := t.varint()
+		if err != nil || n == 0 {
+			return nil, err
+		}
+		kv, err := t.byte()
+		if err != nil {
+			return nil, err
+		}
+		for range n {
+			if _, err = t.value(kv>>4, depth+1); err != nil {
+				return nil, err
+			}
+			if _, err = t.value(kv&0x0f, depth+1); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	case 12:
+		return t.structValue(depth + 1)
+	default:
+		return nil, fmt.Errorf("unknown thrift type %d", typ)
+	}
+}
+
+func (t *nativeProbeThrift) structValue(depth int) (map[int16]any, error) {
+	out := map[int16]any{}
+	var last int16
+	for {
+		h, err := t.byte()
+		if err != nil {
+			return nil, err
+		} else if h == 0 {
+			return out, nil
+		}
+		fid := last + int16(h>>4)
+		if h>>4 == 0 {
+			v, err := t.zigzag()
+			if err != nil {
+				return nil, err
+			}
+			fid = int16(v)
+		}
+		last = fid
+		v, err := t.value(h&0x0f, depth)
+		if err != nil {
+			return nil, err
+		}
+		out[fid] = v
+	}
+}
+
+func nativeProbeOps(payload []byte) ([]map[int16]any, error) {
+	t := &nativeProbeThrift{b: payload}
+	root, err := t.structValue(0)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	str := string(data)
-	return &str
+	blocks, _ := root[2].([]any)
+	var ops []map[int16]any
+	for _, blk := range blocks {
+		bm, _ := blk.(map[int16]any)
+		list, _ := bm[1].([]any)
+		for _, op := range list {
+			if om, ok := op.(map[int16]any); ok {
+				ops = append(ops, om)
+			}
+		}
+	}
+	return ops, nil
+}
+
+func countNativeProbeOps(payload []byte) (int, error) {
+	ops, err := nativeProbeOps(payload)
+	return len(ops), err
+}
+
+// nativeProbeNextCursor returns the string argument of the op 91 [2, cursor] (next cursor register).
+func nativeProbeNextCursor(payload []byte) (string, error) {
+	ops, err := nativeProbeOps(payload)
+	if err != nil {
+		return "", err
+	}
+	for _, op := range ops {
+		if code, _ := op[1].(int64); code != 91 {
+			continue
+		}
+		args, _ := op[2].([]any)
+		if len(args) < 2 {
+			continue
+		}
+		reg, _ := args[0].(map[int16]any)
+		val, _ := args[1].(map[int16]any)
+		if idx, _ := reg[1].(int64); idx != 2 {
+			continue
+		}
+		if cur, ok := val[3].([]byte); ok && len(cur) > 0 {
+			return string(cur), nil
+		}
+	}
+	return "", errors.New("op 91 [2, cursor] not found")
 }
