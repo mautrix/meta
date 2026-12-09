@@ -266,6 +266,22 @@ type threadPageVariables struct {
 	IGThreadID       string `json:"ig_thread_id"`
 }
 
+const threadPageInterval = 2 * time.Second
+
+func (c *Client) waitThreadPage(ctx context.Context) (done func(), err error) {
+	c.threadPageLock.Lock()
+	select {
+	case <-time.After(time.Until(c.lastThreadPage.Add(threadPageInterval))):
+	case <-ctx.Done():
+		c.threadPageLock.Unlock()
+		return nil, ctx.Err()
+	}
+	return func() {
+		c.lastThreadPage = time.Now()
+		c.threadPageLock.Unlock()
+	}, nil
+}
+
 func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID string) (items []*directtypes.Item, olderCursor string, err error) {
 	if !c.HasNativeSession() {
 		return nil, "", ErrNativeSessionMissing
@@ -274,6 +290,11 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID s
 	if seqID == 0 {
 		return nil, "", errors.New("no seq ID for thread page")
 	}
+	done, err := c.waitThreadPage(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer done()
 	body, err := c.makeIGraphQLRequest(ctx, "IGDirectGetThreadAndPaginatedMessageListQuery", "ig_direct_get_thread_and_messages", &threadPageVariables{
 		MinUQSeqID:       seqID,
 		MessageLimit:     20,
@@ -800,20 +821,6 @@ func (c *Client) uploadNativeMedia(ctx context.Context, uploadID, namespace stri
 	return strconv.FormatInt(result.MediaID, 10), nil
 }
 
-func (c *Client) FetchMediaFallback(ctx context.Context, fallbackURL string) (string, error) {
-	resp, _, err := c.http.MakeRequestOnceNoRedirect(ctx, fallbackURL, http.MethodGet, c.instagramAccountManagerHeaders(), nil, types.NONE)
-	if err != nil {
-		c.checkResponseError(err)
-		return "", fmt.Errorf("failed to fetch media fallback: %w", err)
-	}
-	c.updateNativeSession(ctx, resp)
-	location := resp.Header.Get("Location")
-	if resp.StatusCode != http.StatusFound || location == "" {
-		return "", fmt.Errorf("unexpected media fallback response %d", resp.StatusCode)
-	}
-	return location, nil
-}
-
 func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string, replay bool) error {
 	session := c.GetInstagramNativeSession()
 	if session == nil {
@@ -934,7 +941,7 @@ func (c *Client) CreateNativeGroupThread(ctx context.Context, clientContext stri
 	var thread directtypes.Thread
 	if err = json.Unmarshal(body, &thread); err != nil {
 		return nil, fmt.Errorf("failed to parse created group thread: %w", err)
-	} else if thread.ThreadID == "" || thread.MessagingThreadKey == 0 {
+	} else if thread.ThreadID == "" || thread.ThreadV2ID == "" || thread.MessagingThreadKey == 0 {
 		return nil, errors.New("created group thread has no thread IDs")
 	}
 	return &thread, nil
@@ -1004,8 +1011,22 @@ func (c *Client) FetchNativeThreadByParticipant(ctx context.Context, userID stri
 	var resp directtypes.ThreadResponse
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("failed to parse thread by participants: %w", err)
-	} else if resp.Thread != nil && (resp.Thread.ThreadID == "" || resp.Thread.MessagingThreadKey == 0) {
-		resp.Thread = nil
+	} else if resp.Thread != nil && (resp.Thread.ThreadID == "" || resp.Thread.ThreadV2ID == "" || resp.Thread.MessagingThreadKey == 0) {
+		return nil, fmt.Errorf("thread by participants has no thread IDs: %w", ErrThreadNotFound)
 	}
 	return &resp, nil
+}
+
+func (c *Client) FetchMediaFallback(ctx context.Context, fallbackURL string) (string, error) {
+	resp, _, err := c.http.MakeRequestOnceNoRedirect(ctx, fallbackURL, http.MethodGet, c.instagramAccountManagerHeaders(), nil, types.NONE)
+	if err != nil {
+		c.checkResponseError(err)
+		return "", fmt.Errorf("failed to fetch media fallback: %w", err)
+	}
+	c.updateNativeSession(ctx, resp)
+	location := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusFound || location == "" {
+		return "", fmt.Errorf("unexpected media fallback response %d", resp.StatusCode)
+	}
+	return location, nil
 }

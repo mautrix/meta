@@ -80,6 +80,8 @@ func getOTID(inputTxnID networkid.RawTransactionID) int64 {
 var ErrIGIDNotFound = bridgev2.WrapErrorInStatus(errors.New("IGID of thread not available")).
 	WithIsCertain(true).WithSendNotice(true)
 
+var errNativeUserUnknown = fmt.Errorf("%w (Instagram user ID not known)", instameow.ErrThreadNotFound)
+
 func (ic *IGClient) fetchIGIDs(ctx context.Context, portal *bridgev2.Portal) error {
 	fbid := metaid.ParseFBPortalID(portal.ID)
 	if fbid == 0 {
@@ -136,7 +138,7 @@ func (ic *IGClient) fetchNativeDM(ctx context.Context, userID int64) (*slidetype
 	if err != nil {
 		return nil, nil, err
 	} else if userIGID == "" {
-		return nil, nil, fmt.Errorf("%w (no IG user ID for %d)", instameow.ErrThreadNotFound, userID)
+		return nil, nil, fmt.Errorf("%w for %d", errNativeUserUnknown, userID)
 	}
 	resp, err := ic.Client.FetchNativeThreadByParticipant(ctx, userIGID)
 	if err != nil {

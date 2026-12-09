@@ -76,8 +76,10 @@ func (ic *IGClient) ResolveIdentifier(ctx context.Context, identifier string, cr
 		}
 	} else if createChat && ic.Client.HasNativeSession() {
 		thread, user, err := ic.fetchNativeDM(ctx, id)
-		if errors.Is(err, instameow.ErrThreadNotFound) && user != nil {
-			userInfo = ic.wrapUserInfo(user.ToSlide())
+		if errors.Is(err, instameow.ErrThreadNotFound) && !errors.Is(err, errNativeUserUnknown) {
+			if user != nil {
+				userInfo = ic.wrapUserInfo(user.ToSlide())
+			}
 			chat = &bridgev2.CreateChatResponse{
 				PortalKey:  portalKey,
 				Portal:     portal,

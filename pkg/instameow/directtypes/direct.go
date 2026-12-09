@@ -216,7 +216,7 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 				Str("item_type", item.ItemType).
 				Str("message_id", item.MessageID).
 				Int64("ig_user_id", item.UserID).
-				Msg("Native thread preview has an item without a native conversion or a known sender, leaving its messages to backfill")
+				Msg("Native thread preview has an item without a message ID or a known sender, leaving its messages to backfill")
 			return info
 		}
 		messages.Edges = append(messages.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
