@@ -142,7 +142,7 @@ func (c *Client) getMQTTBypassSocketOptions() dgw.SocketOptions {
 				Parameters:   params,
 				InitPayload:  payload,
 				FrameHandler: c.handleMQTTBypassFrame,
-				OnClose: func() {
+				OnClose: func(dgw.EndOfDataReason) {
 					fatalError(errors.New("mqttbypass stream closed"))
 				},
 			})
