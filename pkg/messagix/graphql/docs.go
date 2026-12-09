@@ -152,6 +152,14 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		ClientDocID:  "421890028716509129940137474254",
 		FriendlyName: "IGDirectItemSeenMutation",
 	},
+	"IGDirectMuteThread": {
+		ClientDocID:  "327424623113876385440784900803",
+		FriendlyName: "IGDirectMuteThread",
+	},
+	"IGPinThreadMutation": {
+		ClientDocID:  "14536838318695625646166582129",
+		FriendlyName: "IGPinThreadMutation",
+	},
 	"IGRealtimeRegionHintQuery": {
 		ClientDocID:  "52232106014967282544118369806",
 		FriendlyName: "IGRealtimeRegionHintQuery",

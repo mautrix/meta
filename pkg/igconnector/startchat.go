@@ -30,6 +30,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -72,6 +73,28 @@ func (ic *IGClient) ResolveIdentifier(ctx context.Context, identifier string, cr
 		chat = &bridgev2.CreateChatResponse{
 			PortalKey: portalKey,
 			Portal:    portal,
+		}
+	} else if createChat && ic.Client.HasNativeSession() {
+		thread, user, err := ic.fetchNativeDM(ctx, id)
+		if errors.Is(err, instameow.ErrThreadNotFound) && user != nil {
+			userInfo = ic.wrapUserInfo(user.ToSlide())
+			chat = &bridgev2.CreateChatResponse{
+				PortalKey:  portalKey,
+				Portal:     portal,
+				PortalInfo: ic.makeMinimalDMInfo(id),
+			}
+		} else if err != nil {
+			return nil, wrapInstagramRespError(fmt.Errorf("failed to get DM chat with %d: %w", id, err))
+		} else {
+			chatInfo := ic.wrapChatInfo(thread)
+			if chatInfo.Members != nil {
+				userInfo = chatInfo.Members.MemberMap[userID].UserInfo
+			}
+			chat = &bridgev2.CreateChatResponse{
+				PortalKey:  portalKey,
+				Portal:     portal,
+				PortalInfo: chatInfo,
+			}
 		}
 	} else if createChat {
 		igChatID, err := ic.ensureIGIDDirect(ctx, id)
@@ -118,18 +141,31 @@ func (ic *IGClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreat
 	otid := strconv.FormatInt(methods.GenerateEpochID(), 10)
 	ic.pendingGroupCreations.Add(otid)
 	defer ic.pendingGroupCreations.Remove(otid)
-	resp, err := ic.Client.CreateGroup(ctx, &slidetypes.CreateGroupRequest{
-		RecipientFBIDs:     exslices.CastToString[string](params.Participants),
-		OfflineThreadingID: otid,
-	})
-	if err != nil {
-		return nil, wrapInstagramRespError(err)
+	var threadID string
+	var threadKey int64
+	var nativeThread *directtypes.Thread
+	var err error
+	if ic.Client.HasNativeSession() {
+		nativeThread, err = ic.createNativeGroup(ctx, otid, params.Participants)
+		if err != nil {
+			return nil, err
+		}
+		threadKey = nativeThread.MessagingThreadKey
+	} else {
+		resp, err := ic.Client.CreateGroup(ctx, &slidetypes.CreateGroupRequest{
+			RecipientFBIDs:     exslices.CastToString[string](params.Participants),
+			OfflineThreadingID: otid,
+		})
+		if err != nil {
+			return nil, wrapInstagramRespError(err)
+		}
+		threadID = resp.Data.ID
+		threadKey, err = strconv.ParseInt(threadID, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse thread ID: %w", err)
+		}
 	}
-	idInt, err := strconv.ParseInt(resp.Data.ID, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse thread ID: %w", err)
-	}
-	portal, err := ic.Main.Bridge.GetPortalByKey(ctx, ic.makePortalKey(idInt, true))
+	portal, err := ic.Main.Bridge.GetPortalByKey(ctx, ic.makePortalKey(threadKey, true))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get portal: %w", err)
 	}
@@ -144,7 +180,11 @@ func (ic *IGClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreat
 			return nil, fmt.Errorf("failed to update room ID after creating group: %w", err)
 		}
 	}
-	_, err = ic.getAndResyncThread(ctx, resp.Data.ID, "group create")
+	if nativeThread == nil {
+		_, err = ic.getAndResyncThread(ctx, threadID, "group create")
+	} else {
+		_, err = ic.queueNativeThread(ctx, nativeThread, "group create")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to sync thread after creating group: %w", err)
 	}
@@ -159,11 +199,35 @@ func (ic *IGClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreat
 	}, nil
 }
 
+func (ic *IGClient) createNativeGroup(ctx context.Context, otid string, participants []networkid.UserID) (*directtypes.Thread, error) {
+	userIGIDs := make([]string, len(participants))
+	for i, participant := range participants {
+		userIGID, err := ic.Main.DB.GetIGUserForFBID(ctx, metaid.ParseUserID(participant))
+		if err != nil {
+			return nil, err
+		} else if userIGID == "" {
+			return nil, bridgev2.WrapRespErr(fmt.Errorf("unknown Instagram user ID for %s", participant), mautrix.MNotFound)
+		}
+		userIGIDs[i] = userIGID
+	}
+	thread, err := ic.Client.CreateNativeGroupThread(ctx, otid, userIGIDs)
+	if err != nil {
+		return nil, wrapInstagramRespError(err)
+	}
+	return thread, nil
+}
+
 func (ic *IGClient) SearchUsers(ctx context.Context, query string) ([]*bridgev2.ResolveIdentifierResponse, error) {
 	if ic.LoginMeta.Cookies == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
-	resp, err := ic.Client.SearchUsers(ctx, query)
+	var resp *slidetypes.SearchResponse
+	var err error
+	if ic.Client.HasNativeSession() {
+		resp, err = ic.Client.SearchNativeRecipients(ctx, query)
+	} else {
+		resp, err = ic.Client.SearchUsers(ctx, query)
+	}
 	if err != nil {
 		return nil, wrapInstagramRespError(err)
 	}
