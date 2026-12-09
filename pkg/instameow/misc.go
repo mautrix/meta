@@ -128,15 +128,7 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	if c == nil {
 		return nil, ErrClientIsNil
 	} else if c.HasNativeSession() {
-		body, err := c.makeNativeGetRequest(ctx, "media/"+url.PathEscape(mediaID)+"/info/", "")
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
-		}
-		var mediaInfo *responses.FetchMediaResponse
-		if err = json.Unmarshal(body, &mediaInfo); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal response bytes into *responses.FetchMediaResponse: %w", err)
-		}
-		return mediaInfo, nil
+		return c.fetchNativeMedia(ctx, mediaID)
 	}
 	h := c.http.BuildHeaders(true, false)
 	// IG web's PolarisInstajax doesn't send these on REST calls (x-mid only before cookie consent)
@@ -176,27 +168,23 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	return mediaInfo, nil
 }
 
+func (c *Client) fetchNativeMedia(ctx context.Context, mediaID string) (*responses.FetchMediaResponse, error) {
+	body, err := c.makeNativeGetRequest(ctx, "media/"+url.PathEscape(mediaID)+"/info/", "")
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
+	}
+	var mediaInfo responses.FetchMediaResponse
+	if err = json.Unmarshal(body, &mediaInfo); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response bytes into *responses.FetchMediaResponse: %w", err)
+	}
+	return &mediaInfo, nil
+}
+
 func (c *Client) FetchReel(ctx context.Context, reelIDs []string, mediaID string) (*responses.ReelInfoResponse, error) {
 	if c == nil {
 		return nil, ErrClientIsNil
 	} else if c.HasNativeSession() {
-		payload := map[string]any{
-			"reason":   "on_tap",
-			"reel_ids": reelIDs,
-			"source":   "reel_direct",
-		}
-		if mediaID != "" {
-			payload["media_id"] = mediaID
-		}
-		body, err := c.makeNativeSignedRequest(ctx, c.GetInstagramNativeSession(), "feed/reels_media/", payload)
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch reels by ids %v: %w", reelIDs, err)
-		}
-		var reelInfo *responses.ReelInfoResponse
-		if err = json.Unmarshal(body, &reelInfo); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal response bytes into *responses.ReelInfoResponse: %w", err)
-		}
-		return reelInfo, nil
+		return c.fetchNativeReel(ctx, reelIDs, mediaID)
 	}
 	h := c.http.BuildHeaders(true, false)
 	h.Set("x-requested-with", "XMLHttpRequest")
@@ -231,6 +219,30 @@ func (c *Client) FetchReel(ctx context.Context, reelIDs []string, mediaID string
 	}
 
 	return reelInfo, nil
+}
+
+func (c *Client) fetchNativeReel(ctx context.Context, reelIDs []string, mediaID string) (*responses.ReelInfoResponse, error) {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return nil, ErrNativeSessionMissing
+	}
+	payload := map[string]any{
+		"reason":   "on_tap",
+		"reel_ids": reelIDs,
+		"source":   "reel_direct",
+	}
+	if mediaID != "" {
+		payload["media_id"] = mediaID
+	}
+	body, err := c.makeNativeSignedRequest(ctx, session, "feed/reels_media/", payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch reels by ids %v: %w", reelIDs, err)
+	}
+	var reelInfo responses.ReelInfoResponse
+	if err = json.Unmarshal(body, &reelInfo); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response bytes into *responses.ReelInfoResponse: %w", err)
+	}
+	return &reelInfo, nil
 }
 
 func htmlTitle(body []byte) string {

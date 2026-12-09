@@ -30,7 +30,6 @@ import (
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
-	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 )
 
 type InboxResponse struct {
@@ -63,14 +62,16 @@ type SendRavenRequest struct {
 }
 
 type SendMediaRequest struct {
-	ThreadID      string
-	ClientContext string
-	Data          []byte
-	MimeType      string
-	FileName      string
-	VoiceWaveform *httpclient.WaveformData
-	ReplyTo       *ItemRef
-	ReplyToUserID string
+	ThreadID          string
+	ClientContext     string
+	Data              []byte
+	MimeType          string
+	FileName          string
+	IsFile            bool
+	Waveform          []float64
+	WaveformFrequency int
+	ReplyTo           *ItemRef
+	ReplyToUserID     string
 }
 
 type SendStoreStickerRequest struct {

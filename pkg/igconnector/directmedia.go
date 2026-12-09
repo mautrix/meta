@@ -329,6 +329,10 @@ func (ic *IGConnector) refreshBlobMedia(
 			for _, att := range content.AudioAttachments {
 				attachmentURLs[att.AttachmentFBID] = att.AttachmentCDNURL
 			}
+		case *slidetypes.MessageContentFile:
+			if att := content.Attachment; att != nil {
+				attachmentURLs[att.AttachmentFBID] = att.AttachmentCDNURL
+			}
 		case *slidetypes.MessageContentMultiMedia:
 			for _, att := range content.Attachments {
 				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)

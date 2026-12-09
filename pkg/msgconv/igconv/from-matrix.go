@@ -62,14 +62,14 @@ func (mc *MessageConverter) ToInstagram(
 		} // TODO log warning in else case?
 	}
 	if evt.Type == event.EventSticker {
-		if nativeStickerID != "" && client.HasNativeSession() {
-			return &directtypes.SendStoreStickerRequest{
-				ThreadID:      meta.IGThreadID,
-				ClientContext: strconv.FormatInt(otid, 10),
-				StickerID:     nativeStickerID,
-			}, nil
-		} else if nativeStickerID != "" {
-			if meta.IGID == "" {
+		if nativeStickerID != "" {
+			if client.HasNativeSession() {
+				return &directtypes.SendStoreStickerRequest{
+					ThreadID:      meta.IGThreadID,
+					ClientContext: strconv.FormatInt(otid, 10),
+					StickerID:     nativeStickerID,
+				}, nil
+			} else if meta.IGID == "" {
 				return nil, fmt.Errorf("no IGID for thread saved")
 			}
 			return &slidetypes.SendStoreStickerRequest{
@@ -143,14 +143,24 @@ func (mc *MessageConverter) ToInstagram(
 			}
 			mimeType := cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data))
 			if content.BeeperViewLimited == nil {
-				return &directtypes.SendMediaRequest{
+				if mimeType == "image/gif" {
+					if data, err = mediadl.DownscaleGIF(ctx, data); err != nil {
+						return nil, fmt.Errorf("%w (downscale gif): %w", bridgev2.ErrMediaConvertFailed, err)
+					}
+				}
+				waveform := mediadl.VoiceWaveform(content)
+				req := &directtypes.SendMediaRequest{
 					ThreadID:      meta.IGThreadID,
 					ClientContext: strconv.FormatInt(otid, 10),
 					Data:          data,
 					MimeType:      mimeType,
 					FileName:      content.GetFileName(),
-					VoiceWaveform: mediadl.VoiceWaveform(content),
-				}, nil
+					IsFile:        content.MsgType == event.MsgFile || (content.MsgType == event.MsgAudio && waveform == nil),
+				}
+				if waveform != nil {
+					req.Waveform, req.WaveformFrequency = waveform.Amplitudes, waveform.SamplingFrequency
+				}
+				return req, nil
 			}
 			return &directtypes.SendRavenRequest{
 				ThreadID:      meta.IGThreadID,

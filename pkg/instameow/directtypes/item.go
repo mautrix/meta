@@ -582,7 +582,7 @@ func (fv *FileVersion) file(fbid string) slidetypes.MessageContent {
 	if parsed, err := url.Parse(fileURL); err == nil && parsed.Host == "l.facebook.com" {
 		fileURL = parsed.Query().Get("u")
 	}
-	if fileURL == "" {
+	if fileURL == "" && fv.PlayableURLFallback == "" {
 		return nil
 	}
 	return &slidetypes.MessageContentFile{
