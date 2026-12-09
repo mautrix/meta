@@ -297,7 +297,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 	}
 	msg.Content.Content = item.slideContent(msg, userFBIDs)
 	if msg.Content.Content == nil {
-		msg.Content.Content = slidetypes.MessageContentUnknown{"item_type": item.ItemType}
+		return nil
 	}
 	for _, entity := range item.MentionedEntities {
 		if fbid, _ := strconv.ParseInt(entity.FBID, 10, 64); fbid != 0 && entity.InteropUserType == 0 {
