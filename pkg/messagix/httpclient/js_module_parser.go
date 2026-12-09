@@ -338,7 +338,10 @@ func (m *ModuleParser) handleModule(data *ModuleEntry) error {
 		}
 	case "HasteSupportData":
 		if knob := gjson.GetBytes(data.Data[2], "0.justknobxData.9017.r"); knob.Exists() {
-			m.configs.LoadPostByShortcode = knob.Bool()
+			m.configs.PostQueryEnabled = knob.Bool()
+		}
+		if gate := gjson.GetBytes(data.Data[2], "0.gkxData.29206.result"); gate.Exists() {
+			m.configs.DirectThreadChainEnabled = gate.Bool()
 		}
 	}
 	return nil

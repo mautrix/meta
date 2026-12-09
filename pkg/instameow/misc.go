@@ -129,7 +129,7 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	if c == nil {
 		return nil, ErrClientIsNil
 	}
-	if mediaShortcode != "" && c.configs.LoadPostByShortcode {
+	if mediaShortcode != "" && c.configs.PostQueryEnabled && !c.configs.DirectThreadChainEnabled && c.GetInstagramNativeSession() == nil {
 		resp, err := makeGraphQLRequest[*responses.MediaShortcodeWebInfoQueryResponse](ctx, c, "PolarisPostActionLoadPostQueryShortcodeQuery", &graphql.IGLoadPostByShortcodeGraphQLRequestPayload{
 			Shortcode: mediaShortcode,
 		}, false)
