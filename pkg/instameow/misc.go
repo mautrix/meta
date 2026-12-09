@@ -130,13 +130,6 @@ func (c *Client) Logout(ctx context.Context) error {
 
 var ErrMediaNotFound = errors.New("instagram media not found")
 
-func isAccountCheckResponse(body []byte) bool {
-	res := gjson.ParseBytes(body)
-	message := res.Get("message").Str
-	return instagramWebChallengeReason(message) || message == "login_required" || message == "feedback_required" ||
-		res.Get("checkpoint_url").Exists() || res.Get("require_login").Bool()
-}
-
 func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string) (*responses.FetchMediaResponse, error) {
 	if c == nil {
 		return nil, ErrClientIsNil
@@ -170,7 +163,7 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 		if resp != nil && resp.StatusCode == http.StatusBadRequest {
 			httpclient.AddRedactedResponse(zerolog.Ctx(ctx).Warn().Str("media_id", mediaID), respBody).
 				Msg("Media info request failed with HTTP 400")
-			if !isAccountCheckResponse(respBody) {
+			if gjson.GetBytes(respBody, "message").Str == "Media not found or unavailable" {
 				return nil, fmt.Errorf("%w (400 response for %s)", ErrMediaNotFound, mediaID)
 			}
 		}
