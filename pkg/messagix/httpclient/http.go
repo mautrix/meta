@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -436,6 +437,32 @@ func GetErrorRedirectURL(err error) string {
 	return ""
 }
 
+func instagramMobileAccountError(headers http.Header, body []byte) error {
+	if !strings.HasPrefix(headers.Get("authorization"), "Bearer IGT:") || !bytes.Contains(body, []byte(`_required"`)) {
+		return nil
+	}
+	var resp struct {
+		Message      string `json:"message"`
+		LogoutReason int    `json:"logout_reason"`
+		Challenge    struct {
+			URL string `json:"url"`
+		} `json:"challenge"`
+		CheckpointURL string `json:"checkpoint_url"`
+	}
+	if json.Unmarshal(body, &resp) != nil {
+		return nil
+	}
+	switch resp.Message {
+	case "login_required":
+		return fmt.Errorf("%w: login_required (logout_reason %d)", ErrTokenInvalidated, resp.LogoutReason)
+	case "challenge_required":
+		return RedirectedError{Type: ErrChallengeRequired, URL: resp.Challenge.URL}
+	case "checkpoint_required":
+		return RedirectedError{Type: ErrCheckpointRequired, URL: resp.CheckpointURL}
+	}
+	return nil
+}
+
 func accountVerificationPath(path string) (challenge, checkpoint bool) {
 	path = "/" + strings.Trim(path, "/") + "/"
 	challenge = strings.Contains(path, "/challenge/") ||
@@ -644,6 +671,8 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		return response, responseBody, ErrRateLimited
 	} else if readErr != nil {
 		return response, nil, fmt.Errorf("%w: %w", ErrResponseReadFailed, readErr)
+	} else if err = instagramMobileAccountError(headers, responseBody); err != nil {
+		return response, responseBody, err
 	}
 
 	if response.StatusCode >= 400 {
