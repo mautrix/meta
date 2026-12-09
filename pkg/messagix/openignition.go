@@ -91,8 +91,8 @@ func (c *Client) onOpenIgnitionConnect(ctx context.Context, s *dgw.Socket, fatal
 		InitPayload:  req,
 		LogName:      "open ignition",
 		FrameHandler: c.handleOpenIgnitionFrame,
-		OnClose: func() {
-			fatalError(errOpenIgnitionStreamClosed)
+		OnClose: func(reason dgw.EndOfDataReason) {
+			fatalError(fmt.Errorf("%w (reason %d)", errOpenIgnitionStreamClosed, reason))
 		},
 	})
 	if err != nil {
