@@ -18,6 +18,8 @@ import (
 	"github.com/rs/zerolog"
 
 	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
+	igthrift "go.mau.fi/mautrix-meta/pkg/instameow/thrift"
+	"go.mau.fi/mautrix-meta/pkg/instameow/thrift/mqttbypass"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -29,6 +31,7 @@ import (
 
 const (
 	nativeProbeURL       = "https://gateway.facebook.com/lightspeed"
+	nativeProbeBypassURL = "https://gateway.facebook.com/mqttbypass"
 	nativeProbeLSVersion = "29333564316281648"
 )
 
@@ -161,6 +164,7 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 		},
 	})
 	log.Info().Str("app_id", identity.AppID).Msg("Starting native db 1 probe")
+	go c.runNativeProbeBypass(ctx, session, identity, userID, regionHint)
 	go func() {
 		<-ctx.Done()
 		s.Disconnect()
@@ -232,4 +236,101 @@ func marshalNativeProbeRequest(requestID uint16, userID int64, dataTraceID strin
 
 func logMailboxBump(ctx context.Context, echo bool) {
 	zerolog.Ctx(ctx).Debug().Bool("echo", echo).Msg("Received mailbox sequence bump")
+}
+
+func (c *Client) runNativeProbeBypass(ctx context.Context, session *types.NativeSession, identity nativeProbeIdentity, userID int64, regionHint string) {
+	log := c.Logger.With().Str("socket", "native_probe_bypass").Logger()
+	ctx = log.WithContext(ctx)
+	traceID := fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32())
+	var frames atomic.Int64
+	startedAt := time.Now()
+	s := dgw.NewSocket(dgw.SocketOptions{
+		Log:      log,
+		Facebook: true,
+		HTTPStream: &dgw.HTTPStreamOptions{
+			GetClient: c.http.GetHTTPClient,
+			URL:       nativeProbeBypassURL,
+			GetHeaders: func() (http.Header, error) {
+				h := nativeProbeHeaders(session, identity, userID, traceID, regionHint)
+				h.Set("X-Dgw-App-Stream-Group", "MqttBypass")
+				return h, nil
+			},
+		},
+		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
+			appInfo, err := json.Marshal(map[string]string{
+				"ls_fdid": session.FamilyDeviceID.String(),
+				"ls_sv":   nativeProbeLSVersion,
+			})
+			if err != nil {
+				return err
+			}
+			appInfoString := string(appInfo)
+			payload, err := igthrift.Marshal(&mqttbypass.RequestPayload{
+				ConnectRequest: &mqttbypass.ConnectRequest{
+					SessionId:          int64(rand.Uint32()),
+					ClientCapabilities: 33303,
+					UserAgent:          identity.UserAgent,
+					DeviceId:           session.DeviceID.String(),
+					FamilyDeviceId:     session.FamilyDeviceID.String(),
+					Subscription:       &mqttbypass.SubscribeRequest{Topics: []string{"/ls_resp"}},
+					AppSpecificInfo:    &appInfoString,
+				},
+			})
+			if err != nil {
+				return err
+			}
+			params, err := json.Marshal(map[string]string{
+				"x-dgw-loggingid":           traceID,
+				"x-dgw-streamtraceid":       fmt.Sprintf("%d%d", rand.Uint32(), rand.Uint32()),
+				"x-dgw-issampledfortracing": "0",
+			})
+			if err != nil {
+				return err
+			}
+			_, err = s.EstablishStream(ctx, dgw.StreamInit{
+				Parameters:  params,
+				InitPayload: payload,
+				LogName:     "native mqttbypass probe",
+				FrameHandler: func(ctx context.Context, frame []byte) error {
+					n := frames.Add(1)
+					evt := log.Info().Int64("frame", n).Int("frame_bytes", len(frame))
+					var resp mqttbypass.ResponsePayload
+					if err := igthrift.Unmarshal(frame, &resp); err == nil {
+						if pub := resp.GetPublishResponse(); pub != nil {
+							evt = evt.Str("topic", pub.GetMqttTopic()).Int("payload_bytes", len(pub.GetPayload()))
+						} else if e := resp.GetErrorResponse(); e != nil {
+							evt = evt.Str("error_code", e.GetCode().String()).Str("error_message", e.GetMessage())
+						}
+					}
+					evt.Msg("Native bypass probe frame")
+					if dir := os.Getenv("NATIVE_PROBE_DUMP_DIR"); dir != "" {
+						_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("bypass-%d-%03d.bin", startedAt.Unix(), n)), frame, 0o600)
+					}
+					return nil
+				},
+				OnClose: func(reason dgw.EndOfDataReason) {
+					log.Warn().Int("reason", int(reason)).Int64("frames", frames.Load()).Msg("Native bypass probe stream closed")
+					fatalError(fmt.Errorf("native bypass probe stream closed (reason %d)", reason))
+				},
+			})
+			if err != nil {
+				return err
+			}
+			log.Info().Msg("Native bypass probe stream established")
+			return nil
+		},
+	})
+	go func() {
+		<-ctx.Done()
+		s.Disconnect()
+	}()
+	err := s.Connect(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	log.Warn().Err(err).
+		Bool("unauthorized", dgw.IsUnauthorized(err)).
+		Int64("frames", frames.Load()).
+		Dur("lifetime", time.Since(startedAt)).
+		Msg("Native bypass probe ended, not reconnecting")
 }
