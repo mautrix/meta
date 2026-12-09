@@ -373,8 +373,10 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 			return nil, fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
 		} else if fbid == 0 {
 			user, err := ic.Client.FetchNativeUser(ctx, igid)
-			if err != nil {
-				zerolog.Ctx(ctx).Warn().Err(err).Int64("ig_user_id", pk).Msg("Failed to fetch unknown native user")
+			if errors.Is(err, instameow.ErrNativeUserNotFound) {
+				zerolog.Ctx(ctx).Debug().Int64("ig_user_id", pk).Msg("Native user no longer exists, bridging their items without a sender")
+			} else if err != nil {
+				return nil, fmt.Errorf("failed to fetch IG user %d: %w", pk, err)
 			} else if fbid = user.InteropMessagingUserFBID; fbid != 0 {
 				if err = ic.Main.DB.PutFBIDForIGUser(ctx, igid, fbid); err != nil {
 					return nil, fmt.Errorf("failed to save FBID for IG user %d: %w", pk, err)
@@ -388,12 +390,8 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 		msg := item.ToSlide(fbids, viewer.InteropMessagingUserFBID)
 		if msg == nil && item.MessageID != "" {
 			return nil, fmt.Errorf("%w (%s item %s)", errNativePageNeedsWeb, item.ItemType, item.MessageID)
-		} else if msg == nil || msg.SenderFBID == 0 {
-			zerolog.Ctx(ctx).Warn().
-				Str("item_type", item.ItemType).
-				Str("message_id", item.MessageID).
-				Int64("ig_user_id", item.UserID).
-				Msg("Skipping native item without a message ID or sender")
+		} else if msg == nil {
+			zerolog.Ctx(ctx).Warn().Str("item_type", item.ItemType).Msg("Skipping native item without a message ID")
 			continue
 		}
 		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
