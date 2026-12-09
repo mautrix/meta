@@ -466,9 +466,36 @@ func (ic *IGClient) handleMessage(portalKey networkid.PortalKey, msg *slidetypes
 		Data: msg,
 		ID:   msgID,
 		ConvertMessageFunc: func(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, data *slidetypes.Message) (*bridgev2.ConvertedMessage, error) {
+			if xma, ok := data.Content.Content.(*slidetypes.MessageContentXMA); ok && xma.XMA != nil && xma.XMA.Typename == "SlideMessagePlaceholderXMA" {
+				ic.refetchPlaceholderMessage(ctx, portal, data)
+			}
 			return ic.Main.MsgConv.ToMatrix(ctx, portal, ic.Client, ic.UserLogin, intent, msgID, data, ic.Main.Config.DisableXMAAlways), ctx.Err()
 		},
 	})
+}
+
+func (ic *IGClient) refetchPlaceholderMessage(ctx context.Context, portal *bridgev2.Portal, msg *slidetypes.Message) {
+	log := zerolog.Ctx(ctx)
+	meta, err := ic.ensureIGID(ctx, portal)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to get thread ID to refetch placeholder message")
+		return
+	}
+	resp, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(meta.IGID))
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to fetch thread to refetch placeholder message")
+		return
+	} else if resp.ThreadInfo.AsIGDirectThread == nil || resp.ThreadInfo.AsIGDirectThread.SlideMessages == nil {
+		log.Warn().Msg("No messages in thread response for placeholder message")
+		return
+	}
+	for _, edge := range resp.ThreadInfo.AsIGDirectThread.SlideMessages.Edges {
+		if edge.Node.ID == msg.ID {
+			msg.Content = edge.Node.Content
+			return
+		}
+	}
+	log.Warn().Msg("Placeholder message not found in thread")
 }
 
 func (ic *IGClient) updateGhostFromEvent(sender *slidetypes.MessageSender) {
