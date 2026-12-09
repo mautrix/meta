@@ -438,7 +438,7 @@ func (db *MetaDB) GetFBIDForIGUser(ctx context.Context, igid string) (fbid int64
 	if errors.Is(err, sql.ErrNoRows) {
 		// return 0 if not cached
 		err = nil
-	} else {
+	} else if err == nil {
 		db.igUserMap.Set(igid, fbid)
 	}
 	return
@@ -472,7 +472,7 @@ func (db *MetaDB) GetFBIDForIGThread(ctx context.Context, igid string, login net
 	if errors.Is(err, sql.ErrNoRows) {
 		// return 0 if not cached
 		err = nil
-	} else {
+	} else if err == nil {
 		db.igThreadMap.Set(keyWithLogin{igid, login}, fbid)
 	}
 	return
@@ -488,7 +488,7 @@ func (db *MetaDB) GetFBIDForIGChat(ctx context.Context, igid string, login netwo
 	if errors.Is(err, sql.ErrNoRows) {
 		// return 0 if not cached
 		err = nil
-	} else {
+	} else if err == nil {
 		db.igChatMap.Set(keyWithLogin{igid, login}, fbid)
 	}
 	return
