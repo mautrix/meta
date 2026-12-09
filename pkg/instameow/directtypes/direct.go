@@ -67,6 +67,7 @@ type Thread struct {
 	ThreadTitle        string                `json:"thread_title"`
 	IsGroup            bool                  `json:"is_group"`
 	Users              []*User               `json:"users"`
+	LeftUsers          []*User               `json:"left_users"`
 	AdminUserIDs       []json.Number         `json:"admin_user_ids"`
 	LastActivityAt     jsontime.UnixMicro    `json:"last_activity_at"`
 	Muted              *bool                 `json:"muted"`
@@ -131,6 +132,12 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 	for _, user := range thread.Users {
 		if user != nil {
 			info.Users = append(info.Users, user.toSlide())
+			fbids[user.PK] = user.InteropMessagingUserFBID
+		}
+	}
+	for _, user := range thread.LeftUsers {
+		if user != nil {
+			info.LeftUsers = append(info.LeftUsers, user.toSlide())
 			fbids[user.PK] = user.InteropMessagingUserFBID
 		}
 	}

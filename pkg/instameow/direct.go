@@ -224,9 +224,7 @@ func (c *Client) FetchNativeInboxPage(
 func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes.User, error) {
 	path := "users/" + igid + "/info/"
 	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
-	if resp != nil && resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: %s", ErrNativeUserNotFound, igid)
-	} else if err != nil {
+	if err != nil {
 		c.checkResponseError(err)
 		return nil, fmt.Errorf("failed to fetch user %s: %w", igid, err)
 	}

@@ -156,7 +156,7 @@ func (ic *IGClient) saveThreadMappings(ctx context.Context, info *slidetypes.Thr
 	if err != nil {
 		return fmt.Errorf("failed to save IG chat ID mapping %s<->%d: %w", info.ID, info.ThreadKey, err)
 	}
-	for _, user := range info.Users {
+	for _, user := range slices.Concat(info.Users, info.LeftUsers) {
 		err = ic.Main.DB.PutFBIDForIGUser(ctx, user.ID, user.InteropMessagingUserFBID)
 		if err != nil {
 			return fmt.Errorf("failed to save IG user ID mapping %s<->%d: %w", user.ID, user.InteropMessagingUserFBID, err)
