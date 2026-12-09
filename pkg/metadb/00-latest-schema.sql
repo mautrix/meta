@@ -1,4 +1,4 @@
--- v0 -> v21 (compatible with v11+): Latest schema
+-- v0 -> v22 (compatible with v11+): Latest schema
 CREATE TABLE meta_thread (
     parent_key BIGINT NOT NULL,
     thread_key BIGINT NOT NULL,

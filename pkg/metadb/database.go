@@ -112,6 +112,13 @@ func (db *MetaDB) PutInstagramLoginDevice(ctx context.Context, userID id.UserID,
 	return err
 }
 
+func (db *MetaDB) DeleteInstagramLoginDevice(ctx context.Context, userID id.UserID) error {
+	_, err := db.Exec(ctx, `
+		DELETE FROM meta_instagram_login_device WHERE bridge_id = $1 AND user_mxid = $2
+	`, db.BridgeID, userID)
+	return err
+}
+
 func (db *MetaDB) GetInstagramWebDevice(ctx context.Context, userID id.UserID) (*types.InstagramWebDevice, error) {
 	device := &types.InstagramWebDevice{}
 	err := db.QueryRow(ctx, `

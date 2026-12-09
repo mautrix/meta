@@ -37,6 +37,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/loginerrors"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
 const (
@@ -72,16 +73,19 @@ func getInstaNativeClient(
 	conn *IGConnector,
 	c *cookies.Cookies,
 	userID id.UserID,
+	reloginDevice *types.InstagramLoginDevice,
 	useProxy bool,
 	transport http.RoundTripper,
 ) (*instameow.Client, error) {
-	var loginDevice *types.InstagramLoginDevice
+	loginDevice := reloginDevice
 	var vettedDeviceNonces map[string]types.InstagramVettedDeviceNonces
 	if conn.DB != nil {
 		var err error
-		loginDevice, err = conn.DB.GetInstagramLoginDevice(ctx, userID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load Instagram app installation identity: %w", err)
+		if loginDevice == nil {
+			loginDevice, err = conn.DB.GetInstagramLoginDevice(ctx, userID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to load Instagram app installation identity: %w", err)
+			}
 		}
 		vettedDeviceNonces, err = conn.DB.GetInstagramVettedDeviceNonces(ctx, userID)
 		if err != nil {
@@ -96,7 +100,10 @@ func getInstaNativeClient(
 		LogRedactedLoginResponses: conn.Config.LogRedactedLoginResponses,
 		MobileLoginDevice:         loginDevice,
 		SaveMobileLoginDevice: func(ctx context.Context, device types.InstagramLoginDevice) error {
-			if conn.DB == nil {
+			if reloginDevice != nil {
+				*reloginDevice = device
+				return nil
+			} else if conn.DB == nil {
 				return nil
 			}
 			return conn.DB.PutInstagramLoginDevice(ctx, userID, device)
@@ -144,6 +151,7 @@ type MetaNativeLogin struct {
 	pendingWebChallengeURL string
 	webLoginRejections     int
 	pendingNativeSession   *types.InstagramNativeSession
+	reloginDevice          *types.InstagramLoginDevice
 }
 
 var _ bridgev2.LoginProcessUserInput = (*MetaNativeLogin)(nil)
@@ -183,6 +191,10 @@ func (m *MetaNativeLogin) StartWithParams(
 	step := instagramCredentialsStep(msgStepCredentialsInstructions.Message())
 	if params.Override != nil {
 		step.UserInputParams.Fields[0].DefaultValue = params.Override.RemoteProfile.Username
+		if meta, ok := params.Override.Metadata.(*metaid.UserLoginMetadata); ok && meta.InstagramNativeSession != nil {
+			device := meta.InstagramNativeSession.Device
+			m.reloginDevice = &device
+		}
 	}
 	return step, nil
 }
@@ -243,6 +255,7 @@ func (m *MetaNativeLogin) newClient(ctx context.Context) error {
 		m.Main,
 		loginCookies,
 		userID,
+		m.reloginDevice,
 		m.Main.Config.ProxyOther,
 		m.transport,
 	)
