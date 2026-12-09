@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -89,8 +88,7 @@ func (c *Client) FetchNativeThread(ctx context.Context, threadID string) (*direc
 }
 
 func (c *Client) FetchNativeItem(ctx context.Context, threadID, messageID string, ts time.Time) (*directtypes.Item, error) {
-	cursor := new(big.Int).Lsh(big.NewInt((ts.UnixMilli()+1)*1000), 64)
-	items, _, err := c.FetchThreadPage(ctx, threadID, cursor.String())
+	items, _, err := c.FetchThreadPage(ctx, threadID, directtypes.ItemIDAt(ts.Add(time.Millisecond)))
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +238,9 @@ func (c *Client) FetchNativeInboxPage(
 func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes.User, error) {
 	path := "users/" + igid + "/info/"
 	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
-	if err != nil {
+	if resp != nil && resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %s", ErrNativeUserNotFound, igid)
+	} else if err != nil {
 		c.checkResponseError(err)
 		return nil, fmt.Errorf("failed to fetch user %s: %w", igid, err)
 	}
@@ -364,8 +364,8 @@ func parseItemAck(body []byte, itemType string) (msg slidetypes.SentMessage, err
 	}
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return
-	} else if resp.Payload.MessageID == "" || resp.Payload.ItemID == "" {
-		return msg, errors.New("response has no message or item ID")
+	} else if resp.Payload.MessageID == "" {
+		return msg, errors.New("response has no message ID")
 	}
 	return slidetypes.SentMessage{
 		ID:              resp.Payload.MessageID,
@@ -425,8 +425,10 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 				"replied_to_action_source", "long_press",
 				"replied_to_item_id", req.ReplyTo.ItemID,
 				"replied_to_target_type", req.ReplyTo.ItemType,
-				"replied_to_user_id", req.ReplyToUserID,
 			)
+			if req.ReplyToUserID != "" {
+				form = append(form, "replied_to_user_id", req.ReplyToUserID)
+			}
 		}
 		form = appendJSONField(form, "mentioned_entities", req.MentionedEntities)
 		form = appendJSONField(form, "commands", req.Commands)

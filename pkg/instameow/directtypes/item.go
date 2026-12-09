@@ -257,6 +257,8 @@ func (gp *GroupPoll) toSlide(userFBIDs map[int64]int64) *slidetypes.MessageConte
 			pk, _ := voter.Int64()
 			if fbid := userFBIDs[pk]; fbid != 0 {
 				converted.VoterFBIDs = append(converted.VoterFBIDs, fbid)
+			} else {
+				converted.Truncated = true
 			}
 		}
 		poll.Options = append(poll.Options, converted)
@@ -282,6 +284,13 @@ func ItemUserPKs(items []*Item) []int64 {
 				pks = append(pks, react.SenderID)
 			}
 		}
+	}
+	return pks
+}
+
+func ItemPollVoterPKs(items []*Item) []int64 {
+	var pks []int64
+	for _, item := range items {
 		if len(item.DirectGroupPoll) > 0 && item.DirectGroupPoll[0] != nil {
 			for _, option := range item.DirectGroupPoll[0].Options {
 				for _, voter := range option.VoterIGIDs {
@@ -302,6 +311,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 	msg := &slidetypes.Message{
 		ID:                 item.MessageID,
 		SenderFBID:         userFBIDs[item.UserID],
+		SenderIGID:         item.UserID,
 		TimestampMS:        jsontime.UnixMilliString{Time: item.Timestamp.Truncate(time.Millisecond)},
 		OfflineThreadingID: item.ClientContext,
 		IGItemID:           item.ItemID,

@@ -234,7 +234,8 @@ func (ic *IGClient) handleNativeItem(
 		if err != nil {
 			return bridgev2.EventHandlingResult{}, err
 		}
-		if msg := item.ToSlide(fbids, metaid.ParseUserLoginID(ic.UserLogin.ID)); msg != nil && msg.SenderFBID != 0 {
+		ic.resolveNativePollVoters(ctx, fbids, directtypes.ItemPollVoterPKs([]*directtypes.Item{item}))
+		if msg := item.ToSlide(fbids, metaid.ParseUserLoginID(ic.UserLogin.ID)); msg != nil && (msg.SenderFBID != 0 || msg.SenderIGID != 0) {
 			if item.ItemID != "" {
 				ic.recentNativeItems.Push(item.ItemID, msg.ID)
 			}
