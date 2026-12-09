@@ -237,6 +237,22 @@ type threadPageVariables struct {
 	IGThreadID       string `json:"ig_thread_id"`
 }
 
+const threadPageInterval = 2 * time.Second
+
+func (c *Client) waitThreadPage(ctx context.Context) (done func(), err error) {
+	c.threadPageLock.Lock()
+	select {
+	case <-time.After(time.Until(c.lastThreadPage.Add(threadPageInterval))):
+	case <-ctx.Done():
+		c.threadPageLock.Unlock()
+		return nil, ctx.Err()
+	}
+	return func() {
+		c.lastThreadPage = time.Now()
+		c.threadPageLock.Unlock()
+	}, nil
+}
+
 func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID string) (items []*directtypes.Item, olderCursor string, err error) {
 	if !c.HasNativeSession() {
 		return nil, "", ErrNativeSessionMissing
@@ -245,6 +261,11 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID s
 	if seqID == 0 {
 		return nil, "", errors.New("no seq ID for thread page")
 	}
+	done, err := c.waitThreadPage(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer done()
 	body, err := c.makeIGraphQLRequest(ctx, "IGDirectGetThreadAndPaginatedMessageListQuery", "ig_direct_get_thread_and_messages", &threadPageVariables{
 		MinUQSeqID:       seqID,
 		MessageLimit:     20,
