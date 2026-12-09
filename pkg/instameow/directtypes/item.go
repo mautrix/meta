@@ -61,6 +61,9 @@ type Item struct {
 			Audio *struct {
 				AudioSrc   string `json:"audio_src"`
 				DurationMS int    `json:"duration"`
+				Fallback   *struct {
+					AudioSrc string `json:"audio_src"`
+				} `json:"fallback"`
 			} `json:"audio"`
 		} `json:"media"`
 	} `json:"voice_media"`
@@ -236,7 +239,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 	}
 	msg.Content.Content = item.slideContent(msg)
 	if msg.Content.Content == nil {
-		return nil
+		msg.Content.Content = slidetypes.MessageContentUnknown{"item_type": item.ItemType}
 	}
 	for _, entity := range item.MentionedEntities {
 		if fbid, _ := strconv.ParseInt(entity.FBID, 10, 64); fbid != 0 && entity.InteropUserType == 0 {
@@ -311,14 +314,21 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 			},
 		}
 	case "voice_media":
-		if item.VoiceMedia == nil || item.VoiceMedia.Media == nil || item.VoiceMedia.Media.Audio == nil || item.VoiceMedia.Media.Audio.AudioSrc == "" {
+		if item.VoiceMedia == nil || item.VoiceMedia.Media == nil || item.VoiceMedia.Media.Audio == nil {
 			return nil
 		}
 		audio := item.VoiceMedia.Media.Audio
-		return &slidetypes.MessageContentAudio{AudioAttachments: []*slidetypes.AudioAttachment{{
+		att := &slidetypes.AudioAttachment{
 			AttachmentCDNURL:   audio.AudioSrc,
 			PlayableDurationMS: audio.DurationMS,
-		}}}
+		}
+		if audio.Fallback != nil {
+			att.IGFallbackURL = audio.Fallback.AudioSrc
+		}
+		if att.AttachmentCDNURL == "" && att.IGFallbackURL == "" {
+			return nil
+		}
+		return &slidetypes.MessageContentAudio{AudioAttachments: []*slidetypes.AudioAttachment{att}}
 	case "animated_media":
 		if item.AnimatedMedia == nil || item.AnimatedMedia.Images["fixed_height"] == nil {
 			return nil
