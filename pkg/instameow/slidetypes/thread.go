@@ -51,6 +51,7 @@ type ThreadInfo struct {
 	ThreadTitle             string                   `json:"thread_title"`
 	ThreadImageURL          string                   `json:"thread_image_url"`
 	Users                   []*User                  `json:"users"`
+	LeftUsers               []*User                  `json:"-"`
 	Nicknames               []Nickname               `json:"nicknames"`
 	LastActivityTimestampMS jsontime.UnixMilliString `json:"last_activity_timestamp_ms"`
 	SlideMessages           *SlideMessages           `json:"slide_messages"`
