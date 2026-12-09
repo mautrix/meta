@@ -19,6 +19,7 @@ package instameow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -147,8 +148,35 @@ func (c *Client) SearchUsers(ctx context.Context, query string) (*slidetypes.Sea
 	return makeGraphQLRequest[*slidetypes.SearchResponse](ctx, c, "IGDOmniPickerSearchResultsListQuery", slidetypes.SearchRequest{SearchText: query}, true)
 }
 
+const nativeStickerTraySize = 240
+
 func (c *Client) GetStickerTray(ctx context.Context) (*slidetypes.StickerTrayResponse, error) {
+	if c.HasNativeSession() {
+		return c.getNativeStickerTray(ctx)
+	}
 	return makeGraphQLRequest[*slidetypes.StickerTrayResponse](ctx, c, "IGDComposerRichContentStickersV2Query", slidetypes.StickerTrayRequest{}, true)
+}
+
+func (c *Client) getNativeStickerTray(ctx context.Context) (*slidetypes.StickerTrayResponse, error) {
+	body, err := c.makeIGraphQLRequest(ctx, "IGStickerConsolidatedQuery", "xig_igd_stickers_query", &slidetypes.NativeStickerTrayRequest{
+		Data: slidetypes.NativeStickerTrayQuery{
+			StickerTypes:        []string{"FIRST_PARTY_STICKER"},
+			PreferredSizeConfig: slidetypes.StickerSizeConfig{Full: nativeStickerTraySize},
+			RequestSurface:      "direct_sticker",
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var resp graphql.Response[*slidetypes.StickerTrayResponse]
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("failed to parse sticker tray: %w", err)
+	} else if err = resp.AsError(); err != nil {
+		return nil, err
+	} else if resp.Data == nil {
+		return nil, errors.New("sticker tray missing from response")
+	}
+	return resp.Data, nil
 }
 
 func (c *Client) CreateGroup(ctx context.Context, req *slidetypes.CreateGroupRequest) (*slidetypes.CreateGroupResponse, error) {
