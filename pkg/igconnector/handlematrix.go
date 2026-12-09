@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -39,6 +40,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"go.mau.fi/mautrix-meta/pkg/msgconv/textfmt"
 )
 
 var (
@@ -173,9 +175,7 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 	case *slidetypes.SendTextRequest:
 		resp, err = cli.SendMessage(ctx, req)
 	case *directtypes.SendTextRequest:
-		if err = ic.fillNativeTextRequest(ctx, msg, req); err != nil {
-			return nil, err
-		}
+		ic.fillNativeTextRequest(ctx, msg, req)
 		resp, err = cli.SendNativeText(ctx, req)
 	case *slidetypes.SendMediaRequest:
 		resp, err = retryFieldException(ctx, "media send", func() (*slidetypes.SendMediaResponse, error) {
@@ -234,7 +234,7 @@ func (ic *IGClient) ensureNativeItem(ctx context.Context, portal *bridgev2.Porta
 	}, nil
 }
 
-func (ic *IGClient) fillNativeTextRequest(ctx context.Context, msg *bridgev2.MatrixMessage, req *directtypes.SendTextRequest) error {
+func (ic *IGClient) fillNativeTextRequest(ctx context.Context, msg *bridgev2.MatrixMessage, req *directtypes.SendTextRequest) {
 	if msg.ReplyTo != nil {
 		var err error
 		if req.ReplyTo, err = ic.ensureNativeItem(ctx, msg.Portal, msg.ReplyTo); err != nil {
@@ -251,13 +251,22 @@ func (ic *IGClient) fillNativeTextRequest(ctx context.Context, msg *bridgev2.Mat
 	if len(req.Commands) > 0 {
 		thread, err := ic.Client.FetchNativeThread(ctx, req.ThreadID)
 		if err != nil {
-			return wrapInstagramError(fmt.Errorf("failed to fetch thread members: %w", err))
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch thread members, sending @everyone as plain text")
+			offset := req.Commands[0].Offset
+			utf16Text := textfmt.NewUTF16String(req.Text)
+			req.Text = slices.Concat(utf16Text[:offset+1], utf16Text[offset+2:]).String()
+			for i := range req.MentionedEntities {
+				if req.MentionedEntities[i].Offset > offset {
+					req.MentionedEntities[i].Offset--
+				}
+			}
+			req.Commands = nil
+			return
 		}
 		for _, user := range thread.Users {
 			req.MentionedUserIDs = append(req.MentionedUserIDs, strconv.FormatInt(user.PK, 10))
 		}
 	}
-	return nil
 }
 
 const errCodeFieldException = 1675030
