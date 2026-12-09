@@ -847,7 +847,7 @@ func (c *Client) FetchNativeThreadByParticipant(ctx context.Context, userID stri
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("failed to parse thread by participants: %w", err)
 	} else if resp.Thread != nil && (resp.Thread.ThreadID == "" || resp.Thread.ThreadV2ID == "" || resp.Thread.MessagingThreadKey == 0) {
-		return nil, errors.New("thread by participants has no thread IDs")
+		return nil, fmt.Errorf("thread by participants has no thread IDs: %w", ErrThreadNotFound)
 	}
 	return &resp, nil
 }
