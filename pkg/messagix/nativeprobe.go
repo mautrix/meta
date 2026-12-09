@@ -69,12 +69,13 @@ var nativeProbeTopics = []string{
 }
 
 type nativeProbeQuery struct {
-	Database                 string `json:"database"`
-	EpochID                  int64  `json:"epoch_id"`
-	Format                   string `json:"format"`
-	LastAppliedCursor        string `json:"last_applied_cursor"`
-	NetworkEpochFailureCount string `json:"network_epoch_failure_count"`
-	Version                  string `json:"version"`
+	Database                 string  `json:"database"`
+	EpochID                  int64   `json:"epoch_id"`
+	Format                   string  `json:"format"`
+	LastAppliedCursor        *string `json:"last_applied_cursor"`
+	NetworkEpochFailureCount string  `json:"network_epoch_failure_count"`
+	SyncParams               *string `json:"sync_params,omitempty"`
+	Version                  string  `json:"version"`
 }
 
 func (c *Client) startNativeProbe(ctx context.Context) {
@@ -120,12 +121,25 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 	lastCursor.Store(&cursor)
 	startedAt := time.Now()
 	makeRequest := func(requestID uint16, cursor string, failureCount string) ([]byte, string, error) {
+		var cursorPtr *string
+		switch os.Getenv("NATIVE_PROBE_CURSOR_MODE") {
+		case "null":
+		case "empty":
+			empty := ""
+			cursorPtr = &empty
+		case "env":
+			envCursor := os.Getenv("NATIVE_PROBE_CURSOR")
+			cursorPtr = &envCursor
+		default:
+			cursorPtr = &cursor
+		}
 		payload, err := json.Marshal(&nativeProbeQuery{
 			Database:                 "1",
 			EpochID:                  methods.GenerateEpochID(),
 			Format:                   "flatbuffer",
-			LastAppliedCursor:        cursor,
+			LastAppliedCursor:        cursorPtr,
 			NetworkEpochFailureCount: failureCount,
+			SyncParams:               nativeProbeSyncParams(),
 			Version:                  nativeProbeLSVersion,
 		})
 		if err != nil {
@@ -172,7 +186,7 @@ func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSessio
 						_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("frame-%d-%03d.bin", startedAt.Unix(), n)), frame, 0o600)
 					}
 					next := nativeProbeCursorRegex.Find(frame)
-					if next == nil || string(next) == *lastCursor.Load() || followUps.Load() >= nativeProbeMaxFollowUps {
+					if next == nil || string(next) == *lastCursor.Load() || followUps.Load() >= nativeProbeMaxFollowUps || os.Getenv("NATIVE_PROBE_NO_FOLLOWUP") == "1" {
 						return nil
 					}
 					nextCursor := string(next)
@@ -397,4 +411,17 @@ func (c *Client) runNativeProbeBypass(ctx context.Context, session *types.Native
 		Int64("frames", frames.Load()).
 		Dur("lifetime", time.Since(startedAt)).
 		Msg("Native bypass probe ended, not reconnecting")
+}
+
+func nativeProbeSyncParams() *string {
+	path := os.Getenv("NATIVE_PROBE_SYNC_PARAMS_FILE")
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	str := string(data)
+	return &str
 }
