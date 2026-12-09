@@ -229,7 +229,16 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		return true
 	}
 
+	native := ic.Client.HasNativeSession()
 	loadFromScratch := func() bool {
+		if native {
+			mailbox, _, err := ic.Client.FetchNativeMailbox(ctx)
+			if err != nil {
+				log.Err(err).Msg("Failed to fetch initial native inbox")
+				return false
+			}
+			return processThreads(mailbox.ThreadsByFolder)
+		}
 		resp, err := ic.Client.GetMailbox(ctx)
 		if err != nil {
 			log.Err(err).Msg("Failed to fetch initial inbox")
@@ -242,12 +251,12 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 	}
 
 	batchCount := 0
-	if cursor == "" {
+	if cursor == "" || (native && !strings.HasPrefix(cursor, instameow.NativeCursorPrefix)) {
 		log.Info().Msg("No start cursor, loading from scratch")
 		if !loadFromScratch() {
 			return
 		}
-		if ic.Client.HasNativeSession() {
+		if native {
 			batchCount++
 		}
 	} else {
@@ -262,15 +271,9 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		}
 		if strings.HasPrefix(cursor, instameow.NativeCursorPrefix) {
 			threads, err := ic.Client.FetchNativeInboxPage(ctx, cursor, viewerFBID)
-			if ctx.Err() != nil {
+			if err != nil {
+				log.Err(err).Msg("Failed to fetch more chats")
 				return
-			} else if err != nil {
-				log.Warn().Err(err).Msg("Failed to fetch native chat list page, restarting from the web inbox")
-				if !loadFromScratch() {
-					return
-				}
-				batchCount = 1
-				continue
 			}
 			if !processThreads(threads) {
 				return
