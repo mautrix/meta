@@ -394,7 +394,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 		}
 		att.AttachmentFBID, _, _ = strings.Cut(item.VoiceMedia.Media.ID, "_")
 		if audio.Fallback != nil {
-			att.AttachmentCDNFallbackURL = audio.Fallback.AudioSrc
+			att.IGFallbackURL = audio.Fallback.AudioSrc
 		}
 		return &slidetypes.MessageContentAudio{AudioAttachments: []*slidetypes.AudioAttachment{att}}
 	case "animated_media":
@@ -523,7 +523,7 @@ func (v *Version) attachment() *slidetypes.Attachment {
 	}
 	att := &slidetypes.Attachment{AttachmentCDNURL: v.URL, PreviewWidth: v.Width, PreviewHeight: v.Height}
 	if v.Fallback != nil {
-		att.AttachmentCDNFallbackURL = v.Fallback.URL
+		att.IGFallbackURL = v.Fallback.URL
 	}
 	return att
 }

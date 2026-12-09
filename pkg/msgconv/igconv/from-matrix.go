@@ -137,14 +137,18 @@ func (mc *MessageConverter) ToInstagram(
 			}
 			mimeType := cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data))
 			if content.BeeperViewLimited == nil {
-				return &directtypes.SendMediaRequest{
+				req := &directtypes.SendMediaRequest{
 					ThreadID:      meta.IGThreadID,
 					ClientContext: strconv.FormatInt(otid, 10),
 					Data:          data,
 					MimeType:      mimeType,
 					FileName:      content.GetFileName(),
 					VoiceWaveform: mediadl.VoiceWaveform(content),
-				}, nil
+				}
+				if req.ReplyTo, req.ReplyToUserID, err = mc.nativeReplyTo(ctx, client, replyTo); err != nil {
+					return nil, err
+				}
+				return req, nil
 			}
 			return &directtypes.SendRavenRequest{
 				ThreadID:      meta.IGThreadID,
@@ -234,18 +238,26 @@ func (mc *MessageConverter) toNativeText(
 			}
 		}
 	}
-	if replyTo != nil {
-		replyMeta := replyTo.Metadata.(*metaid.MessageMetadata)
-		req.ReplyTo = &directtypes.ItemRef{
-			ItemID:        replyMeta.IGItemID,
-			ClientContext: replyMeta.IGClientContext,
-			ItemType:      replyMeta.IGItemType,
-		}
-		if req.ReplyToUserID, err = mc.nativeUserID(ctx, client, metaid.ParseUserID(replyTo.SenderID)); err != nil {
-			return nil, err
-		}
+	if req.ReplyTo, req.ReplyToUserID, err = mc.nativeReplyTo(ctx, client, replyTo); err != nil {
+		return nil, err
 	}
 	return req, nil
+}
+
+func (mc *MessageConverter) nativeReplyTo(ctx context.Context, client *instameow.Client, replyTo *database.Message) (*directtypes.ItemRef, string, error) {
+	if replyTo == nil {
+		return nil, "", nil
+	}
+	replyMeta := replyTo.Metadata.(*metaid.MessageMetadata)
+	userID, err := mc.nativeUserID(ctx, client, metaid.ParseUserID(replyTo.SenderID))
+	if err != nil {
+		return nil, "", err
+	}
+	return &directtypes.ItemRef{
+		ItemID:        replyMeta.IGItemID,
+		ClientContext: replyMeta.IGClientContext,
+		ItemType:      replyMeta.IGItemType,
+	}, userID, nil
 }
 
 func (mc *MessageConverter) nativeParticipantIDs(ctx context.Context, client *instameow.Client, portal *bridgev2.Portal) ([]string, error) {
