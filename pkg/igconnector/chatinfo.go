@@ -39,6 +39,17 @@ import (
 )
 
 func (ic *IGClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+	if ic.Client.HasNativeSession() {
+		meta, err := ic.ensureIGID(ctx, portal)
+		if err != nil {
+			return nil, err
+		}
+		thread, err := ic.Client.FetchNativeThread(ctx, meta.IGThreadID)
+		if err != nil {
+			return nil, err
+		}
+		return ic.wrapChatInfo(thread.ToSlide(ctx, ic.nativeViewer())), nil
+	}
 	info, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(strconv.FormatInt(metaid.ParseFBPortalID(portal.ID), 10)))
 	if err != nil {
 		return nil, err
@@ -145,7 +156,7 @@ func (ic *IGClient) saveThreadMappings(ctx context.Context, info *slidetypes.Thr
 	if err != nil {
 		return fmt.Errorf("failed to save IG chat ID mapping %s<->%d: %w", info.ID, info.ThreadKey, err)
 	}
-	for _, user := range info.Users {
+	for _, user := range slices.Concat(info.Users, info.LeftUsers) {
 		err = ic.Main.DB.PutFBIDForIGUser(ctx, user.ID, user.InteropMessagingUserFBID)
 		if err != nil {
 			return fmt.Errorf("failed to save IG user ID mapping %s<->%d: %w", user.ID, user.InteropMessagingUserFBID, err)
