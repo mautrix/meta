@@ -6,6 +6,21 @@ var nativeMailboxProcedures = map[int64]*nativeMailboxProcedure{
 		params:  "1-nn,1-nn,1-nn,1-nn,1-nn,3-n,0-n,3-n,1-nn,0-nn,3-n,0-nn,0-nn,0-n,1-nn",
 		indexes: []int16{0, 1, 2, 3, 4, 5, 6, 7, -1, 9, 10, 11, 12, 13, 14},
 	},
+	3956355437963515130: {
+		table:   "LSAddPollForThread",
+		params:  "1-nn,1-nn,3-nn,1-nn,0-nn,0-n",
+		indexes: []int16{0, 1, 2, 3, 4, -1},
+	},
+	2783075892626142474: {
+		table:   "LSAddPollOption",
+		params:  "1-nn,1-nn,3-nn,1-nn,1-nn,1-n",
+		indexes: []int16{0, 1, 2, 3, 4, -1},
+	},
+	4857479583405294769: {
+		table:   "LSAddPollVoteV2",
+		params:  "1-nn,1-nn,1-nn,1-nn,0-nn,1-nn,3-nn,0-nn",
+		indexes: []int16{0, 1, 2, 3, 4, 5, 6, 7},
+	},
 	1461194400516639864: {
 		table:   "LSDeleteReaction",
 		params:  "1-nn,3-nn,1-nn,3-n",
@@ -61,6 +76,11 @@ var nativeMailboxProcedures = map[int64]*nativeMailboxProcedure{
 		params:  "1-nn,1-nn",
 		indexes: []int16{1, 0},
 	},
+	5090402288599111008: {
+		table:   "LSRemovePollVoteV2",
+		params:  "1-nn,1-nn,1-nn,1-nn,0-nn,1-nn,3-nn,0-nn",
+		indexes: []int16{0, 1, 2, 3, 4, 5, 6, 7},
+	},
 	6481229864284224212: {
 		table:   "LSSyncUpdateThreadName",
 		params:  "3-nn,1-nn,3-n",
@@ -70,6 +90,11 @@ var nativeMailboxProcedures = map[int64]*nativeMailboxProcedure{
 		table:   "LSUpdateOrInsertEditMessageHistory",
 		params:  "3-nn,1-nn,1-nn,3-n,0-nn",
 		indexes: []int16{0, 1, 2, 3, 4},
+	},
+	1280134780369209123: {
+		table:   "LSUpdatePollAdminMessageSummary",
+		params:  "1-nn,1-nn,3-nn,1-nn,0-nn,3-nn",
+		indexes: []int16{0, 1, 2, 3, 4, 5},
 	},
 	5361594616878292729: {
 		table:   "LSUpdateReadReceipt",
@@ -109,8 +134,10 @@ var nativeMailboxIgnoredProcedures = map[int64]string{
 	7065447627657592675: "clearPinnedMessages",
 	2474792486067453424: "countRecentAttachmentsWithFbid",
 	3511028596299180620: "deleteEditMessageHistory",
+	488885118981581764:  "deletePollAttachment",
 	5510853116101575010: "executeFinallyBlockForSyncTransaction",
 	3407628968436602498: "flushDataTrace",
+	162410568533288207:  "getFirstAvailableAdminMessageCTAID",
 	8157946021023158124: "getFirstAvailableAttachmentCTAID",
 	1000763609098242277: "getViewerUserInfo",
 	510817997777814596:  "handleRepliesOnMessageEdit",
@@ -128,6 +155,7 @@ var nativeMailboxIgnoredProcedures = map[int64]string{
 	8240761042977960666: "updateAttachmentCtaAtIndexIgnoringAuthority",
 	2732958811751236276: "updateAttachmentItemCtaAtIndex",
 	6757058538514004957: "updateDeliveryReceipt",
+	1644608294437972198: "updateExtraAttachmentColumns",
 	6761034814830410764: "updateForRollCallMessageDeleted",
 	1836812620067630966: "updateNetworkRequestsEpoch",
 	4209383929330955544: "updateParticipantLastMessageSendTimestamp",

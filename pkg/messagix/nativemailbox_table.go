@@ -386,19 +386,32 @@ func nativeMailboxWebActionURL(actionURL string) string {
 	return "https://l.facebook.com/l.php?u=" + url.QueryEscape(target.String())
 }
 
+// hasAdminMessage reports admin messages whose side effects the native push may not carry, like a
+// group photo change. Poll admin messages are fine: the push has the poll rows that describe them.
 func hasAdminMessage(tbl *table.LSTable) bool {
+	pollMessages := make(map[string]struct{})
+	for _, poll := range tbl.LSAddPollForThread {
+		pollMessages[poll.LastUpdateMessageID] = struct{}{}
+	}
+	for _, summary := range tbl.LSUpdatePollAdminMessageSummary {
+		pollMessages[summary.MessageID] = struct{}{}
+	}
+	isUnexplained := func(id string, admin bool) bool {
+		_, isPoll := pollMessages[id]
+		return admin && !isPoll
+	}
 	for _, msg := range tbl.LSInsertMessage {
-		if msg.IsAdminMessage {
+		if isUnexplained(msg.MessageId, msg.IsAdminMessage) {
 			return true
 		}
 	}
 	for _, msg := range tbl.LSUpsertMessage {
-		if msg.IsAdminMessage {
+		if isUnexplained(msg.MessageId, msg.IsAdminMessage) {
 			return true
 		}
 	}
 	for _, msg := range tbl.LSDeleteThenInsertMessage {
-		if msg.IsAdminMessage {
+		if isUnexplained(msg.MessageId, msg.IsAdminMessage) {
 			return true
 		}
 	}
