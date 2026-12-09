@@ -497,14 +497,25 @@ func (v *Version) attachment() *slidetypes.Attachment {
 	return &slidetypes.Attachment{AttachmentCDNURL: v.URL, PreviewWidth: v.Width, PreviewHeight: v.Height}
 }
 
+var xmaItemTypes = []string{
+	"xma_media_share", "xma_clip", "xma_story_share", "xma_reel_share", "xma_reel_mention", "xma_profile", "xma_link",
+	"xma_live_viewer_invite", "xma_product_share", "xma_felix_share", "xma_ar_effect", "generic_xma", "generic_template",
+	"hscroll_share", "ig_rooms_xma", "location_share_xma", "comment_reshare", "reels_audio_share", "music", "ig_ai_music_clip",
+	"shop_share", "shops_collection_share", "collections_share", "public_collections_share", "appointment_booking",
+	"book_now_link_share", "p2p_payment", "p2b_order", "fbpay_referral", "fundraiser", "info_center", "info_center_fact",
+	"destination", "ify_content", "ai_group_activity", "avatar_sticker", "animated_avatar_sticker", "ai_sticker",
+	"memu_sticker", "cutout_sticker",
+}
+
 func (item *Item) UnmarshalJSON(data []byte) error {
 	type plainItem Item
+	if err := json.Unmarshal(data, (*plainItem)(item)); err != nil || !slices.Contains(xmaItemTypes, item.ItemType) {
+		return err
+	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, (*plainItem)(item)); err != nil {
+	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
-	} else if err = json.Unmarshal(data, &fields); err != nil {
-		return err
-	} else if raw := fields[item.ItemType]; len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &item.XMA) != nil {
+	} else if json.Unmarshal(fields[item.ItemType], &item.XMA) != nil {
 		item.XMA = nil
 	}
 	return nil
