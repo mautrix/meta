@@ -116,8 +116,13 @@ func (s *nativeMailboxState) notePush(push *nativeMailboxPush) {
 func (s *nativeMailboxState) pushCovered(seq int64) (received, covered bool) {
 	s.pushLock.Lock()
 	defer s.pushLock.Unlock()
-	covered, received = s.pushes[seq]
-	return
+	nearest := int64(-1)
+	for pushSeq, pushCovered := range s.pushes {
+		if pushSeq >= seq && (nearest == -1 || pushSeq < nearest) {
+			nearest, covered = pushSeq, pushCovered
+		}
+	}
+	return nearest != -1, covered
 }
 
 func (s *nativeMailboxState) getCursor() (cursor, sentinel string) {
