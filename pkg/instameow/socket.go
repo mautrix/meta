@@ -176,6 +176,7 @@ func (c *Client) ForceReconnect() {
 }
 
 var ErrMainStreamClosed = errors.New("main stream closed")
+var ErrMainStreamRejected = fmt.Errorf("%w with parsing error", ErrMainStreamClosed)
 var ErrUserIDMissing = errors.New("native messaging user ID is missing")
 
 func (c *Client) getSocketOptions() dgw.SocketOptions {
@@ -201,11 +202,15 @@ func (c *Client) getSocketOptions() dgw.SocketOptions {
 				Parameters:   params,
 				InitPayload:  payload,
 				FrameHandler: c.handleDataFrame,
-				OnClose: func() {
+				OnClose: func(reason dgw.EndOfDataReason) {
 					go func() {
 						// Slightly hacky sleep to allow other kinds of errors to take priority over this one
 						time.Sleep(3 * time.Second)
-						fatalError(ErrMainStreamClosed)
+						if reason == dgw.EndOfDataReasonParsingError {
+							fatalError(ErrMainStreamRejected)
+						} else {
+							fatalError(ErrMainStreamClosed)
+						}
 					}()
 				},
 			})
