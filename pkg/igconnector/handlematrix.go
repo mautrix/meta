@@ -30,6 +30,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -158,7 +159,7 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		return c.Int64("otid", otid)
 	})
 	log.Debug().Msg("Sending Matrix message to Meta")
-	if msg.ReplyTo != nil && msg.Content.MsgType.IsText() && cli.HasNativeSession() {
+	if msg.ReplyTo != nil && cli.HasNativeSession() {
 		if _, err = ic.ensureNativeItem(ctx, msg.Portal, msg.ReplyTo); err != nil {
 			return nil, err
 		}
@@ -171,6 +172,9 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		return nil, wrapConversionError(err)
 	}
 
+	if req, ok := converted.(*directtypes.SendStoreStickerRequest); ok {
+		return ic.sendNativeStoreSticker(ctx, msg, req)
+	}
 	var resp interface {
 		GetMessage() slidetypes.SentMessage
 	}
@@ -213,6 +217,27 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		DB:          dbMsg,
 		StreamOrder: respMsg.TimestampMS.UnixMilli(),
 	}, nil
+}
+
+func (ic *IGClient) sendNativeStoreSticker(
+	ctx context.Context, msg *bridgev2.MatrixMessage, req *directtypes.SendStoreStickerRequest,
+) (*bridgev2.MatrixMessageResponse, error) {
+	txnID := networkid.TransactionID(req.ClientContext)
+	msg.AddPendingToSave(nil, txnID, func(evt bridgev2.RemoteMessage, dbMsg *database.Message) (bool, error) {
+		if echo, ok := evt.(*simplevent.Message[*slidetypes.Message]); ok {
+			dbMsg.Metadata = &metaid.MessageMetadata{
+				IGItemID:        echo.Data.IGItemID,
+				IGClientContext: req.ClientContext,
+				IGItemType:      echo.Data.IGItemType,
+			}
+		}
+		return true, nil
+	})
+	if err := ic.Client.SendNativeStoreSticker(ctx, req); err != nil {
+		msg.RemovePending(txnID)
+		return nil, wrapInstagramError(err)
+	}
+	return &bridgev2.MatrixMessageResponse{Pending: true}, nil
 }
 
 func (ic *IGClient) ensureNativeItem(ctx context.Context, portal *bridgev2.Portal, msg *database.Message) (*directtypes.ItemRef, error) {

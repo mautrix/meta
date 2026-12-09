@@ -548,6 +548,49 @@ func (c *Client) MarkNativeItemSeen(ctx context.Context, threadID, itemID string
 	return nil
 }
 
+type storeStickerVariables struct {
+	Data struct {
+		StickerID                string   `json:"sticker_id"`
+		EphemeralDurationSec     *int     `json:"ephemeral_duration_sec"`
+		EphemeralViewDurationSec *int     `json:"ephemeral_view_duration_sec"`
+		IGThreadIGID             string   `json:"ig_thread_igid"`
+		OfflineThreadingID       string   `json:"offline_threading_id"`
+		RecipientIGIDs           []string `json:"recipient_igids"`
+		RepliedToClientContext   *string  `json:"replied_to_client_context"`
+		RepliedToItemID          *string  `json:"replied_to_item_id"`
+		SendAttribution          *string  `json:"send_attribution"`
+	} `json:"data"`
+}
+
+func (c *Client) SendNativeStoreSticker(ctx context.Context, req *directtypes.SendStoreStickerRequest) error {
+	if !c.HasNativeSession() {
+		return ErrNativeSessionMissing
+	}
+	var vars storeStickerVariables
+	vars.Data.StickerID = req.StickerID
+	vars.Data.IGThreadIGID = req.ThreadID
+	vars.Data.OfflineThreadingID = req.ClientContext
+	if req.ReplyTo != nil {
+		vars.Data.RepliedToClientContext = &req.ReplyTo.ClientContext
+		vars.Data.RepliedToItemID = &req.ReplyTo.ItemID
+	}
+	body, err := c.makeIGraphQLRequest(ctx, "IGDirectStoreStickerSendMutationPando", "xig_direct_store_sticker_send", &vars)
+	if err != nil {
+		return fmt.Errorf("failed to send sticker: %w", err)
+	}
+	var resp graphql.Response[struct {
+		Sent bool `json:"xig_direct_store_sticker_send"`
+	}]
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return fmt.Errorf("failed to parse sticker send response: %w", err)
+	} else if err = resp.AsError(); err != nil {
+		return err
+	} else if !resp.Data.Sent {
+		return errors.New("sticker send response wasn't true")
+	}
+	return nil
+}
+
 func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenRequest) (*slidetypes.SendMediaResponse, error) {
 	session := c.GetInstagramNativeSession()
 	if session == nil {

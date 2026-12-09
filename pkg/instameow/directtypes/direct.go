@@ -72,6 +72,13 @@ type SendMediaRequest struct {
 	ReplyToUserID string
 }
 
+type SendStoreStickerRequest struct {
+	ThreadID      string
+	ClientContext string
+	StickerID     string
+	ReplyTo       *ItemRef
+}
+
 type SendTextRequest struct {
 	ThreadID          string
 	RecipientID       string

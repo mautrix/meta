@@ -181,6 +181,24 @@ func (c *Client) webMediaInfoHeaders(mediaShortcode string) http.Header {
 func (c *Client) FetchReel(ctx context.Context, reelIDs []string, mediaID string) (*responses.ReelInfoResponse, error) {
 	if c == nil {
 		return nil, ErrClientIsNil
+	} else if c.HasNativeSession() {
+		payload := map[string]any{
+			"reason":   "on_tap",
+			"reel_ids": reelIDs,
+			"source":   "reel_direct",
+		}
+		if mediaID != "" {
+			payload["media_id"] = mediaID
+		}
+		body, err := c.makeNativeSignedRequest(ctx, c.GetInstagramNativeSession(), "feed/reels_media/", payload)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch reels by ids %v: %w", reelIDs, err)
+		}
+		var reelInfo *responses.ReelInfoResponse
+		if err = json.Unmarshal(body, &reelInfo); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal response bytes into *responses.ReelInfoResponse: %w", err)
+		}
+		return reelInfo, nil
 	}
 	h := c.http.BuildHeaders(true, false)
 	h.Set("x-requested-with", "XMLHttpRequest")

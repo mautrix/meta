@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -369,21 +368,6 @@ func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.Port
 		out.PageInfo.HasNextPage = olderCursor != ""
 	}
 	return out, nil
-}
-
-func (ic *IGClient) fetchNativeMessagesUpTo(ctx context.Context, igThreadID string, ts time.Time) (*slidetypes.SlideMessages, error) {
-	cursor := new(big.Int).Lsh(big.NewInt((ts.UnixMilli()+1)*1000), 64)
-	items, _, err := ic.Client.FetchThreadPage(ctx, igThreadID, cursor.String())
-	if err != nil {
-		return nil, err
-	}
-	messages := &slidetypes.SlideMessages{}
-	for _, item := range items {
-		if msg := item.ToSlide(nil, 0); msg != nil {
-			messages.Edges = append(messages.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
-		}
-	}
-	return messages, nil
 }
 
 func (ic *IGClient) resolveNativeUsers(ctx context.Context, pks []int64) (fbids map[int64]int64, missing []int64, err error) {

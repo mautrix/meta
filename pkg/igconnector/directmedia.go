@@ -252,11 +252,16 @@ func (ic *IGConnector) refreshBlobMedia(
 			Str("message_id", fbMsgID.ID).
 			Str("attachment_fbid", info.AttachmentFBID).
 			Int("part_index", info.PartIndex).
-			Msg("Refreshing blob media by re-fetching native messages up to the target")
-		messages, err = client.fetchNativeMessagesUpTo(ctx, meta.IGThreadID, msg.Timestamp)
+			Msg("Refreshing blob media by re-fetching the native item")
+		item, err := client.Client.FetchNativeItem(ctx, meta.IGThreadID, fbMsgID.ID, msg.Timestamp)
 		if err != nil {
-			return "", fmt.Errorf("failed to fetch native messages: %w", err)
+			return "", fmt.Errorf("failed to fetch native item: %w", err)
 		}
+		itemMsg := item.ToSlide(nil, 0)
+		if itemMsg == nil {
+			return "", fmt.Errorf("unsupported native item type %s", item.ItemType)
+		}
+		messages = &slidetypes.SlideMessages{Edges: []slidetypes.Node[*slidetypes.Message]{{Node: itemMsg}}}
 	} else if nextMsg, err := ic.Bridge.DB.Message.GetFirstNonFakePartAfterTime(ctx, msg.Room, msg.Timestamp.Add(1*time.Second)); err != nil {
 		return "", fmt.Errorf("failed to get first message after time: %w", err)
 	} else if nextMsg != nil {

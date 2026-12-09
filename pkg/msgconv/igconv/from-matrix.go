@@ -62,7 +62,14 @@ func (mc *MessageConverter) ToInstagram(
 		} // TODO log warning in else case?
 	}
 	if evt.Type == event.EventSticker {
-		if nativeStickerID != "" {
+		if nativeStickerID != "" && client.HasNativeSession() {
+			return &directtypes.SendStoreStickerRequest{
+				ThreadID:      meta.IGThreadID,
+				ClientContext: strconv.FormatInt(otid, 10),
+				StickerID:     nativeStickerID,
+				ReplyTo:       nativeItemRef(replyTo),
+			}, nil
+		} else if nativeStickerID != "" {
 			if meta.IGID == "" {
 				return nil, fmt.Errorf("no IGID for thread saved")
 			}
@@ -248,16 +255,23 @@ func (mc *MessageConverter) nativeReplyTo(ctx context.Context, client *instameow
 	if replyTo == nil {
 		return nil, "", nil
 	}
-	replyMeta := replyTo.Metadata.(*metaid.MessageMetadata)
 	userID, err := mc.nativeUserID(ctx, client, metaid.ParseUserID(replyTo.SenderID))
 	if err != nil {
 		return nil, "", err
 	}
+	return nativeItemRef(replyTo), userID, nil
+}
+
+func nativeItemRef(msg *database.Message) *directtypes.ItemRef {
+	if msg == nil {
+		return nil
+	}
+	meta := msg.Metadata.(*metaid.MessageMetadata)
 	return &directtypes.ItemRef{
-		ItemID:        replyMeta.IGItemID,
-		ClientContext: replyMeta.IGClientContext,
-		ItemType:      replyMeta.IGItemType,
-	}, userID, nil
+		ItemID:        meta.IGItemID,
+		ClientContext: meta.IGClientContext,
+		ItemType:      meta.IGItemType,
+	}
 }
 
 func (mc *MessageConverter) nativeParticipantIDs(ctx context.Context, client *instameow.Client, portal *bridgev2.Portal) ([]string, error) {

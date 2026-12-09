@@ -144,6 +144,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		ClientDocID:  "230942130613574727333027324333",
 		FriendlyName: "IGDirectEditMessageMutation",
 	},
+	"IGDirectStoreStickerSendMutationPando": {
+		ClientDocID:  "39628187887122850888307863755",
+		FriendlyName: "IGDirectStoreStickerSendMutation",
+	},
 	"IGDirectItemSeenMutation": {
 		ClientDocID:  "421890028716509129940137474254",
 		FriendlyName: "IGDirectItemSeenMutation",
