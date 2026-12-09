@@ -2,6 +2,8 @@
 
 Interoperability notes for mautrix-meta. Static analysis of the publicly downloadable APK only. No account was used and no request was sent to Meta.
 
+The hashed procedure IDs in native db 1 pushes, and how their arguments are encoded, are covered separately in [`messenger-native-procedures/`](messenger-native-procedures/README.md).
+
 ## Subject
 
 | Item | Value |
