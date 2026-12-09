@@ -372,7 +372,7 @@ func (mc *MessageConverter) attachmentReuploadParams(att *slidetypes.Attachment,
 		URL:            cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL),
 		PreviewWidth:   att.PreviewWidth,
 		PreviewHeight:  att.PreviewHeight,
-		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID},
+		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID, FallbackURL: att.AttachmentCDNFallbackURL},
 	}
 }
 
@@ -384,7 +384,7 @@ func (mc *MessageConverter) audioReuploadParams(att *slidetypes.AudioAttachment)
 		AttachmentType: table.AttachmentTypeAudio,
 		URL:            att.AttachmentCDNURL,
 		Duration:       att.PlayableDurationMS,
-		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID},
+		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID, FallbackURL: att.AttachmentCDNFallbackURL},
 	}
 }
 

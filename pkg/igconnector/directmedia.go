@@ -177,23 +177,39 @@ func (ic *IGConnector) refreshMediaURL(
 			return "", err
 		}
 		info.URL = refreshedURL
-		if mediaInfo.Type == metaid.DirectMediaTypeMetaXMA {
-			msg.Metadata.(*metaid.MessageMetadata).XMADirectMediaMeta, err = json.Marshal(info)
-		} else {
-			msg.Metadata.(*metaid.MessageMetadata).DirectMediaMeta, err = json.Marshal(info)
-		}
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to marshal updated direct media metadata")
-		} else if err = ic.Bridge.DB.Message.Update(ctx, msg); err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to update message in database after refreshing XMA media")
-		} else {
-			zerolog.Ctx(ctx).Debug().Msg("Updated message in database with refreshed XMA media URL")
-		}
+		ic.saveRefreshedMedia(ctx, mediaInfo, msg, info)
 		return refreshedURL, nil
 	} else if mediaInfo.Type == metaid.DirectMediaTypeMetaXMA {
 		return "", fmt.Errorf("can't refresh blob media for XMA type")
+	} else if info.FallbackURL != "" && client.Client.HasNativeSession() {
+		refreshedURL, err := client.Client.FetchMediaFallback(ctx, info.FallbackURL)
+		if err == nil {
+			info.URL = refreshedURL
+			info.ExpiresAt = jsontime.UM(mediadl.ParseExpiryFromURL(refreshedURL))
+			ic.saveRefreshedMedia(ctx, mediaInfo, msg, info)
+			return refreshedURL, nil
+		}
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to refresh media through its fallback URL, re-fetching messages")
 	}
 	return ic.refreshBlobMedia(ctx, client, msg, info)
+}
+
+func (ic *IGConnector) saveRefreshedMedia(ctx context.Context, mediaInfo *metaid.MediaInfo, msg *database.Message, info *mediadl.DirectMediaMeta) {
+	updated, err := json.Marshal(info)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to marshal updated direct media metadata")
+		return
+	}
+	if mediaInfo.Type == metaid.DirectMediaTypeMetaXMA {
+		msg.Metadata.(*metaid.MessageMetadata).XMADirectMediaMeta = updated
+	} else {
+		msg.Metadata.(*metaid.MessageMetadata).DirectMediaMeta = updated
+	}
+	if err = ic.Bridge.DB.Message.Update(ctx, msg); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to update message in database after refreshing media")
+	} else {
+		zerolog.Ctx(ctx).Debug().Msg("Updated message in database with refreshed media URL")
+	}
 }
 
 // refreshBlobMedia re-fetches messages to get fresh attachment URLs.
@@ -229,12 +245,21 @@ func (ic *IGConnector) refreshBlobMedia(
 		return "", fmt.Errorf("not a FB message ID: %s", msg.ID)
 	}
 
-	nextMsg, err := ic.Bridge.DB.Message.GetFirstNonFakePartAfterTime(ctx, msg.Room, msg.Timestamp.Add(1*time.Second))
-	if err != nil {
-		return "", fmt.Errorf("failed to get first message after time: %w", err)
-	}
 	var messages *slidetypes.SlideMessages
-	if nextMsg != nil {
+	if client.Client.HasNativeSession() {
+		log.Debug().
+			Int64("thread_key", threadKey).
+			Str("message_id", fbMsgID.ID).
+			Str("attachment_fbid", info.AttachmentFBID).
+			Int("part_index", info.PartIndex).
+			Msg("Refreshing blob media by re-fetching native messages up to the target")
+		messages, err = client.fetchNativeMessagesUpTo(ctx, meta.IGThreadID, msg.Timestamp)
+		if err != nil {
+			return "", fmt.Errorf("failed to fetch native messages: %w", err)
+		}
+	} else if nextMsg, err := ic.Bridge.DB.Message.GetFirstNonFakePartAfterTime(ctx, msg.Room, msg.Timestamp.Add(1*time.Second)); err != nil {
+		return "", fmt.Errorf("failed to get first message after time: %w", err)
+	} else if nextMsg != nil {
 		nextMsgID, ok := metaid.ParseMessageID(nextMsg.ID).(metaid.ParsedFBMessageID)
 		if !ok {
 			return "", fmt.Errorf("next message is not a FB message ID: %s", nextMsg.ID)

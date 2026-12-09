@@ -17,10 +17,12 @@
 package instameow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -269,9 +271,30 @@ func (c *Client) makeNativeSignedRequest(ctx context.Context, session *types.Ins
 	if err != nil {
 		return nil, err
 	}
+	return c.makeNativePostRequest(ctx, path, "signed_body=SIGNATURE."+url.QueryEscape(string(payloadJSON)))
+}
+
+func (c *Client) makeNativeFormRequest(ctx context.Context, session *types.InstagramNativeSession, path string, form url.Values) ([]byte, error) {
+	form.Set("_uuid", session.Device.DeviceID)
+	pairs := make([]string, 0, len(form)*2)
+	for _, key := range slices.SortedFunc(maps.Keys(form), func(a, b string) int {
+		return cmp.Compare(javaStringHash(a), javaStringHash(b))
+	}) {
+		pairs = append(pairs, key, form.Get(key))
+	}
+	return c.makeNativePostRequest(ctx, path, orderedQuery(pairs...))
+}
+
+func javaStringHash(s string) (hash int32) {
+	for i := range len(s) {
+		hash = 31*hash + int32(s[i])
+	}
+	return
+}
+
+func (c *Client) makeNativePostRequest(ctx context.Context, path, body string) ([]byte, error) {
 	endpoint, _, _ := strings.Cut(path, "?")
-	body := []byte("signed_body=SIGNATURE." + url.QueryEscape(string(payloadJSON)))
-	resp, respBody, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodPost, c.nativeAPIHeaders(endpoint), body, types.FORM)
+	resp, respBody, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodPost, c.nativeAPIHeaders(endpoint), []byte(body), types.FORM)
 	if err != nil {
 		c.checkResponseError(err)
 		return nil, err
@@ -294,14 +317,22 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 		return nil, ErrNativeSessionMissing
 	}
 	path := "direct_v2/threads/broadcast/raven_attachment/"
+	kind := "image"
 	if req.Video {
 		path += "?video=1"
+		kind = "video"
 	}
 	viewMode := "once"
+	uploadViewMode := "0"
 	if req.Replayable {
 		viewMode = "replayable"
+		uploadViewMode = "1"
 	}
-	attachmentFBID, err := c.uploadRavenMedia(ctx, req)
+	attachmentFBID, err := c.uploadNativeMedia(ctx, req.ClientContext, "messenger_"+kind, req.Data, req.MimeType, map[string]string{
+		kind + "_type":              "FILE_ATTACHMENT",
+		"ig_raven_metadata":         "{}",
+		"ephemeral_media_view_mode": uploadViewMode,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -327,16 +358,105 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 	if err != nil {
 		return nil, fmt.Errorf("failed to send raven media: %w", err)
 	}
+	return parseItemAck(body)
+}
+
+const nativeSendAttribution = "inbox"
+
+func sendItemForm(session *types.InstagramNativeSession, threadID, clientContext string) url.Values {
+	threadIDs, _ := json.Marshal([]string{threadID})
+	return url.Values{
+		"action":               {"send_item"},
+		"thread_ids":           {string(threadIDs)},
+		"client_context":       {clientContext},
+		"offline_threading_id": {clientContext},
+		"mutation_token":       {clientContext},
+		"device_id":            {session.Device.AndroidDeviceID},
+		"send_attribution":     {nativeSendAttribution},
+	}
+}
+
+func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMediaRequest) (*slidetypes.SendMediaResponse, error) {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return nil, ErrNativeSessionMissing
+	}
+	uploadID := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	var namespace, path string
+	var form url.Values
+	headers := map[string]string{}
+	switch {
+	case req.VoiceWaveform != nil:
+		namespace, path = "messenger_audio", "voice_attachment/"
+		headers["audio_type"] = "FILE_ATTACHMENT"
+		amplitudes := make([]string, len(req.VoiceWaveform.Amplitudes))
+		for i, amp := range req.VoiceWaveform.Amplitudes {
+			amplitudes[i] = javaFloatString(amp)
+		}
+		form = sendItemForm(session, req.ThreadID, req.ClientContext)
+		form.Set("upload_id", uploadID)
+		form.Set("waveform", "["+strings.Join(amplitudes, ",")+"]")
+		form.Set("waveform_sampling_frequency_hz", strconv.Itoa(req.VoiceWaveform.SamplingFrequency))
+	case strings.HasPrefix(req.MimeType, "image/") || strings.HasPrefix(req.MimeType, "video/"):
+		form = sendItemForm(session, req.ThreadID, req.ClientContext)
+		form.Set("meta_gallery_media_info", "[]")
+		form.Set("is_duplicate_attachment", "false")
+		switch {
+		case strings.HasPrefix(req.MimeType, "video/"):
+			namespace, path = "messenger_video", "video_attachment/"
+			headers["video_type"] = "FILE_ATTACHMENT"
+			form.Set("video_result", "")
+		case req.MimeType == "image/gif":
+			namespace, path = "messenger_gif", "animated_image_attachment/"
+			headers["image_type"] = "FILE_ATTACHMENT"
+			form.Set("allow_full_aspect_ratio", "true")
+		default:
+			namespace, path = "messenger_image", "photo_attachment/"
+			headers["image_type"] = "FILE_ATTACHMENT"
+			headers["X-Instagram-Rupload-Params"] = `{"is_optimistic_upload":"true"}`
+			form.Set("allow_full_aspect_ratio", "true")
+		}
+	default:
+		namespace, path = "messenger_file", "file_attachment/"
+		headers["file_type"] = "FILE_ATTACHMENT"
+		headers["x-entity-name"] = req.FileName
+		form = url.Values{
+			"thread_id":        {req.ThreadID},
+			"mutation_token":   {req.ClientContext},
+			"send_attribution": {nativeSendAttribution},
+		}
+	}
+	attachmentFBID, err := c.uploadNativeMedia(ctx, uploadID, namespace, req.Data, req.MimeType, headers)
+	if err != nil {
+		return nil, err
+	}
+	form.Set("attachment_fbid", attachmentFBID)
+	body, err := c.makeNativeFormRequest(ctx, session, "direct_v2/threads/broadcast/"+path, form)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send media: %w", err)
+	}
+	return parseItemAck(body)
+}
+
+func javaFloatString(f float64) string {
+	str := strconv.FormatFloat(f, 'f', -1, 32)
+	if !strings.Contains(str, ".") {
+		str += ".0"
+	}
+	return str
+}
+
+func parseItemAck(body []byte) (*slidetypes.SendMediaResponse, error) {
 	var resp struct {
 		Payload struct {
 			MessageID string                   `json:"msg_id"`
 			Timestamp jsontime.UnixMicroString `json:"timestamp"`
 		} `json:"payload"`
 	}
-	if err = json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("failed to parse raven send response: %w", err)
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("failed to parse send response: %w", err)
 	} else if resp.Payload.MessageID == "" {
-		return nil, errors.New("raven send response has no message ID")
+		return nil, errors.New("send response has no message ID")
 	}
 	return &slidetypes.SendMediaResponse{Message: slidetypes.SentMessage{
 		ID:          resp.Payload.MessageID,
@@ -344,38 +464,45 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 	}}, nil
 }
 
-func (c *Client) uploadRavenMedia(ctx context.Context, req *directtypes.SendRavenRequest) (string, error) {
-	kind := "image"
-	if req.Video {
-		kind = "video"
-	}
-	viewMode := "0"
-	if req.Replayable {
-		viewMode = "1"
-	}
-	entityName := fmt.Sprintf("%s_0_%d", req.ClientContext, rand.Int64N(9e9)+1e9)
+func (c *Client) uploadNativeMedia(ctx context.Context, uploadID, namespace string, data []byte, mimeType string, extraHeaders map[string]string) (string, error) {
+	entityName := fmt.Sprintf("%s_0_%d", uploadID, int32(rand.Uint32()))
 	headers := c.instagramAccountManagerHeaders()
 	headers.Set("content-type", "application/octet-stream")
-	headers.Set(kind+"_type", "FILE_ATTACHMENT")
-	headers.Set("ig_raven_metadata", "{}")
-	headers.Set("ephemeral_media_view_mode", viewMode)
+	headers.Set("x-fb-friendly-name", "undefined:media-upload")
 	headers.Set("x-entity-name", entityName)
-	headers.Set("x-entity-length", strconv.Itoa(len(req.Data)))
-	headers.Set("x-entity-type", req.MimeType)
+	headers.Set("x-entity-length", strconv.Itoa(len(data)))
+	headers.Set("x-entity-type", mimeType)
 	headers.Set("offset", "0")
-	resp, body, err := c.http.MakeRequest(ctx, "https://rupload.facebook.com/messenger_"+kind+"/"+entityName, http.MethodPost, headers, req.Data, types.NONE)
+	for key, value := range extraHeaders {
+		headers.Set(key, value)
+	}
+	resp, body, err := c.http.MakeRequest(ctx, "https://rupload.facebook.com/"+namespace+"/"+entityName, http.MethodPost, headers, data, types.NONE)
 	if err != nil {
 		c.checkResponseError(err)
-		return "", fmt.Errorf("failed to upload raven media: %w", err)
+		return "", fmt.Errorf("failed to upload media: %w", err)
 	}
 	c.updateNativeSession(ctx, resp)
 	var result httpclient.RUploadResponse
 	if err = json.Unmarshal(body, &result); err != nil {
-		return "", fmt.Errorf("failed to parse raven upload response: %w", err)
+		return "", fmt.Errorf("failed to parse upload response: %w", err)
 	} else if result.MediaID == 0 {
-		return "", errors.New("raven upload response has no media ID")
+		return "", errors.New("upload response has no media ID")
 	}
 	return strconv.FormatInt(result.MediaID, 10), nil
+}
+
+func (c *Client) FetchMediaFallback(ctx context.Context, fallbackURL string) (string, error) {
+	resp, _, err := c.http.MakeRequestOnceNoRedirect(ctx, fallbackURL, http.MethodGet, c.instagramAccountManagerHeaders(), nil, types.NONE)
+	if err != nil {
+		c.checkResponseError(err)
+		return "", fmt.Errorf("failed to fetch media fallback: %w", err)
+	}
+	c.updateNativeSession(ctx, resp)
+	location := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusFound || location == "" {
+		return "", fmt.Errorf("unexpected media fallback response %d", resp.StatusCode)
+	}
+	return location, nil
 }
 
 func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string, replay bool) error {

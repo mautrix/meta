@@ -178,6 +178,8 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		})
 	case *slidetypes.SendStoreStickerRequest:
 		resp, err = cli.SendStoreSticker(ctx, req)
+	case *directtypes.SendMediaRequest:
+		resp, err = cli.SendNativeMedia(ctx, req)
 	case *directtypes.SendRavenRequest:
 		resp, err = cli.SendRaven(ctx, req)
 	default:

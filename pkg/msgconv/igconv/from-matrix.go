@@ -123,19 +123,29 @@ func (mc *MessageConverter) ToInstagram(
 		}
 		return &textReq, nil
 	case event.MsgImage, event.MsgVideo, event.MsgAudio, event.MsgFile:
-		if content.BeeperViewLimited != nil {
-			if replyTo != nil {
-				return nil, bridgev2.ErrUnsupportedViewLimitedType
-			}
+		if content.BeeperViewLimited != nil && replyTo != nil {
+			return nil, bridgev2.ErrUnsupportedViewLimitedType
+		} else if content.BeeperViewLimited != nil || client.HasNativeSession() {
 			data, err := portal.Bridge.Bot.DownloadMedia(ctx, content.URL, content.File)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", bridgev2.ErrMediaDownloadFailed, err)
+			}
+			mimeType := cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data))
+			if content.BeeperViewLimited == nil {
+				return &directtypes.SendMediaRequest{
+					ThreadID:      meta.IGThreadID,
+					ClientContext: strconv.FormatInt(otid, 10),
+					Data:          data,
+					MimeType:      mimeType,
+					FileName:      content.GetFileName(),
+					VoiceWaveform: mediadl.VoiceWaveform(content),
+				}, nil
 			}
 			return &directtypes.SendRavenRequest{
 				ThreadID:      meta.IGThreadID,
 				ClientContext: strconv.FormatInt(otid, 10),
 				Data:          data,
-				MimeType:      cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data)),
+				MimeType:      mimeType,
 				Width:         content.GetInfo().Width,
 				Height:        content.GetInfo().Height,
 				Replayable:    content.BeeperViewLimited.Count == 2,

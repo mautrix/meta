@@ -73,6 +73,13 @@ func GetAudioInfo(content *event.MessageEventContent) (waveform []byte, duration
 	return
 }
 
+func VoiceWaveform(content *event.MessageEventContent) *httpclient.WaveformData {
+	if content.MSC3245Voice == nil {
+		return nil
+	}
+	return makeWaveformData(GetAudioInfo(content))
+}
+
 const MaxGIFDimension = 2048
 
 var gifScaleFilter = fmt.Sprintf("scale=%[1]d:%[1]d:force_original_aspect_ratio=decrease:flags=lanczos", MaxGIFDimension)

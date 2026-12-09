@@ -128,6 +128,33 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	if c == nil {
 		return nil, ErrClientIsNil
 	}
+	reqURL := fmt.Sprintf(c.GetEndpoint("media_info"), mediaID)
+	var h http.Header
+	if c.HasNativeSession() {
+		path := fmt.Sprintf("media/%s/info/", url.PathEscape(mediaID))
+		reqURL = instagramMobileAPIBase + path
+		h = c.nativeAPIHeaders(path)
+	} else {
+		h = c.webMediaInfoHeaders(mediaShortcode)
+	}
+
+	resp, respBody, err := c.http.MakeRequest(ctx, reqURL, http.MethodGet, h, nil, types.NONE)
+	if err != nil {
+		c.checkResponseError(err)
+		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
+	}
+	c.updateNativeSession(ctx, resp)
+
+	var mediaInfo *responses.FetchMediaResponse
+	err = json.Unmarshal(respBody, &mediaInfo)
+	if err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response bytes into *responses.FetchMediaResponse (statusCode=%d): %w", resp.StatusCode, err)
+	}
+
+	return mediaInfo, nil
+}
+
+func (c *Client) webMediaInfoHeaders(mediaShortcode string) http.Header {
 	h := c.http.BuildHeaders(true, false)
 	// IG web's PolarisInstajax doesn't send these on REST calls (x-mid only before cookie consent)
 	for _, key := range []string{"x-fb-lsd", "x-mid", "dpr", "viewport-width"} {
@@ -149,21 +176,7 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	h.Set("sec-fetch-mode", "cors")
 	h.Set("sec-fetch-site", "same-origin")
 	h.Set("X-Web-Session-ID", c.configs.WebSessionID)
-	reqUrl := fmt.Sprintf(c.GetEndpoint("media_info"), mediaID)
-
-	resp, respBody, err := c.http.MakeRequest(ctx, reqUrl, http.MethodGet, h, nil, types.NONE)
-	if err != nil {
-		c.checkResponseError(err)
-		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
-	}
-
-	var mediaInfo *responses.FetchMediaResponse
-	err = json.Unmarshal(respBody, &mediaInfo)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal response bytes into *responses.FetchMediaResponse (statusCode=%d): %w", resp.StatusCode, err)
-	}
-
-	return mediaInfo, nil
+	return h
 }
 
 func (c *Client) FetchReel(ctx context.Context, reelIDs []string, mediaID string) (*responses.ReelInfoResponse, error) {

@@ -132,10 +132,11 @@ type MessageContentAudio struct {
 }
 
 type AudioAttachment struct {
-	AttachmentFBID     string `json:"attachment_fbid"`
-	WaveformData       []any  `json:"waveform_data"`
-	PlayableDurationMS int    `json:"playable_duration_ms"`
-	AttachmentCDNURL   string `json:"attachment_cdn_url"`
+	AttachmentFBID           string `json:"attachment_fbid"`
+	WaveformData             []any  `json:"waveform_data"`
+	PlayableDurationMS       int    `json:"playable_duration_ms"`
+	AttachmentCDNURL         string `json:"attachment_cdn_url"`
+	AttachmentCDNFallbackURL string `json:"attachment_cdn_fallback_url"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }

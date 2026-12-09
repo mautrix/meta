@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.mau.fi/util/jsontime"
@@ -57,9 +58,13 @@ type Item struct {
 	} `json:"link"`
 	VoiceMedia *struct {
 		Media *struct {
+			ID    string `json:"id"`
 			Audio *struct {
 				AudioSrc   string `json:"audio_src"`
 				DurationMS int    `json:"duration"`
+				Fallback   *struct {
+					AudioSrc string `json:"audio_src"`
+				} `json:"fallback"`
 			} `json:"audio"`
 		} `json:"media"`
 	} `json:"voice_media"`
@@ -109,15 +114,16 @@ type ActionLog struct {
 }
 
 type XMA struct {
-	XMALayoutType   int    `json:"xma_layout_type"`
-	TargetURL       string `json:"target_url"`
-	TitleText       string `json:"title_text"`
-	SubtitleText    string `json:"subtitle_text"`
-	CaptionBodyText string `json:"caption_body_text"`
-	PreviewURL      string `json:"preview_url"`
-	PreviewWidth    int    `json:"preview_width"`
-	PreviewHeight   int    `json:"preview_height"`
-	PreviewURLInfo  *struct {
+	XMALayoutType    int         `json:"xma_layout_type"`
+	TargetURL        string      `json:"target_url"`
+	TitleText        string      `json:"title_text"`
+	SubtitleText     string      `json:"subtitle_text"`
+	CaptionBodyText  string      `json:"caption_body_text"`
+	PreviewURL       string      `json:"preview_url"`
+	PreviewWidth     int         `json:"preview_width"`
+	PreviewHeight    int         `json:"preview_height"`
+	PreviewMediaFBID json.Number `json:"preview_media_fbid"`
+	PreviewURLInfo   *struct {
 		URL    string `json:"url"`
 		Width  int    `json:"width"`
 		Height int    `json:"height"`
@@ -137,7 +143,8 @@ type MentionedEntity struct {
 }
 
 type Media struct {
-	MediaType      int `json:"media_type"`
+	ID             json.Number `json:"id"`
+	MediaType      int         `json:"media_type"`
 	ImageVersions2 *struct {
 		Candidates []*Version `json:"candidates"`
 	} `json:"image_versions2"`
@@ -145,9 +152,12 @@ type Media struct {
 }
 
 type Version struct {
-	URL    string `json:"url"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
+	URL      string `json:"url"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+	Fallback *struct {
+		URL string `json:"url"`
+	} `json:"fallback"`
 }
 
 type VisualMedia struct {
@@ -375,10 +385,15 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 			return nil
 		}
 		audio := item.VoiceMedia.Media.Audio
-		return &slidetypes.MessageContentAudio{AudioAttachments: []*slidetypes.AudioAttachment{{
+		att := &slidetypes.AudioAttachment{
 			AttachmentCDNURL:   audio.AudioSrc,
 			PlayableDurationMS: audio.DurationMS,
-		}}}
+		}
+		att.AttachmentFBID, _, _ = strings.Cut(item.VoiceMedia.Media.ID, "_")
+		if audio.Fallback != nil {
+			att.AttachmentCDNFallbackURL = audio.Fallback.AudioSrc
+		}
+		return &slidetypes.MessageContentAudio{AudioAttachments: []*slidetypes.AudioAttachment{att}}
 	case "animated_media":
 		if item.AnimatedMedia == nil || item.AnimatedMedia.Images["fixed_height"] == nil {
 			return nil
@@ -443,6 +458,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 			content := &slidetypes.MessageContentMultiMedia{}
 			for _, xma := range item.GenericXMA {
 				if att := xma.attachment(); att != nil {
+					att.AttachmentFBID = xma.PreviewMediaFBID.String()
 					content.Attachments = append(content.Attachments, att)
 				}
 			}
@@ -481,7 +497,11 @@ func (media *Media) attachment() *slidetypes.Attachment {
 	if len(versions) == 0 && media.ImageVersions2 != nil {
 		versions = media.ImageVersions2.Candidates
 	}
-	return bestVersion(versions).attachment()
+	att := bestVersion(versions).attachment()
+	if att != nil {
+		att.AttachmentFBID = media.ID.String()
+	}
+	return att
 }
 
 func bestVersion(versions []*Version) *Version {
@@ -498,7 +518,11 @@ func (v *Version) attachment() *slidetypes.Attachment {
 	if v == nil || v.URL == "" {
 		return nil
 	}
-	return &slidetypes.Attachment{AttachmentCDNURL: v.URL, PreviewWidth: v.Width, PreviewHeight: v.Height}
+	att := &slidetypes.Attachment{AttachmentCDNURL: v.URL, PreviewWidth: v.Width, PreviewHeight: v.Height}
+	if v.Fallback != nil {
+		att.AttachmentCDNFallbackURL = v.Fallback.URL
+	}
+	return att
 }
 
 func (item *Item) xmaList() []*XMA {
