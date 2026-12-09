@@ -132,7 +132,7 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	if mediaShortcode != "" && c.configs.LoadPostByShortcode {
 		resp, err := makeGraphQLRequest[*responses.MediaShortcodeWebInfoQueryResponse](ctx, c, "PolarisPostActionLoadPostQueryShortcodeQuery", &graphql.IGLoadPostByShortcodeGraphQLRequestPayload{
 			Shortcode: mediaShortcode,
-		}, true)
+		}, false)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch the media by shortcode %s: %w", mediaShortcode, err)
 		} else if resp == nil || resp.MediaWebInfo == nil {
