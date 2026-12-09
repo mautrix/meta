@@ -86,15 +86,9 @@ type Item struct {
 		ImageHeight int    `json:"image_height"`
 		AltText     string `json:"alt_text"`
 	} `json:"store_sticker"`
-	AvatarSticker []*XMA `json:"avatar_sticker"`
-	XMAMediaShare []*XMA `json:"xma_media_share"`
-	XMAClip       []*XMA `json:"xma_clip"`
-	XMAStoryShare []*XMA `json:"xma_story_share"`
-	XMAReelShare  []*XMA `json:"xma_reel_share"`
-	XMAProfile    []*XMA `json:"xma_profile"`
-	XMALink       []*XMA `json:"xma_link"`
-	GenericXMA    []*XMA `json:"generic_xma"`
-	Reactions     *struct {
+	Like      string `json:"like"`
+	XMA       []*XMA `json:"-"`
+	Reactions *struct {
 		Emojis []*struct {
 			Timestamp jsontime.UnixMicro `json:"timestamp"`
 			SenderID  int64              `json:"sender_id"`
@@ -337,6 +331,8 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 			msg.IGDSnippet = item.DirectGroupPoll[0].ActionLog.Description
 			return &slidetypes.MessageContentAdminText{}
 		}
+	case "like":
+		return &slidetypes.MessageContentText{TextBody: item.Like}
 	case "placeholder":
 		if item.Placeholder != nil {
 			return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
@@ -355,15 +351,15 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 			PreviewHeight: item.StoreSticker.ImageHeight,
 		}
 	case "avatar_sticker":
-		if len(item.AvatarSticker) > 0 && item.AvatarSticker[0] != nil {
-			if img := item.AvatarSticker[0].previewImage(); img != nil {
+		if len(item.XMA) > 0 && item.XMA[0] != nil {
+			if img := item.XMA[0].previewImage(); img != nil {
 				return &slidetypes.MessageContentSticker{PreviewURL: img.URL, PreviewWidth: img.Width, PreviewHeight: img.Height}
 			}
 		}
 	case "generic_xma":
-		if len(item.GenericXMA) > 0 && item.GenericXMA[0] != nil && item.GenericXMA[0].XMALayoutType == 9 {
+		if len(item.XMA) > 0 && item.XMA[0] != nil && item.XMA[0].XMALayoutType == 9 {
 			content := &slidetypes.MessageContentMultiMedia{}
-			for _, xma := range item.GenericXMA {
+			for _, xma := range item.XMA {
 				if att := xma.attachment(); att != nil {
 					content.Attachments = append(content.Attachments, att)
 				}
@@ -375,8 +371,8 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 		}
 		fallthrough
 	default:
-		if xmas := item.xmaList(); len(xmas) > 0 && xmas[0] != nil {
-			return &slidetypes.MessageContentXMA{XMA: xmas[0].toSlide(item), XMATextBody: item.Text}
+		if len(item.XMA) > 0 && item.XMA[0] != nil {
+			return &slidetypes.MessageContentXMA{XMA: item.XMA[0].toSlide(item), XMATextBody: item.Text}
 		}
 	}
 	return nil
@@ -423,13 +419,15 @@ func (v *Version) attachment() *slidetypes.Attachment {
 	return &slidetypes.Attachment{AttachmentCDNURL: v.URL, PreviewWidth: v.Width, PreviewHeight: v.Height}
 }
 
-func (item *Item) xmaList() []*XMA {
-	for _, xmas := range [][]*XMA{
-		item.XMAMediaShare, item.XMAClip, item.XMAStoryShare, item.XMAReelShare, item.XMAProfile, item.XMALink, item.GenericXMA,
-	} {
-		if len(xmas) > 0 {
-			return xmas
-		}
+func (item *Item) UnmarshalJSON(data []byte) error {
+	type plainItem Item
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, (*plainItem)(item)); err != nil {
+		return err
+	} else if err = json.Unmarshal(data, &fields); err != nil {
+		return err
+	} else if raw := fields[item.ItemType]; len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &item.XMA) != nil {
+		item.XMA = nil
 	}
 	return nil
 }
