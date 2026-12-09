@@ -266,7 +266,7 @@ func (ic *IGClient) getAndResyncThread(ctx context.Context, threadIGID, source s
 	return evt.PortalKey, nil
 }
 
-func (ic *IGClient) resyncMissingThread(threadIGID string) {
+func (ic *IGClient) resyncMissingThread(threadIGID string, resync func(ctx context.Context, threadID, source string) (networkid.PortalKey, error)) {
 	if !ic.missingThreads.Add(threadIGID) {
 		return
 	}
@@ -283,7 +283,7 @@ func (ic *IGClient) resyncMissingThread(threadIGID string) {
 		delay *= 2
 		if ic.Client == nil {
 			return
-		} else if _, err := ic.getAndResyncThread(ctx, threadIGID, "missing thread"); err == nil {
+		} else if _, err := resync(ctx, threadIGID, "missing thread"); err == nil {
 			return
 		} else if !errors.Is(err, httpclient.ErrRateLimited) {
 			log.Err(err).Msg("Failed to resync missing thread")
@@ -384,7 +384,7 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 	portalKey, didResync, err := ic.ensurePortal(ctx, d.ThreadIGID, allowCreate, fmt.Sprintf("delta %s", d.TypeName))
 	if errors.Is(err, httpclient.ErrRateLimited) {
 		log.Warn().Err(err).Msg("Failed to get info for missing thread, will retry later")
-		go ic.resyncMissingThread(d.ThreadIGID)
+		go ic.resyncMissingThread(d.ThreadIGID, ic.getAndResyncThread)
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("failed to ensure portal for thread %s: %w", d.ThreadIGID, err)

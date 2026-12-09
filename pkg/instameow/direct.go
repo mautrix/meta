@@ -35,14 +35,14 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
-func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
-	path := "direct_v2/inbox/"
+func (c *Client) fetchInbox(ctx context.Context, folder, fetchReason string) (*directtypes.InboxResponse, error) {
+	path := "direct_v2/" + folder + "/"
 	query := orderedQuery(
 		"include_old_mrs", "false",
 		"igd_request_log_tracking_id", uuid.NewString(),
 		"thread_message_limit", "5",
 		"limit", "15",
-		"fetch_reason", "initial_snapshot",
+		"fetch_reason", fetchReason,
 	)
 	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
 	if err != nil {
@@ -59,12 +59,12 @@ func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, er
 	return &inbox, nil
 }
 
-func (c *Client) FetchNativeThread(ctx context.Context, threadID, cursor string) (*directtypes.Thread, error) {
+func (c *Client) FetchNativeThread(ctx context.Context, threadID string) (*directtypes.Thread, error) {
 	path := "direct_v2/threads/" + threadID + "/"
 	query := orderedQuery(
-		"cursor", cursor,
-		"direction", "older",
-		"limit", "1",
+		"limit", "20",
+		"visual_message_return_type", "unseen",
+		"igd_request_log_tracking_id", uuid.NewString(),
 	)
 	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
 	if err != nil {
@@ -82,7 +82,7 @@ func (c *Client) FetchNativeThread(ctx context.Context, threadID, cursor string)
 }
 
 func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
-	inbox, err := c.fetchInbox(ctx)
+	inbox, err := c.fetchInbox(ctx, "inbox", "initial_snapshot")
 	if err != nil {
 		return nil, time.Time{}, err
 	} else if inbox.Viewer == nil || inbox.Viewer.InteropMessagingUserFBID == 0 {
@@ -98,6 +98,14 @@ func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, t
 	mailbox.ThreadsByFolder = nativeThreadList(ctx, inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
 	mailbox.ThreadsByFolder.PageInfo.HasNextPage = inbox.Inbox.HasOlder
 	return mailbox, inbox.SnapshotAtMS.Time, nil
+}
+
+func (c *Client) FetchNativeRequests(ctx context.Context) ([]*directtypes.Thread, error) {
+	inbox, err := c.fetchInbox(ctx, "pending_inbox", "secondary_snapshot")
+	if err != nil {
+		return nil, err
+	}
+	return inbox.Inbox.Threads, nil
 }
 
 func nativeThreadList(
