@@ -325,8 +325,10 @@ func (m *MetaNativeLogin) SubmitUserInput(
 			} else if errors.Is(err, instameow.ErrInstagramWebTwoFactorCodeRejected) {
 				return instagramWebTwoFactorStep(
 					m.webTwoFactor,
-					msgStepTwoFactorRejectedInstructions.Message(),
+					instagramWebTwoFactorInstructions(err, msgStepTwoFactorRejectedInstructions),
 				), nil
+			} else if igErr, ok := errors.AsType[*instameow.InstagramWebTwoFactorError](err); ok {
+				return instagramWebTwoFactorStep(m.webTwoFactor, l10n.Unlocalized(igErr.Message)), nil
 			} else if errors.Is(err, httpclient.ErrRateLimited) {
 				return nil, loginerrors.WithMessage(loginerrors.RateLimited, "Instagram is temporarily limiting verification attempts. Wait a while before starting a new login.")
 			} else if errors.Is(err, httpclient.ErrAccountSuspended) {
@@ -428,6 +430,9 @@ func (m *MetaNativeLogin) submitWebCredentials(
 			})
 		} else if isMissingInstagramWebTwoFactorCSRF(err) {
 			return m.start(ctx, msgStepCredentialsCSRFInstructions.Message())
+		} else if igErr, ok := errors.AsType[*instameow.InstagramWebTwoFactorError](err); ok {
+			m.clearCAAFallback()
+			return instagramCredentialsStep(l10n.Unlocalized(igErr.Message)), nil
 		}
 		return nil, wrapInstagramRespError(fmt.Errorf("failed to create Instagram web session: %w", err))
 	}
@@ -453,7 +458,7 @@ func (m *MetaNativeLogin) selectWebTwoFactorMethod(ctx context.Context, method i
 			return nil, ctx.Err()
 		}
 		m.User.Log.Warn().Err(err).Str("challenge_type", string(method)).Msg("Failed to send Instagram web two-factor code")
-		return instagramWebTwoFactorStep(m.webTwoFactor, msgStepTwoFactorSendFailedInstructions.Message()), nil
+		return instagramWebTwoFactorStep(m.webTwoFactor, instagramWebTwoFactorInstructions(err, msgStepTwoFactorSendFailedInstructions)), nil
 	}
 	m.webTwoFactor = challenge
 	return instagramWebTwoFactorStep(challenge, l10n.Message{}), nil
@@ -893,6 +898,13 @@ func instagramWebTwoFactorMethodField(challenge *instameow.InstagramWebTwoFactor
 		DefaultValue: string(challenge.Method),
 		Options:      options,
 	}
+}
+
+func instagramWebTwoFactorInstructions(err error, fallback *l10n.Template) l10n.Message {
+	if igErr, ok := errors.AsType[*instameow.InstagramWebTwoFactorError](err); ok {
+		return l10n.Unlocalized(igErr.Message)
+	}
+	return fallback.Message()
 }
 
 func instagramWebTwoFactorStep(
