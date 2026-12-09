@@ -386,6 +386,9 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 	}
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
+		if item.Ignored() {
+			continue
+		}
 		msg := item.ToSlide(fbids, viewer.InteropMessagingUserFBID)
 		if msg == nil && item.MessageID != "" {
 			return nil, fmt.Errorf("%w (%s item %s)", errNativePageNeedsWeb, item.ItemType, item.MessageID)
