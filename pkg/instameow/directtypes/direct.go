@@ -68,6 +68,36 @@ type SendMediaRequest struct {
 	MimeType      string
 	FileName      string
 	VoiceWaveform *httpclient.WaveformData
+	ReplyTo       *ItemRef
+	ReplyToUserID string
+}
+
+type SendTextRequest struct {
+	ThreadID          string
+	RecipientID       string
+	ClientContext     string
+	Text              string
+	MentionedEntities []MentionedEntity
+	Commands          []Command
+	MentionedUserIDs  []string
+	ReplyTo           *ItemRef
+	ReplyToUserID     string
+}
+
+type CommandType int
+
+const CommandTypeEveryone CommandType = 3
+
+type Command struct {
+	Offset int         `json:"offset"`
+	Length int         `json:"length"`
+	Type   CommandType `json:"type"`
+}
+
+type ItemRef struct {
+	ItemID        string
+	ClientContext string
+	ItemType      string
 }
 
 type Thread struct {

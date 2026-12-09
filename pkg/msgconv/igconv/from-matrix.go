@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/rs/zerolog"
@@ -33,6 +34,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
@@ -86,6 +88,9 @@ func (mc *MessageConverter) ToInstagram(
 		text, mentions := mc.HTMLParser.Parse(ctx, content, portal)
 		if content.Mentions != nil && content.Mentions.Room && portal.RoomType != database.RoomTypeDM {
 			text, mentions = textfmt.RoomMentionToMeta(text, mentions, threadID)
+		}
+		if client.HasNativeSession() {
+			return mc.toNativeText(ctx, client, portal, text, mentions, replyTo, otid)
 		}
 		realMentions, mentionedUserIDs, commands := slidetypes.SocketMentionsToInput(mentions)
 		textReq := slidetypes.SendTextRequest{
@@ -183,4 +188,96 @@ func (mc *MessageConverter) ToInstagram(
 	default:
 		return nil, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)
 	}
+}
+
+func (mc *MessageConverter) toNativeText(
+	ctx context.Context,
+	client *instameow.Client,
+	portal *bridgev2.Portal,
+	text string,
+	mentions socket.Mentions,
+	replyTo *database.Message,
+	otid int64,
+) (*directtypes.SendTextRequest, error) {
+	req := &directtypes.SendTextRequest{
+		ThreadID:      portal.Metadata.(*metaid.PortalMetadata).IGThreadID,
+		ClientContext: strconv.FormatInt(otid, 10),
+		Text:          text,
+	}
+	var err error
+	if req.ThreadID == "" {
+		if portal.RoomType != database.RoomTypeDM {
+			return nil, fmt.Errorf("no IG thread ID for group thread saved")
+		} else if req.RecipientID, err = mc.nativeUserID(ctx, client, metaid.ParseFBPortalID(portal.ID)); err != nil {
+			return nil, err
+		}
+	}
+	for _, mention := range mentions {
+		switch mention.Type {
+		case socket.MentionTypePerson:
+			req.MentionedEntities = append(req.MentionedEntities, directtypes.MentionedEntity{
+				FBID:   strconv.FormatInt(mention.ID, 10),
+				Offset: mention.Offset,
+				Length: mention.Length,
+			})
+		case socket.MentionTypeThread:
+			utf16Text := textfmt.NewUTF16String(req.Text)
+			req.Text = slices.Concat(utf16Text[:mention.Offset+1], textfmt.UTF16String{0x200d}, utf16Text[mention.Offset+1:]).String()
+			for i, entity := range req.MentionedEntities {
+				if entity.Offset > mention.Offset {
+					req.MentionedEntities[i].Offset++
+				}
+			}
+			req.Commands = []directtypes.Command{{Offset: mention.Offset, Length: mention.Length + 1, Type: directtypes.CommandTypeEveryone}}
+			if req.MentionedUserIDs, err = mc.nativeParticipantIDs(ctx, client, portal); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if replyTo != nil {
+		replyMeta := replyTo.Metadata.(*metaid.MessageMetadata)
+		req.ReplyTo = &directtypes.ItemRef{
+			ItemID:        replyMeta.IGItemID,
+			ClientContext: replyMeta.IGClientContext,
+			ItemType:      replyMeta.IGItemType,
+		}
+		if req.ReplyToUserID, err = mc.nativeUserID(ctx, client, metaid.ParseUserID(replyTo.SenderID)); err != nil {
+			return nil, err
+		}
+	}
+	return req, nil
+}
+
+func (mc *MessageConverter) nativeParticipantIDs(ctx context.Context, client *instameow.Client, portal *bridgev2.Portal) ([]string, error) {
+	members, err := portal.Bridge.Matrix.GetMembers(ctx, portal.MXID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get room members: %w", err)
+	}
+	var userIDs []string
+	for mxid, member := range members {
+		ghostID, ok := portal.Bridge.Matrix.ParseGhostMXID(mxid)
+		if !ok || member.Membership != event.MembershipJoin {
+			continue
+		} else if fbid := metaid.ParseUserID(ghostID); fbid != client.GetOwnFBID() {
+			userID, err := mc.nativeUserID(ctx, client, fbid)
+			if err != nil {
+				return nil, err
+			}
+			userIDs = append(userIDs, userID)
+		}
+	}
+	return userIDs, nil
+}
+
+func (mc *MessageConverter) nativeUserID(ctx context.Context, client *instameow.Client, fbid int64) (string, error) {
+	if fbid == client.GetOwnFBID() {
+		return client.GetInstagramNativeSession().UserID, nil
+	}
+	userID, err := mc.DB.GetIGUserForFBID(ctx, fbid)
+	if err != nil {
+		return "", fmt.Errorf("failed to get IG user ID of %d: %w", fbid, err)
+	} else if userID == "" {
+		return "", fmt.Errorf("IG user ID of %d not found", fbid)
+	}
+	return userID, nil
 }

@@ -181,7 +181,10 @@ func (mc *MessageConverter) ToMatrix(
 			if part.DBMetadata == nil {
 				part.DBMetadata = &metaid.MessageMetadata{}
 			}
-			part.DBMetadata.(*metaid.MessageMetadata).IGItemID = msg.IGItemID
+			partMeta := part.DBMetadata.(*metaid.MessageMetadata)
+			partMeta.IGItemID = msg.IGItemID
+			partMeta.IGClientContext = msg.OfflineThreadingID
+			partMeta.IGItemType = msg.IGItemType
 		}
 	}
 	return cm
