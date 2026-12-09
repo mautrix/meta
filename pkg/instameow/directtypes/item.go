@@ -214,6 +214,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 	msg := &slidetypes.Message{
 		ID:          item.MessageID,
 		SenderFBID:  userFBIDs[item.UserID],
+		SenderIGID:  item.UserID,
 		TimestampMS: jsontime.UnixMilliString{Time: item.Timestamp.Truncate(time.Millisecond)},
 		IGItemID:    item.ItemID,
 	}
