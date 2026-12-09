@@ -11,7 +11,7 @@ variables:
 
 workflow:
   rules:
-  - if: $CI_COMMIT_BRANCH !~ /^(iFixRobots|indent)\//
+  - if: $CI_COMMIT_BRANCH =~ /^(iFixRobots|indent)\//
     when: never
   - when: always
 
