@@ -72,6 +72,7 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 	}
 	c.socketWasSynced.Store(true)
 	c.socketWasConnected.Store(true)
+	c.startNativeProbe(ctx)
 
 	return nil
 }
@@ -160,10 +161,12 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 	} else {
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
-		if c.configs.MessengerOpenWrite && isSequenceOnlyMailboxTransaction(tbl) {
-			if c.mailboxResnapshot.isEcho(tbl) {
+		if isSequenceOnlyMailboxTransaction(tbl) {
+			echo := c.configs.MessengerOpenWrite && c.mailboxResnapshot.isEcho(tbl)
+			logMailboxBump(ctx, echo)
+			if echo {
 				zerolog.Ctx(ctx).Debug().Msg("Ignoring mailbox sequence bump caused by resubscribing")
-			} else {
+			} else if c.configs.MessengerOpenWrite {
 				c.scheduleMailboxResnapshot(ctx)
 			}
 		}

@@ -1,0 +1,203 @@
+package messagix
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	flatbuffers "github.com/google/flatbuffers/go"
+	"github.com/rs/zerolog"
+
+	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
+	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
+	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
+)
+
+// EXPERIMENT (not for merge): listen-only native db 1 subscription that logs frame sizes, to see
+// whether the native Messenger Android protocol delivers open write content that web db 1 only bumps.
+
+const (
+	nativeProbeURL       = "https://gateway.facebook.com/lightspeed"
+	nativeProbeLSVersion = "29333564316281648"
+	nativeProbeAppVer    = useragent.MessengerLiteAndroidMajorVersion + ".0.0.54.96"
+)
+
+var nativeProbeDone sync.Map
+
+type nativeProbeQuery struct {
+	Database                 string `json:"database"`
+	EpochID                  int64  `json:"epoch_id"`
+	Format                   string `json:"format"`
+	LastAppliedCursor        string `json:"last_applied_cursor"`
+	NetworkEpochFailureCount string `json:"network_epoch_failure_count"`
+	Version                  string `json:"version"`
+}
+
+func (c *Client) startNativeProbe(ctx context.Context) {
+	if c.Platform != types.MessengerLiteAndroid || c.MessengerLite == nil {
+		return
+	}
+	session := c.MessengerLite.GetNativeSession()
+	if session == nil || session.AccessToken == "" {
+		return
+	}
+	userID, err := strconv.ParseInt(c.socket.UserID, 10, 64)
+	if err != nil || userID == 0 {
+		return
+	}
+	if _, already := nativeProbeDone.LoadOrStore(userID, true); already {
+		return
+	}
+	go c.runNativeProbe(ctx, session, userID)
+}
+
+func (c *Client) runNativeProbe(ctx context.Context, session *types.NativeSession, userID int64) {
+	log := c.Logger.With().Str("socket", "native_probe").Logger()
+	ctx = log.WithContext(ctx)
+	cursor := c.syncManager.GetCursor(1)
+	if cursor == "" {
+		log.Warn().Msg("Native probe: no db 1 cursor, not starting")
+		return
+	}
+	traceID := fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32())
+	regionHint := c.configs.BrowserConfigTable.MessengerWebRegion.Region
+	var frames atomic.Int64
+	startedAt := time.Now()
+	s := dgw.NewSocket(dgw.SocketOptions{
+		Log:      log,
+		Facebook: true,
+		HTTPStream: &dgw.HTTPStreamOptions{
+			GetClient: c.http.GetHTTPClient,
+			URL:       nativeProbeURL,
+			GetHeaders: func() (http.Header, error) {
+				return nativeProbeHeaders(session, userID, traceID, regionHint), nil
+			},
+		},
+		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
+			payload, err := json.Marshal(&nativeProbeQuery{
+				Database:                 "1",
+				EpochID:                  methods.GenerateEpochID(),
+				Format:                   "flatbuffer",
+				LastAppliedCursor:        cursor,
+				NetworkEpochFailureCount: "0",
+				Version:                  nativeProbeLSVersion,
+			})
+			if err != nil {
+				return err
+			}
+			dataTraceID := strconv.FormatUint(uint64(rand.Uint32()), 10)
+			params, err := json.Marshal(map[string]string{
+				"x-dgw-streamtraceid": dataTraceID + "_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
+			})
+			if err != nil {
+				return err
+			}
+			_, err = s.EstablishStream(ctx, dgw.StreamInit{
+				Parameters:  params,
+				InitPayload: marshalNativeProbeRequest(1, userID, dataTraceID, payload),
+				LogName:     "native db 1 probe",
+				FrameHandler: func(ctx context.Context, frame []byte) error {
+					n := frames.Add(1)
+					evt := log.Info().Int64("frame", n).Int("frame_bytes", len(frame))
+					if resp, ok := parseNativeProbeResponse(frame); ok {
+						p := resp.PayloadBytes()
+						evt = evt.Uint16("request_id", resp.RequestId()).Int("payload_bytes", len(p)).
+							Str("payload_head", hex.EncodeToString(p[:min(len(p), 8)]))
+					}
+					evt.Msg("Native probe frame")
+					return nil
+				},
+				OnClose: func(reason dgw.EndOfDataReason) {
+					log.Warn().Int("reason", int(reason)).Int64("frames", frames.Load()).Msg("Native probe stream closed")
+					fatalError(fmt.Errorf("native probe stream closed (reason %d)", reason))
+				},
+			})
+			if err != nil {
+				return err
+			}
+			log.Info().Str("cursor", cursor).Str("region_hint", regionHint).Msg("Native probe stream established")
+			return nil
+		},
+	})
+	log.Info().Msg("Starting native db 1 probe")
+	go func() {
+		<-ctx.Done()
+		s.Disconnect()
+	}()
+	err := s.Connect(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	log.Warn().Err(err).
+		Bool("unauthorized", dgw.IsUnauthorized(err)).
+		Int64("frames", frames.Load()).
+		Dur("lifetime", time.Since(startedAt)).
+		Msg("Native probe ended, not reconnecting")
+}
+
+func parseNativeProbeResponse(frame []byte) (resp *lightspeed.Response, ok bool) {
+	defer func() {
+		if recover() != nil {
+			resp, ok = nil, false
+		}
+	}()
+	if len(frame) < 8 {
+		return nil, false
+	}
+	return lightspeed.GetRootAsResponse(frame, 0), true
+}
+
+func nativeProbeHeaders(session *types.NativeSession, userID int64, traceID, regionHint string) http.Header {
+	headers := http.Header{
+		"Authorization":               {"OAuth " + session.AccessToken},
+		"User-Agent":                  {useragent.MessengerLiteAndroidUserAgent},
+		"Content-Type":                {"application/dgw-stream"},
+		"X-Dgw-Authtype":              {"1:0"},
+		"X-Dgw-Uuid":                  {strconv.FormatInt(userID, 10)},
+		"X-Dgw-Appid":                 {useragent.MessengerLiteAndroidAppID},
+		"X-Dgw-Appversion":            {nativeProbeAppVer},
+		"X-Dgw-Deviceid":              {session.DeviceID.String()},
+		"X-Dgw-Fdid":                  {session.FamilyDeviceID.String()},
+		"X-Dgw-Version":               {"9"},
+		"X-Dgw-Streamgrouptraceid":    {traceID},
+		"X-Dgw-Loggingid":             {traceID},
+		"X-Dgw-App-Stream-Group":      {"lightspeed"},
+		"X-Fb-Friendly-Name":          {"StreamGroup:establishStream"},
+		"X-Fb-Http-Engine":            {"Tigon/MNS/TCP"},
+		"X-Fb-Request-Analytics-Tags": {`{"network_tags":{"product":"` + useragent.MessengerLiteAndroidAppID + `","purpose":"none","retry_attempt":"0"},"application_tags":"distribgw"}`},
+		"X-Fb-Client-Ip":              {"True"},
+		"X-Fb-Server-Cluster":         {"True"},
+	}
+	if regionHint != "" {
+		headers.Set("X-Dgw-Regionhint", regionHint)
+	}
+	return headers
+}
+
+func marshalNativeProbeRequest(requestID uint16, userID int64, dataTraceID string, payload []byte) []byte {
+	b := flatbuffers.NewBuilder(len(payload) + 64)
+	body := b.CreateByteString(payload)
+	traceID := b.CreateString(dataTraceID)
+	lightspeed.RequestStart(b)
+	lightspeed.RequestAddRequestId(b, requestID)
+	lightspeed.RequestAddRequestType(b, 2)
+	lightspeed.RequestAddPayload(b, body)
+	lightspeed.RequestAddUserId(b, userID)
+	lightspeed.RequestAddTransport(b, 3)
+	lightspeed.RequestAddDataTraceId(b, traceID)
+	b.Finish(lightspeed.RequestEnd(b))
+	return b.FinishedBytes()
+}
+
+func logMailboxBump(ctx context.Context, echo bool) {
+	zerolog.Ctx(ctx).Debug().Bool("echo", echo).Msg("Received mailbox sequence bump")
+}
