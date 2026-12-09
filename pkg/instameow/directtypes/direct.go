@@ -101,7 +101,7 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 		ThreadKey:      thread.MessagingThreadKey,
 		IsGroup:        thread.IsGroup,
 		ThreadTitle:    thread.ThreadTitle,
-		Viewer:         viewer.toSlide(),
+		Viewer:         viewer.ToSlide(),
 		IsMuted:        thread.Muted,
 		IsPin:          thread.IsPin,
 		MarkedAsUnread: thread.MarkedAsUnread,
@@ -117,7 +117,7 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 	info.Users = make([]*slidetypes.User, 0, len(thread.Users))
 	for _, user := range thread.Users {
 		if user != nil {
-			info.Users = append(info.Users, user.toSlide())
+			info.Users = append(info.Users, user.ToSlide())
 			fbids[user.PK] = user.InteropMessagingUserFBID
 		}
 	}
@@ -201,7 +201,7 @@ func (pi *PandoInbox) Parse() (threads []*Thread, olderCursor string, err error)
 	return threads, olderCursor, nil
 }
 
-func (user *User) toSlide() *slidetypes.User {
+func (user *User) ToSlide() *slidetypes.User {
 	pk := strconv.FormatInt(user.PK, 10)
 	slideUser := &slidetypes.User{
 		ID:                       pk,

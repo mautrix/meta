@@ -195,8 +195,7 @@ func (ic *IGClient) getNativeThread(ctx context.Context, threadID string, create
 
 func (ic *IGClient) saveNativeThreadMappings(ctx context.Context, thread directtypes.Thread) error {
 	thread.Items = nil
-	viewer := &directtypes.User{PK: ic.nativeViewerPK(), InteropMessagingUserFBID: metaid.ParseUserLoginID(ic.UserLogin.ID)}
-	return ic.saveThreadMappings(ctx, thread.ToSlide(ctx, viewer))
+	return ic.saveThreadMappings(ctx, thread.ToSlide(ctx, ic.nativeViewer()))
 }
 
 func (ic *IGClient) resyncNativeRequests(ctx context.Context) {
@@ -459,6 +458,10 @@ func (ic *IGClient) resolveNativeUser(ctx context.Context, pk int64) (int64, err
 		zerolog.Ctx(ctx).Debug().Int64("ig_user_id", pk).Msg("Ignoring native delta from unknown user")
 	}
 	return fbids[pk], err
+}
+
+func (ic *IGClient) nativeViewer() *directtypes.User {
+	return &directtypes.User{PK: ic.nativeViewerPK(), InteropMessagingUserFBID: metaid.ParseUserLoginID(ic.UserLogin.ID)}
 }
 
 func (ic *IGClient) nativeViewerPK() int64 {

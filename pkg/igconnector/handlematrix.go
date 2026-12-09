@@ -106,6 +106,9 @@ func (ic *IGClient) ensureIGIDDirect(ctx context.Context, fbid int64) (string, e
 }
 
 func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameow.ThreadIGIDs, error) {
+	if ic.Client.HasNativeSession() {
+		return ic.fetchNativeIGIDs(ctx, fbid)
+	}
 	res, err := ic.Client.FetchThreadID(ctx, fbid)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch IGIDs: %w", err)
@@ -119,6 +122,32 @@ func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameo
 		return nil, fmt.Errorf("failed to save IG chat ID mapping %s<->%d: %w", res.ShortID, fbid, err)
 	}
 	return res, nil
+}
+
+func (ic *IGClient) fetchNativeIGIDs(ctx context.Context, fbid int64) (*instameow.ThreadIGIDs, error) {
+	shortID, err := ic.Main.DB.GetIGChatForFBID(ctx, fbid, ic.UserLogin.ID)
+	if err != nil {
+		return nil, err
+	}
+	longID, err := ic.Main.DB.GetIGThreadForFBID(ctx, fbid, ic.UserLogin.ID)
+	if err != nil {
+		return nil, err
+	} else if shortID != "" && longID != "" {
+		return &instameow.ThreadIGIDs{LongID: longID, ShortID: shortID}, nil
+	}
+	userIGID, err := ic.Main.DB.GetIGUserForFBID(ctx, fbid)
+	if err != nil {
+		return nil, err
+	} else if userIGID == "" {
+		return nil, fmt.Errorf("%w (no IG thread or user ID for %d)", instameow.ErrThreadNotFound, fbid)
+	}
+	thread, err := ic.Client.FetchNativeThreadByParticipants(ctx, userIGID)
+	if err != nil {
+		return nil, err
+	} else if err = ic.saveNativeThreadMappings(ctx, *thread); err != nil {
+		return nil, err
+	}
+	return &instameow.ThreadIGIDs{LongID: thread.ThreadID, ShortID: thread.ThreadV2ID}, nil
 }
 
 func (ic *IGClient) ensureIGID(ctx context.Context, portal *bridgev2.Portal) (*metaid.PortalMetadata, error) {
@@ -426,7 +455,11 @@ func (ic *IGClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.M
 		if err != nil {
 			return fmt.Errorf("failed to get own member info: %w", err)
 		} else if memberInfo.Membership == event.MembershipJoin {
-			_, err = ic.Client.LeaveGroup(ctx, &slidetypes.LeaveThreadRequest{ThreadID: meta.IGID})
+			if ic.Client.HasNativeSession() {
+				err = ic.Client.LeaveNativeThread(ctx, meta.IGThreadID)
+			} else {
+				_, err = ic.Client.LeaveGroup(ctx, &slidetypes.LeaveThreadRequest{ThreadID: meta.IGID})
+			}
 			if err != nil {
 				zerolog.Ctx(ctx).Err(err).Msg("Failed to leave group on delete chat request")
 			} else {
@@ -434,10 +467,14 @@ func (ic *IGClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.M
 			}
 		}
 	}
-	_, err = ic.Client.DeleteThread(ctx, &slidetypes.DeleteThreadRequest{
-		ThreadID:   meta.IGID,
-		MarkAsSpam: false,
-	})
+	if ic.Client.HasNativeSession() {
+		err = ic.Client.HideNativeThread(ctx, meta.IGThreadID)
+	} else {
+		_, err = ic.Client.DeleteThread(ctx, &slidetypes.DeleteThreadRequest{
+			ThreadID:   meta.IGID,
+			MarkAsSpam: false,
+		})
+	}
 	if err != nil && leftGroup {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Ignoring delete thread error after leaving group")
 		return nil
@@ -463,6 +500,13 @@ func (ic *IGClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *b
 func (ic *IGClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.MatrixRoomName) (bool, error) {
 	if msg.Portal.RoomType == database.RoomTypeDM {
 		return false, fmt.Errorf("renaming not supported in DMs")
+	} else if ic.Client.HasNativeSession() {
+		meta, err := ic.ensureIGID(ctx, msg.Portal)
+		if err != nil {
+			return false, err
+		}
+		err = ic.Client.UpdateNativeThreadTitle(ctx, meta.IGThreadID, msg.Content.Name)
+		return err == nil, wrapInstagramError(err)
 	}
 	// Note: technically this should use the IGID, but only groups can be renamed
 	// and the IGID is always the same as the FB thread key there.
@@ -524,6 +568,27 @@ func (ic *IGClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.Ma
 		return nil, fmt.Errorf("target user IGID not found")
 	}
 
+	if ic.Client.HasNativeSession() {
+		meta, err := ic.ensureIGID(ctx, msg.Portal)
+		if err != nil {
+			return nil, err
+		}
+		switch msg.Type {
+		case bridgev2.Invite:
+			err = ic.Client.AddNativeThreadUsers(ctx, meta.IGThreadID, targetIGID)
+		case bridgev2.Kick:
+			err = ic.Client.RemoveNativeThreadUsers(ctx, meta.IGThreadID, targetIGID)
+		case bridgev2.Leave:
+			err = ic.Client.LeaveNativeThread(ctx, meta.IGThreadID)
+		default:
+			return nil, nil
+		}
+		if err != nil {
+			return nil, wrapInstagramError(err)
+		}
+		return &bridgev2.MatrixMembershipResult{}, nil
+	}
+
 	switch msg.Type {
 	case bridgev2.Invite:
 		// TODO sync with thread info?
@@ -565,10 +630,14 @@ func (ic *IGClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) er
 	} else {
 		muteSeconds = int(dur.Seconds())
 	}
+	otid := strconv.FormatInt(getOTID(msg.InputTransactionID), 10)
+	if ic.Client.HasNativeSession() {
+		return ic.Client.MuteNativeThread(ctx, meta.IGThreadID, otid, muteSeconds)
+	}
 	_, err = ic.Client.MuteThread(ctx, &slidetypes.MuteThreadRequest{
 		ThreadID:           meta.IGID,
 		MuteSeconds:        muteSeconds,
-		OfflineThreadingID: strconv.FormatInt(getOTID(msg.InputTransactionID), 10),
+		OfflineThreadingID: otid,
 	})
 	return err
 }
@@ -579,6 +648,9 @@ func (ic *IGClient) HandleRoomTag(ctx context.Context, msg *bridgev2.MatrixRoomT
 		return err
 	}
 	_, pinned := msg.Content.Tags[event.RoomTagFavourite]
+	if ic.Client.HasNativeSession() {
+		return ic.Client.PinNativeThread(ctx, meta.IGThreadID, pinned)
+	}
 	_, err = ic.Client.PinThread(ctx, &slidetypes.PinThreadRequest{
 		ThreadID: meta.IGID,
 		Pin:      pinned,
@@ -603,6 +675,9 @@ func (ic *IGClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.Mat
 	}
 	if igid == "" {
 		return fmt.Errorf("recipient Instagram ID is unknown")
+	}
+	if ic.Client.HasNativeSession() {
+		return wrapInstagramError(ic.Client.SetNativeUserBlocked(ctx, igid, msg.Content.Block))
 	}
 	return wrapInstagramError(ic.Client.SetUserBlocked(ctx, igid, msg.Content.Block))
 }
