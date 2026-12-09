@@ -735,6 +735,9 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 			headers["image_type"] = "FILE_ATTACHMENT"
 			headers["X-Instagram-Rupload-Params"] = `{"is_optimistic_upload":"true"}`
 			form.Set("allow_full_aspect_ratio", "true")
+			if req.MimeType == "image/gif" {
+				itemType = "animated_media"
+			}
 		}
 	default:
 		namespace, path, itemType = "messenger_file", "file_attachment/", "media"
