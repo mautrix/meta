@@ -69,7 +69,7 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 func capID() string {
-	base := "fi.mau.instagram.capabilities.2026_12_08"
+	base := "fi.mau.instagram.capabilities.2026_11_27"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
@@ -81,6 +81,7 @@ var igViewLimitedTypes = []*event.BeeperViewLimitedMedia{{Type: "count", Count: 
 var igCaps *event.RoomFeatures
 var igCapsGroup *event.RoomFeatures
 var igCapsSelf *event.RoomFeatures
+var igCapsViewLimited map[*event.RoomFeatures]*event.RoomFeatures
 var initCapsOnce sync.Once
 
 func initCaps() {
@@ -103,9 +104,8 @@ func initCaps() {
 					"image/gif":  event.CapLevelFullySupported,
 					"image/webp": event.CapLevelFullySupported,
 				},
-				Caption:          event.CapLevelDropped,
-				MaxSize:          MaxFileSize,
-				ViewLimitedTypes: igViewLimitedTypes,
+				Caption: event.CapLevelDropped,
+				MaxSize: MaxFileSize,
 			},
 			event.MsgVideo: {
 				MimeTypes: map[string]event.CapabilitySupportLevel{
@@ -114,9 +114,8 @@ func initCaps() {
 					"video/webm":      event.CapLevelFullySupported,
 					"video/ogg":       event.CapLevelFullySupported,
 				},
-				Caption:          event.CapLevelDropped,
-				MaxSize:          MaxFileSize,
-				ViewLimitedTypes: igViewLimitedTypes,
+				Caption: event.CapLevelDropped,
+				MaxSize: MaxFileSize,
 			},
 			event.MsgAudio: {
 				MimeTypes: map[string]event.CapabilitySupportLevel{
@@ -187,14 +186,27 @@ func initCaps() {
 	igCapsSelf.ID += "+self"
 
 	igCaps.BlockUser = true
+
+	igCapsViewLimited = make(map[*event.RoomFeatures]*event.RoomFeatures, 3)
+	for _, caps := range []*event.RoomFeatures{igCaps, igCapsGroup, igCapsSelf} {
+		viewLimited := caps.Clone()
+		viewLimited.ID += "+view_limited"
+		viewLimited.File[event.MsgImage].ViewLimitedTypes = igViewLimitedTypes
+		viewLimited.File[event.MsgVideo].ViewLimitedTypes = igViewLimitedTypes
+		igCapsViewLimited[caps] = viewLimited
+	}
 }
 
 func (ic *IGClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
+	caps := igCapsGroup
 	if portal.RoomType == database.RoomTypeDM {
+		caps = igCaps
 		if ic.IsThisUser(ctx, portal.OtherUserID) {
-			return igCapsSelf
+			caps = igCapsSelf
 		}
-		return igCaps
 	}
-	return igCapsGroup
+	if ic.Client.HasNativeSession() {
+		return igCapsViewLimited[caps]
+	}
+	return caps
 }
