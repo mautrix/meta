@@ -139,6 +139,9 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 				ic.markMediaGone(ctx, mediaInfo, msg, info)
 				return nil, ErrMediaGone
 			} else if errors.Is(refreshErr, instameow.ErrMediaNotFound) {
+				if info.StoryMediaID != "" {
+					return nil, igconv.ErrStoryUnavailable
+				}
 				return nil, igconv.ErrPostUnavailable
 			}
 			// Return the original error if refresh failed
