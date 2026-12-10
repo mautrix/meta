@@ -197,10 +197,20 @@ type GroupPoll struct {
 }
 
 type GroupPollOption struct {
-	ID         json.Number
-	Title      string
-	VoteCount  int
-	VoterIGIDs []json.Number
+	ID         json.Number   `json:"id"`
+	Title      string        `json:"text"`
+	VoteCount  int           `json:"-"`
+	VoterIGIDs []json.Number `json:"voter_igids"`
+}
+
+type GroupPollDetails struct {
+	PollID   json.Number        `json:"poll_question_id"`
+	Question string             `json:"poll_question_text"`
+	Options  []*GroupPollOption `json:"options"`
+}
+
+func (d *GroupPollDetails) GroupPoll() *GroupPoll {
+	return &GroupPoll{ListItemsID: d.PollID, Question: d.Question, Options: d.Options}
 }
 
 func (gp *GroupPoll) UnmarshalJSON(data []byte) error {
@@ -234,7 +244,7 @@ func (gp *GroupPoll) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (gp *GroupPoll) toSlide(userFBIDs map[int64]int64) *slidetypes.MessageContentPoll {
+func (gp *GroupPoll) ToSlide(userFBIDs map[int64]int64) *slidetypes.MessageContentPoll {
 	pollID, _ := gp.ListItemsID.Int64()
 	if pollID == 0 || len(gp.Options) == 0 {
 		return nil
@@ -290,12 +300,18 @@ func ItemPollVoterPKs(items []*Item) []int64 {
 	var pks []int64
 	for _, item := range items {
 		if len(item.DirectGroupPoll) > 0 && item.DirectGroupPoll[0] != nil {
-			for _, option := range item.DirectGroupPoll[0].Options {
-				for _, voter := range option.VoterIGIDs {
-					if pk, _ := voter.Int64(); pk != 0 {
-						pks = append(pks, pk)
-					}
-				}
+			pks = append(pks, item.DirectGroupPoll[0].VoterPKs()...)
+		}
+	}
+	return pks
+}
+
+func (gp *GroupPoll) VoterPKs() []int64 {
+	var pks []int64
+	for _, option := range gp.Options {
+		for _, voter := range option.VoterIGIDs {
+			if pk, _ := voter.Int64(); pk != 0 {
+				pks = append(pks, pk)
 			}
 		}
 	}
@@ -465,7 +481,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 		if len(item.DirectGroupPoll) > 0 && item.DirectGroupPoll[0] != nil && item.DirectGroupPoll[0].ActionLog != nil {
 			msg.ContentType = "GROUP_POLL_XMAT"
 			msg.IGDSnippet = item.DirectGroupPoll[0].ActionLog.Description
-			if poll := item.DirectGroupPoll[0].toSlide(userFBIDs); poll != nil {
+			if poll := item.DirectGroupPoll[0].ToSlide(userFBIDs); poll != nil {
 				return poll
 			}
 			return &slidetypes.MessageContentAdminText{}
@@ -577,20 +593,11 @@ var xmaItemTypes = exmaps.NewSetWithItems([]string{
 	"hscroll_share", "ig_rooms_xma", "location_share_xma", "reels_audio_share", "music", "ig_ai_music_clip",
 	"shop_share", "shops_collection_share", "collections_share", "public_collections_share", "appointment_booking",
 	"book_now_link_share", "p2p_payment", "p2b_order", "fbpay_referral", "fundraiser", "info_center", "info_center_fact",
-	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker",
+	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker", "comment_reshare",
+	"repost_reply", "cutout_sticker", "ify_content", "ai_group_activity",
 })
 
-var ignoredItemTypes = exmaps.NewSetWithItems([]string{
-	"e2ee_notice", "instamadillo_action_log", "opaque_message", "null_state", "generic_fallback", "stack",
-	"permish_transparency_notice", "avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction",
-	"note_reply", "media_mention", "clips_mention", "clips_preview_share",
-	"comment_reshare", "repost_reply", "wall_post_reply", "profile_card",
-	"receiver_profile_card", "direct_headmoji", "selfie_sticker", "viewer_avatar_sticker", "cutout_sticker", "ify_content",
-	"ai_group_activity", "ai_agent_screenshot", "blend_invite", "invite_contact", "collaborator_invite",
-	"collab_post_invite_coauthor", "collab_post_coauthor_accept", "channel_invite_link", "channel_challenge",
-	"channel_screenshot_and_invite_link", "thread_share_link", "daily_prompt", "direct_daily_snapshot",
-	"faceswap_share", "faceswap_share_xma", "interop_permanent_media_list",
-})
+var ignoredItemTypes = exmaps.NewSetWithItems([]string{"avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction"})
 
 func (item *Item) Ignored() bool {
 	return ignoredItemTypes.Has(item.ItemType)

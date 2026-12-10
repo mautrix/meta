@@ -253,6 +253,21 @@ func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes
 	return user.User, nil
 }
 
+func (c *Client) FetchNativeGroupPoll(ctx context.Context, pollID int64) (*directtypes.GroupPoll, error) {
+	if !c.HasNativeSession() {
+		return nil, ErrNativeSessionMissing
+	}
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/group_poll/"+strconv.FormatInt(pollID, 10)+"/", "", nil, types.NONE)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch group poll %d: %w", pollID, err)
+	}
+	var details directtypes.GroupPollDetails
+	if err = json.Unmarshal(body, &details); err != nil {
+		return nil, fmt.Errorf("failed to parse group poll response: %w", err)
+	}
+	return details.GroupPoll(), nil
+}
+
 type threadPageVariables struct {
 	MinUQSeqID       int64  `json:"min_uq_seq_id"`
 	MessageLimit     int    `json:"message_limit"`
