@@ -34,6 +34,7 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/instameow/weburl"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
@@ -390,9 +391,9 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 	}
 	itemType := "text"
 	var form []string
-	if req.ReplyTo == nil && isLinkText(req.Text) {
+	if req.ReplyTo == nil && weburl.IsLinkText(req.Text) {
 		itemType = "link"
-		linksJSON, _ := json.Marshal(findLinks(req.Text))
+		linksJSON, _ := json.Marshal(weburl.FindLinks(req.Text))
 		form = slices.Concat([]string{
 			"action", "send_item",
 			"is_x_transport_forward", "false",
