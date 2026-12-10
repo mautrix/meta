@@ -192,7 +192,7 @@ func (c *Client) FetchNativeInboxPage(
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return list, fmt.Errorf("failed to parse inbox page: %w", err)
 	} else if err = resp.AsError(); err != nil {
-		return list, err
+		return list, fmt.Errorf("inbox page returned an error: %w", err)
 	} else if resp.Data.Inbox == nil {
 		return list, errors.New("inbox missing from response")
 	}
