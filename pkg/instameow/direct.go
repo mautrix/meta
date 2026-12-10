@@ -529,7 +529,7 @@ type editItemVariables struct {
 	Body               slidetypes.SensitiveString `json:"body"`
 }
 
-func makeNativeMutation[T any](ctx context.Context, c *Client, docName, rootFieldName string, variables any) (resp T, err error) {
+func makeNativeGraphQLRequest[T any](ctx context.Context, c *Client, docName, rootFieldName string, variables any) (resp T, err error) {
 	if !c.HasNativeSession() {
 		err = ErrNativeSessionMissing
 		return
@@ -547,7 +547,7 @@ func makeNativeMutation[T any](ctx context.Context, c *Client, docName, rootFiel
 }
 
 func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *directtypes.ItemRef, text string) error {
-	resp, err := makeNativeMutation[struct {
+	resp, err := makeNativeGraphQLRequest[struct {
 		Edited bool `json:"direct_edit_message"`
 	}](ctx, c, "IGDirectEditMessageMutationPando", "direct_edit_message", &editItemVariables{
 		OfflineThreadingID: target.ClientContext,
@@ -583,7 +583,7 @@ func (c *Client) MarkNativeItemSeen(ctx context.Context, threadID, itemID string
 	vars.Metadata.OfflineThreadingID = strconv.FormatInt(methods.GenerateEpochID(), 10)
 	vars.Metadata.IGThreadIGID = threadID
 	vars.Data.ItemID = itemID
-	resp, err := makeNativeMutation[struct {
+	resp, err := makeNativeGraphQLRequest[struct {
 		Seen bool `json:"xig_direct_item_seen"`
 	}](ctx, c, "IGDirectItemSeenMutation", "xig_direct_item_seen", &vars)
 	if err != nil {
@@ -617,7 +617,7 @@ func (c *Client) SendNativeStoreSticker(ctx context.Context, req *directtypes.Se
 		vars.Data.RepliedToClientContext = &req.ReplyTo.ClientContext
 		vars.Data.RepliedToItemID = &req.ReplyTo.ItemID
 	}
-	resp, err := makeNativeMutation[struct {
+	resp, err := makeNativeGraphQLRequest[struct {
 		Sent bool `json:"xig_direct_store_sticker_send"`
 	}](ctx, c, "IGDirectStoreStickerSendMutationPando", "xig_direct_store_sticker_send", &vars)
 	if err != nil {
@@ -848,7 +848,7 @@ type muteThreadVariables struct {
 }
 
 func (c *Client) MuteNativeThread(ctx context.Context, threadID, otid string, muteSeconds int) error {
-	resp, err := makeNativeMutation[struct {
+	resp, err := makeNativeGraphQLRequest[struct {
 		OK bool `json:"xig_direct_mute_thread"`
 	}](ctx, c, "IGDirectMuteThread", "xig_direct_mute_thread", &muteThreadVariables{
 		OfflineThreadingID: otid,
@@ -870,7 +870,7 @@ type pinThreadVariables struct {
 }
 
 func (c *Client) PinNativeThread(ctx context.Context, threadID string, pin bool) error {
-	resp, err := makeNativeMutation[struct {
+	resp, err := makeNativeGraphQLRequest[struct {
 		Pin *struct{} `json:"xdt_pin_thread"`
 	}](ctx, c, "IGPinThreadMutation", "xdt_pin_thread", &pinThreadVariables{
 		ThreadID: threadID,

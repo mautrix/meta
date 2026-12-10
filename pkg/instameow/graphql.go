@@ -158,7 +158,7 @@ func (c *Client) GetStickerTray(ctx context.Context) (*slidetypes.StickerTrayRes
 }
 
 func (c *Client) getNativeStickerTray(ctx context.Context) (*slidetypes.StickerTrayResponse, error) {
-	resp, err := makeNativeMutation[*slidetypes.StickerTrayResponse](ctx, c, "IGStickerConsolidatedQuery", "xig_igd_stickers_query", &slidetypes.NativeStickerTrayRequest{
+	resp, err := makeNativeGraphQLRequest[*slidetypes.StickerTrayResponse](ctx, c, "IGStickerConsolidatedQuery", "xig_igd_stickers_query", &slidetypes.NativeStickerTrayRequest{
 		Data: slidetypes.NativeStickerTrayQuery{
 			StickerTypes:        []string{"FIRST_PARTY_STICKER"},
 			PreferredSizeConfig: slidetypes.StickerSizeConfig{Full: nativeStickerTraySize},
