@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/go-querystring/query"
 	"github.com/rs/zerolog"
-	"github.com/tidwall/gjson"
 	"go.mau.fi/util/jsonbytes"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
@@ -163,8 +162,9 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 		if resp != nil && resp.StatusCode == http.StatusBadRequest {
 			httpclient.AddRedactedResponse(zerolog.Ctx(ctx).Warn().Str("media_id", mediaID), respBody).
 				Msg("Media info request failed with HTTP 400")
-			if gjson.GetBytes(respBody, "message").Str == "Media not found or unavailable" {
-				return nil, fmt.Errorf("%w (400 response for %s)", ErrMediaNotFound, mediaID)
+			var errResp responses.FetchMediaResponse
+			if json.Unmarshal(respBody, &errResp) == nil && errResp.Message == "Media not found or unavailable" {
+				err = fmt.Errorf("%w: %w", ErrMediaNotFound, err)
 			}
 		}
 		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
