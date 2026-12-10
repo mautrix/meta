@@ -359,7 +359,7 @@ type Browser struct {
 
 	AFADNotification string
 	AFADInterval     time.Duration
-	AFADCallback     func() error
+	AFADCallback     func(context.Context) error
 	MFACanGoBack     bool
 
 	AuthCodeEntryChosen bool
@@ -443,6 +443,25 @@ func instagramLoginSubmissionErrorDiagnostic(err error) (kind, detail string) {
 		}
 	}
 	return "other", ""
+}
+
+func CredentialsStep(platform types.Platform) *bridgev2.LoginStep {
+	b := Browser{profile: browserProfile(platform)}
+	return b.credentialsStep()
+}
+
+func (b *Browser) credentialsStep() *bridgev2.LoginStep {
+	return &bridgev2.LoginStep{
+		Type:         bridgev2.LoginStepTypeUserInput,
+		StepID:       b.stepID("email_password"),
+		Instructions: b.stepInstructions("", b.profile.credentialsInstruction),
+		UserInputParams: &bridgev2.LoginUserInputParams{
+			Fields: []bridgev2.LoginInputDataField{
+				{ID: "username", Name: msgFieldUsernameName.Message(), Type: bridgev2.LoginInputFieldTypeUsername, AutofillDomain: b.profile.autofillDomain},
+				{ID: "password", Name: msgFieldPasswordName.Message(), Type: bridgev2.LoginInputFieldTypePassword, AutofillDomain: b.profile.autofillDomain},
+			},
+		},
+	}
 }
 
 func (b *Browser) stepID(name string) string {
@@ -972,11 +991,12 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			b.PasswordResetRequested = true
 			return nil
 		},
-		StartTimer: func(name string, interval time.Duration, callback func() error) error {
+		StartTimer: func(name string, interval time.Duration, callback func(context.Context) error) error {
 			switch name {
 			case "approve_from_another_device_polling_timer":
 				b.AFADInterval = interval
 				b.AFADCallback = callback
+			case "afad_auto_redirect_timer":
 			case "notif_delivery_status_polling":
 				if !b.profile.supportsNotificationTimer {
 					return fmt.Errorf("unexpected timer %s", name)
@@ -996,6 +1016,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			case "approve_from_another_device_polling_timer":
 				b.AFADInterval = 0
 				b.AFADCallback = nil
+			case "afad_auto_redirect_timer":
 			case "notif_delivery_status_polling":
 				if !b.profile.supportsNotificationTimer {
 					return fmt.Errorf("unexpected timer cancel %s", name)
@@ -1391,17 +1412,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		username := userInput["username"]
 		password := userInput["password"]
 		if username == "" || password == "" {
-			step = &bridgev2.LoginStep{
-				Type:         bridgev2.LoginStepTypeUserInput,
-				StepID:       b.stepID("email_password"),
-				Instructions: b.stepInstructions("", b.profile.credentialsInstruction),
-				UserInputParams: &bridgev2.LoginUserInputParams{
-					Fields: []bridgev2.LoginInputDataField{
-						{ID: "username", Name: msgFieldUsernameName.Message(), Type: bridgev2.LoginInputFieldTypeUsername, AutofillDomain: b.profile.autofillDomain},
-						{ID: "password", Name: msgFieldPasswordName.Message(), Type: bridgev2.LoginInputFieldTypePassword, AutofillDomain: b.profile.autofillDomain},
-					},
-				},
-			}
+			step = b.credentialsStep()
 			break
 		}
 
@@ -2153,7 +2164,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				}
 				return nil, fmt.Errorf("login cancelled while waiting for approval: %w", ctx.Err())
 			}
-			err := b.AFADCallback()
+			err := b.AFADCallback(ctx)
 			if err != nil {
 				if errors.Is(context.Cause(ctx), bridgev2.ErrLoginStepCancelled) {
 					return nil, bridgev2.ErrLoginStepCancelled

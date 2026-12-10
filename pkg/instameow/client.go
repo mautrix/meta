@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -53,9 +54,15 @@ type Client struct {
 	webCookieConsent      *instagramWebCookieConsentState
 	mobileLoginDevice     *types.InstagramLoginDevice
 	mobileSession         atomic.Pointer[instagramMobileSession]
+	regionHintFetched     atomic.Bool
+	nativeSessionLock     sync.Mutex
 	saveMobileLoginDevice func(context.Context, types.InstagramLoginDevice) error
 	saveNativeSession     func(context.Context, *types.InstagramNativeSession) error
 	pigeonSessionID       string
+
+	vettedDeviceNonces       map[string]types.InstagramVettedDeviceNonces
+	saveVettedDeviceNonces   func(context.Context, string, types.InstagramVettedDeviceNonces) error
+	deleteVettedDeviceNonces func(context.Context, string) error
 
 	socket        atomic.Pointer[dgw.Socket]
 	cancelSocket  atomic.Pointer[context.CancelFunc]
@@ -115,6 +122,10 @@ type ClientParams struct {
 	MobileLoginDevice     *types.InstagramLoginDevice
 	SaveMobileLoginDevice func(context.Context, types.InstagramLoginDevice) error
 	SaveNativeSession     func(context.Context, *types.InstagramNativeSession) error
+
+	VettedDeviceNonces       map[string]types.InstagramVettedDeviceNonces
+	SaveVettedDeviceNonces   func(context.Context, string, types.InstagramVettedDeviceNonces) error
+	DeleteVettedDeviceNonces func(context.Context, string) error
 }
 
 func NewClient(params ClientParams) *Client {
@@ -136,6 +147,10 @@ func NewClient(params ClientParams) *Client {
 		saveMobileLoginDevice: params.SaveMobileLoginDevice,
 		saveNativeSession:     params.SaveNativeSession,
 		pigeonSessionID:       "UFS-" + uuid.NewString() + "-1",
+
+		vettedDeviceNonces:       maps.Clone(params.VettedDeviceNonces),
+		saveVettedDeviceNonces:   params.SaveVettedDeviceNonces,
+		deleteVettedDeviceNonces: params.DeleteVettedDeviceNonces,
 	}
 	if params.MobileLoginDevice != nil {
 		device := *params.MobileLoginDevice
@@ -149,6 +164,10 @@ func NewClient(params ClientParams) *Client {
 	c.socketStopped.Set()
 	c.streamControllerStopped.Set()
 	return c
+}
+
+func (c *Client) SetSaveNativeSession(fn func(context.Context, *types.InstagramNativeSession) error) {
+	c.saveNativeSession = fn
 }
 
 func (c *Client) SetEventHandler(handler func(context.Context, slidetypes.ClientEvent) error) {
@@ -320,6 +339,7 @@ var ErrCachedStateTooOld = errors.New("cached state is too old")
 var ErrClientIsNil = errors.New("client is nil")
 var ErrMailboxMissing = errors.New("mailbox missing from response")
 var ErrInboxMissingViewer = errors.New("inbox page didn't include the logged-in viewer")
+var ErrNativeSessionMissing = errors.New("native Instagram session missing")
 
 func (c *Client) LoadState(state json.RawMessage) error {
 	if c == nil {

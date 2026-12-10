@@ -268,29 +268,8 @@ func (m *MetaClient) handleParsedTable(ctx context.Context, isInitial bool, tbl 
 			m.initialTableHandled.Store(true)
 		} else {
 			m.Client.PostHandlePublishResponse(tbl)
-			m.fetchTypingThreadsAfterEmptySync(ctx, tbl, innerQueue)
 		}
 		m.unhandledTables.Add(-1)
-	}
-}
-
-func (m *MetaClient) fetchTypingThreadsAfterEmptySync(ctx context.Context, tbl *table.LSTable, evts []bridgev2.RemoteEvent) {
-	for _, typing := range tbl.LSUpdateTypingIndicator {
-		if typing.IsTyping {
-			m.typingThreads.Add(typing.ThreadKey)
-		}
-	}
-	for _, msg := range tbl.LSInsertMessage {
-		m.typingThreads.Remove(msg.ThreadKey)
-	}
-	if len(tbl.LSUpsertSequenceId) == 0 || len(evts) > 0 {
-		return
-	}
-	for threadKey := range m.typingThreads.ReplaceAll(nil) {
-		zerolog.Ctx(ctx).Warn().
-			Int64("thread_id", threadKey).
-			Msg("Sync transaction after typing had no events, fetching thread")
-		go m.requestMoreHistory(ctx, threadKey, 0, "")
 	}
 }
 
@@ -333,6 +312,7 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 		activeThreads.Add(dit.ThreadKey)
 	}
 	innerQueue = make([]bridgev2.RemoteEvent, 0, 8)
+	m.handleCommunitySyncTables(ctx, tbl)
 	for _, jid := range tbl.LSUpdateThreadAuthorityAndMappingWithOTIDFromJID {
 		waThreadMap[jid.ThreadKey] = jid.ThreadJID
 		if err := m.Main.DB.PutHybridThreadMapping(ctx, m.UserLogin.ID, jid.ThreadKey, jid.ThreadJID, 0); err != nil {
