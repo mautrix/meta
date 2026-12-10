@@ -262,11 +262,16 @@ func (ic *IGClient) sendNativeStoreSticker(
 	req.ReplyTo, _ = ic.fillNativeReply(ctx, msg)
 	txnID := networkid.TransactionID(req.ClientContext)
 	msg.AddPendingToSave(nil, txnID, func(evt bridgev2.RemoteMessage, dbMsg *database.Message) (bool, error) {
-		if echo, ok := evt.(*simplevent.Message[*slidetypes.Message]); ok {
+		switch echo := evt.(type) {
+		case *simplevent.Message[*slidetypes.Message]:
 			dbMsg.Metadata = &metaid.MessageMetadata{
 				IGItemID:        echo.Data.IGItemID,
 				IGClientContext: req.ClientContext,
 				IGItemType:      echo.Data.IGItemType,
+			}
+		case *bridgev2.BackfillMessage:
+			if len(echo.Parts) > 0 && echo.Parts[0].DBMetadata != nil {
+				dbMsg.Metadata = echo.Parts[0].DBMetadata
 			}
 		}
 		return true, nil
