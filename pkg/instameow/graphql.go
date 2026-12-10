@@ -166,13 +166,13 @@ func (c *Client) getNativeStickerTray(ctx context.Context) (*slidetypes.StickerT
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to fetch sticker tray: %w", err)
 	}
 	var resp graphql.Response[*slidetypes.StickerTrayResponse]
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("failed to parse sticker tray: %w", err)
 	} else if err = resp.AsError(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("sticker tray query failed: %w", err)
 	} else if resp.Data == nil {
 		return nil, errors.New("sticker tray missing from response")
 	}
