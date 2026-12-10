@@ -112,6 +112,72 @@ func (db *MetaDB) PutInstagramLoginDevice(ctx context.Context, userID id.UserID,
 	return err
 }
 
+func (db *MetaDB) GetInstagramWebDevice(ctx context.Context, userID id.UserID) (*types.InstagramWebDevice, error) {
+	device := &types.InstagramWebDevice{}
+	err := db.QueryRow(ctx, `
+		SELECT machine_id, device_id, datr FROM meta_instagram_web_device WHERE bridge_id = $1 AND user_mxid = $2
+	`, db.BridgeID, userID).Scan(&device.MachineID, &device.DeviceID, &device.Datr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return device, nil
+}
+
+func (db *MetaDB) PutInstagramWebDevice(ctx context.Context, userID id.UserID, device types.InstagramWebDevice) error {
+	_, err := db.Exec(ctx, `
+		INSERT INTO meta_instagram_web_device (bridge_id, user_mxid, machine_id, device_id, datr)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (bridge_id, user_mxid) DO UPDATE SET
+			machine_id = excluded.machine_id,
+			device_id = excluded.device_id,
+			datr = CASE WHEN excluded.datr <> '' THEN excluded.datr ELSE meta_instagram_web_device.datr END
+	`, db.BridgeID, userID, device.MachineID, device.DeviceID, device.Datr)
+	return err
+}
+
+func (db *MetaDB) GetInstagramVettedDeviceNonces(ctx context.Context, userID id.UserID) (map[string]types.InstagramVettedDeviceNonces, error) {
+	rows, err := db.Query(ctx, `
+		SELECT ig_user_id, first_factor_nonce, second_factor_nonce, timestamp
+		FROM meta_instagram_vetted_device_nonce WHERE bridge_id = $1 AND user_mxid = $2
+	`, db.BridgeID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	nonces := make(map[string]types.InstagramVettedDeviceNonces)
+	for rows.Next() {
+		var igUserID string
+		var nonce types.InstagramVettedDeviceNonces
+		if err = rows.Scan(&igUserID, &nonce.FirstFactorNonce, &nonce.SecondFactorNonce, &nonce.Timestamp); err != nil {
+			return nil, err
+		}
+		nonces[igUserID] = nonce
+	}
+	return nonces, rows.Err()
+}
+
+func (db *MetaDB) PutInstagramVettedDeviceNonces(ctx context.Context, userID id.UserID, igUserID string, nonce types.InstagramVettedDeviceNonces) error {
+	_, err := db.Exec(ctx, `
+		INSERT INTO meta_instagram_vetted_device_nonce (bridge_id, user_mxid, ig_user_id, first_factor_nonce, second_factor_nonce, timestamp)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (bridge_id, user_mxid, ig_user_id) DO UPDATE SET
+			first_factor_nonce = excluded.first_factor_nonce,
+			second_factor_nonce = excluded.second_factor_nonce,
+			timestamp = excluded.timestamp
+	`, db.BridgeID, userID, igUserID, nonce.FirstFactorNonce, nonce.SecondFactorNonce, nonce.Timestamp)
+	return err
+}
+
+func (db *MetaDB) DeleteInstagramVettedDeviceNonces(ctx context.Context, userID id.UserID, igUserID string) error {
+	_, err := db.Exec(ctx, `
+		DELETE FROM meta_instagram_vetted_device_nonce WHERE bridge_id = $1 AND user_mxid = $2 AND ig_user_id = $3
+	`, db.BridgeID, userID, igUserID)
+	return err
+}
+
 func (db *MetaDB) GetMessengerLoginDevice(ctx context.Context, userID id.UserID, appID string) (*types.MessengerLoginDevice, error) {
 	device := &types.MessengerLoginDevice{}
 	err := db.QueryRow(ctx, `
@@ -372,7 +438,7 @@ func (db *MetaDB) GetFBIDForIGUser(ctx context.Context, igid string) (fbid int64
 	if errors.Is(err, sql.ErrNoRows) {
 		// return 0 if not cached
 		err = nil
-	} else {
+	} else if err == nil {
 		db.igUserMap.Set(igid, fbid)
 	}
 	return
@@ -406,7 +472,7 @@ func (db *MetaDB) GetFBIDForIGThread(ctx context.Context, igid string, login net
 	if errors.Is(err, sql.ErrNoRows) {
 		// return 0 if not cached
 		err = nil
-	} else {
+	} else if err == nil {
 		db.igThreadMap.Set(keyWithLogin{igid, login}, fbid)
 	}
 	return
@@ -422,7 +488,7 @@ func (db *MetaDB) GetFBIDForIGChat(ctx context.Context, igid string, login netwo
 	if errors.Is(err, sql.ErrNoRows) {
 		// return 0 if not cached
 		err = nil
-	} else {
+	} else if err == nil {
 		db.igChatMap.Set(keyWithLogin{igid, login}, fbid)
 	}
 	return

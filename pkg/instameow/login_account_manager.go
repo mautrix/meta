@@ -32,6 +32,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
 const instagramAccountManagerField = "account"
@@ -112,12 +113,28 @@ func (c *Client) instagramAccountManagerHeaders() http.Header {
 	headers.Set("authorization", session.Authorization)
 	headers.Set("ig-u-ds-user-id", session.UserID)
 	headers.Set("ig-intended-user-id", session.UserID)
-	headers.Set("ig-u-rur", session.RUR)
-	headers.Set("ig-u-shbid", session.SHBID)
-	headers.Set("ig-u-shbts", session.SHBTS)
-	headers.Set("ig-u-ig-direct-region-hint", session.DirectRegionHint)
-	headers.Set("x-ig-www-claim", session.WWWClaim)
+	if session.RUR != "" {
+		headers.Set("ig-u-rur", session.RUR)
+	}
+	if session.SHBID != "" {
+		headers.Set("ig-u-shbid", session.SHBID)
+	}
+	if session.SHBTS != "" {
+		headers.Set("ig-u-shbts", session.SHBTS)
+	}
+	if session.WWWClaim != "" {
+		headers.Set("x-ig-www-claim", session.WWWClaim)
+	}
 	headers.Set("x-mid", cmp.Or(session.Device.MachineID, c.cookies.Get(cookies.IGCookieMachineID)))
+	return headers
+}
+
+const nativeAPIAnalyticsTags = `{"network_tags":{"product":"` + useragent.IGAndroidAppID + `","surface":"undefined","request_category":"api","purpose":"fetch","retry_attempt":"0"}}`
+
+func (c *Client) nativeAPIHeaders(path string) http.Header {
+	headers := c.instagramAccountManagerHeaders()
+	headers.Set("x-fb-friendly-name", "IgApi: "+path)
+	headers.Set("x-fb-request-analytics-tags", nativeAPIAnalyticsTags)
 	return headers
 }
 

@@ -52,6 +52,7 @@ type IGClient struct {
 	pendingGroupCreations *exsync.Set[string]
 	missingThreads        *exsync.Set[string]
 	stopConnectAttempt    atomic.Pointer[context.CancelFunc]
+	vettedDeviceNonceLock sync.Mutex
 	stopChatBackfill      atomic.Pointer[context.CancelFunc]
 	chatBackfillLock      sync.Mutex
 	newLogin              bool
@@ -60,6 +61,7 @@ type IGClient struct {
 	resetReconnecting     atomic.Bool
 	waitMailboxProcessed  atomic.Pointer[chan struct{}]
 	permanentErrored      atomic.Bool
+	rejectedResnapshot    atomic.Bool
 	webPushStaleReported  atomic.Bool
 	webPushChecking       atomic.Bool
 	webPushCandidates     *exsync.Set[networkid.PortalID]
@@ -97,20 +99,22 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 
 var _ bridgev2.NetworkAPI = (*IGClient)(nil)
 
+func (ic *IGClient) saveNativeSession(ctx context.Context, session *types.InstagramNativeSession) error {
+	ic.LoginMeta.InstagramNativeSession = session
+	return ic.UserLogin.Save(ctx)
+}
+
 func (ic *IGClient) ensureIGClient() {
 	if ic.LoginMeta.Cookies != nil && ic.Client == nil && ic.LoginMeta.Platform == types.Instagram {
 		ic.LoginMeta.Cookies.Platform = ic.LoginMeta.Platform
 		ic.Client = instameow.NewClient(instameow.ClientParams{
-			Cookies:       ic.LoginMeta.Cookies,
-			Log:           ic.UserLogin.Log.With().Str("component", "instameow").Logger(),
-			Settings:      ic.Main.Bridge.GetHTTPClientSettings(),
-			EventHandler:  ic.handleIGEvent,
-			DisableTyping: ic.Main.Config.DisableTyping,
-			NativeSession: ic.LoginMeta.InstagramNativeSession,
-			SaveNativeSession: func(ctx context.Context, session *types.InstagramNativeSession) error {
-				ic.LoginMeta.InstagramNativeSession = session
-				return ic.UserLogin.Save(ctx)
-			},
+			Cookies:           ic.LoginMeta.Cookies,
+			Log:               ic.UserLogin.Log.With().Str("component", "instameow").Logger(),
+			Settings:          ic.Main.Bridge.GetHTTPClientSettings(),
+			EventHandler:      ic.handleIGEvent,
+			DisableTyping:     ic.Main.Config.DisableTyping,
+			NativeSession:     ic.LoginMeta.InstagramNativeSession,
+			SaveNativeSession: ic.saveNativeSession,
 
 			LogRedactedLoginResponses: ic.Main.Config.LogRedactedLoginResponses,
 		})
@@ -146,6 +150,9 @@ func (ic *IGClient) Connect(ctx context.Context) {
 		zerolog.Ctx(ctx).Debug().Msg("No saved seq ID")
 	}
 	ic.connectWithRetry(mailboxCtx, ctx, 0)
+	if ic.IsLoggedIn() {
+		go ic.refreshVettedDeviceNonces(ctx, false)
+	}
 }
 
 const MaxConnectRetries = 10
@@ -160,6 +167,9 @@ func (ic *IGClient) errorToBridgeState(ctx context.Context, err error) (state *s
 			state.Error = MetaRedirectedToLoginPage
 		} else if errors.Is(err, httpclient.ErrUserIDIsZero) {
 			state.Error = MetaUserIDIsZero
+		}
+		if ic.LoginMeta.InstagramNativeSession == nil {
+			ic.Main.saveInstagramWebDevice(ctx, ic.UserLogin.User, ic.LoginMeta.Cookies)
 		}
 		ic.LoginMeta.Cookies = nil
 		err = ic.UserLogin.Save(ctx)
@@ -409,6 +419,42 @@ func (ic *IGClient) LogoutRemote(ctx context.Context) {
 	ic.LoginMeta.Cookies = nil
 }
 
+func (ic *IGClient) refreshVettedDeviceNonces(ctx context.Context, force bool) {
+	ic.vettedDeviceNonceLock.Lock()
+	defer ic.vettedDeviceNonceLock.Unlock()
+	cli := ic.Client
+	session := ic.LoginMeta.InstagramNativeSession
+	if cli == nil || session == nil || session.UserID == "" {
+		return
+	}
+	log := zerolog.Ctx(ctx)
+	stored, err := ic.Main.DB.GetInstagramVettedDeviceNonces(ctx, ic.UserLogin.UserMXID)
+	if err != nil {
+		log.Err(err).Msg("Failed to load Instagram vetted device nonces")
+		return
+	}
+	var current *types.InstagramVettedDeviceNonces
+	if nonces, ok := stored[session.UserID]; ok {
+		if !force && time.Since(time.Unix(nonces.Timestamp, 0)) < vettedDeviceNonceRefreshInterval {
+			return
+		}
+		current = &nonces
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	nonces, err := cli.FetchInstagramVettedDeviceNonces(fetchCtx, current)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to fetch Instagram vetted device nonces")
+		return
+	} else if nonces == nil {
+		log.Debug().Msg("Instagram returned no vetted device nonces")
+		return
+	}
+	if err = ic.Main.DB.PutInstagramVettedDeviceNonces(ctx, ic.UserLogin.UserMXID, session.UserID, *nonces); err != nil {
+		log.Err(err).Msg("Failed to save Instagram vetted device nonces")
+	}
+}
+
 func (ic *IGClient) cancelPeriodicReconnect() {
 	if oldCancel := ic.stopPeriodicReconnect.Swap(nil); oldCancel != nil {
 		(*oldCancel)()
@@ -438,6 +484,7 @@ func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context) {
 }
 
 const accountStateRecheckBaseDelay = 5 * time.Minute
+const vettedDeviceNonceRefreshInterval = 24 * time.Hour
 
 func (ic *IGClient) scheduleAccountStateRecheck() {
 	attempt := ic.accountStateRechecks.Add(1) - 1

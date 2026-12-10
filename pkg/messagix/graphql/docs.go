@@ -123,9 +123,17 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		ClientDocID:  "55765673517595645442718111522",
 		FriendlyName: "IGDirectUpdateThreadImageMutation",
 	},
+	"IGVettedDeviceNonces": {
+		ClientDocID:  "342079645311071320684241591031",
+		FriendlyName: "IGVettedDeviceNonces",
+	},
 	"IGDirectRemoveThreadImageMutation": {
 		ClientDocID:  "50027745113490480796280284264",
 		FriendlyName: "IGDirectRemoveThreadImageMutation",
+	},
+	"IGRealtimeRegionHintQuery": {
+		ClientDocID:  "52232106014967282544118369806",
+		FriendlyName: "IGRealtimeRegionHintQuery",
 	},
 	"PolarisDirectInboxQuery": {
 		DocID:        "27262915580045003",
