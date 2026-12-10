@@ -103,7 +103,7 @@ func (s *nativeMailboxState) notePush(push *nativeMailboxPush) {
 	if s.pushes == nil {
 		s.pushes = make(map[int64]bool)
 	}
-	for _, seq := range push.sequenceIDs {
+	for _, seq := range push.SequenceIDs {
 		s.pushes[seq] = push.covered
 		for old := range s.pushes {
 			if old <= seq-nativeMailboxTrackedPushes {
@@ -364,10 +364,10 @@ func (conn *nativeMailboxConn) bootstrap(ctx context.Context, s *dgw.Socket) (cu
 	push, err := conn.c.handleNativeMailboxPayload(ctx, payload)
 	if err != nil {
 		return "", "", false, fmt.Errorf("native mailbox resnapshot response: %w", err)
-	} else if push.nextCursor == "" || push.nextCursor == sentinel {
+	} else if push.NextCursor == "" || push.NextCursor == sentinel {
 		return "", "", false, errors.New("native mailbox resnapshot didn't return a new cursor")
 	}
-	return push.nextCursor, sentinel, push.covered, nil
+	return push.NextCursor, sentinel, push.covered, nil
 }
 
 func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fatalError func(error)) (covered bool, err error) {
@@ -397,17 +397,17 @@ func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fat
 			zerolog.Ctx(ctx).Warn().Err(err).Int64("frame", n).Msg("Failed to handle native mailbox frame")
 			conn.c.scheduleMailboxResnapshot(runCtx)
 			return nil
-		} else if push.dropped() && len(push.sequenceIDs) == 0 {
+		} else if push.dropped() && len(push.SequenceIDs) == 0 {
 			conn.c.scheduleMailboxResnapshot(runCtx)
 		}
-		if push.nextCursor == "" {
+		if push.NextCursor == "" {
 			return nil
-		} else if n == 1 && push.nextCursor == sentinel {
+		} else if n == 1 && push.NextCursor == sentinel {
 			state.setCursor("", "")
 			fatalError(errors.New("native mailbox cursor was rejected"))
 			return nil
 		}
-		state.setCursor(push.nextCursor, "")
+		state.setCursor(push.NextCursor, "")
 		return nil
 	})
 	if err != nil {
