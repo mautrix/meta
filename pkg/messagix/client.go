@@ -33,6 +33,7 @@ type EventHandler func(ctx context.Context, evt any)
 type Config struct {
 	ClientSettings            exhttp.ClientSettings
 	LogRedactedLoginResponses bool
+	NativeMailbox             bool
 }
 
 type Client struct {
@@ -63,8 +64,10 @@ type Client struct {
 	catRefreshLock         sync.Mutex
 	unnecessaryCATRequests int
 
-	receiverFetch     receiverFetchState
-	mailboxResnapshot mailboxResnapshotState
+	receiverFetch        receiverFetchState
+	mailboxResnapshot    mailboxResnapshotState
+	nativeMailbox        nativeMailboxState
+	nativeMailboxEnabled bool
 
 	stopCurrentConnections atomic.Pointer[context.CancelFunc]
 	connectionLoopStopped  *exsync.Event
@@ -84,6 +87,7 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 		connectionLoopStopped: exsync.NewEvent(),
 		canSendMessages:       exsync.NewEvent(),
 		socketSyncWaiters:     exsync.NewMap[int64, chan *PublishResponseData](),
+		nativeMailboxEnabled:  cfg.NativeMailbox,
 	}
 	cli.configs = httpclient.NewConfigs(cli)
 	cli.http = httpclient.NewHTTPClient(cli, cli.configs, cfg.ClientSettings)

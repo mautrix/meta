@@ -105,10 +105,26 @@ func filterTableThreads(tbl *table.LSTable, threads map[int64]struct{}) {
 	}
 }
 
-func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
-	if !c.configs.MessengerOpenWrite {
-		return
+func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTable) {
+	if c.mailboxResnapshot.isEcho(tbl) {
+		zerolog.Ctx(ctx).Debug().Msg("Ignoring mailbox sequence bump caused by resubscribing")
+	} else if c.nativeMailbox.active() {
+		seq := tbl.LSUpsertSequenceId[0].LastAppliedMailboxSequenceId
+		time.AfterFunc(nativeMailboxPushWindow, func() {
+			if received, covered := c.nativeMailbox.pushCovered(seq); !covered {
+				zerolog.Ctx(ctx).Debug().
+					Int64("sequence_id", seq).
+					Bool("received", received).
+					Msg("Native mailbox didn't cover sequence bump")
+				c.scheduleMailboxResnapshot(ctx)
+			}
+		})
+	} else if c.configs.MessengerOpenWrite {
+		c.scheduleMailboxResnapshot(ctx)
 	}
+}
+
+func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 	c.mailboxResnapshot.Lock()
 	defer c.mailboxResnapshot.Unlock()
 	if c.mailboxResnapshot.pending {
