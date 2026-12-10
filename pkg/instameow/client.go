@@ -238,7 +238,7 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 		} else if c.socket.Load() == nil {
 			c.makeNewSocket()
 		}
-		c.saveNativeReload(ctx)
+		c.lastReload = time.Now()
 		return true, nil
 	} else if time.Since(c.lastReload) < 15*time.Minute {
 		zerolog.Ctx(ctx).Debug().
@@ -311,7 +311,7 @@ func (c *Client) loadNativeInbox(ctx context.Context) (*types.PolarisViewer, *sl
 	}
 	c.seqID.Store(mailbox.UQSeqID)
 	c.seqIDTS = cmp.Or(snapshotAt, time.Now())
-	c.saveNativeReload(ctx)
+	c.lastReload = time.Now()
 	return &c.configs.BrowserConfigTable.PolarisViewer, mailbox, nil
 }
 
@@ -329,17 +329,6 @@ func (c *Client) setNativeViewer(viewer *directtypes.User) {
 			Username:      viewer.Username,
 			ProfilePicURL: viewer.ProfilePicURL,
 		},
-	}
-}
-
-func (c *Client) saveNativeReload(ctx context.Context) {
-	c.lastReload = time.Now()
-	state, err := c.DumpState()
-	if err == nil {
-		err = c.eventHandler(ctx, &slidetypes.ReconnectionStateUpdate{State: state})
-	}
-	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to send reconnection state update")
 	}
 }
 
