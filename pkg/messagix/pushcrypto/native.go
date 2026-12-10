@@ -102,25 +102,17 @@ func (keys *NativePushKeys) Decrypt(ctx context.Context, push *NativePushData) (
 			return nil, fmt.Errorf("failed to decompress push payload: %w", err)
 		}
 	}
-	if !json.Valid(decrypted) {
+	if json.Valid(decrypted) {
+		zerolog.Ctx(ctx).Trace().RawJSON("push_data", decrypted).Msg("Decrypted native push data")
+	} else {
 		zerolog.Ctx(ctx).Trace().Bytes("raw_push_data", decrypted).Msg("Decrypted native push data (not JSON?)")
-		return nil, errors.New("decrypted push data isn't JSON")
 	}
-	zerolog.Ctx(ctx).Trace().RawJSON("push_data", decrypted).Msg("Decrypted native push data")
-	var payload struct {
-		Params map[string]any `json:"params"`
-	}
-	if err = json.Unmarshal(decrypted, &payload); err != nil {
+	var dpd DecryptedPushData
+	if err = json.Unmarshal(decrypted, &dpd); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal decrypted push data: %w", err)
 	}
-	dpd := &DecryptedPushData{Params: make(map[string]string, len(payload.Params))}
-	for key, value := range payload.Params {
-		if str, ok := value.(string); ok {
-			dpd.Params[key] = str
-		}
-	}
 	dpd.MessageID = dpd.Params["n"]
-	return dpd, nil
+	return &dpd, nil
 }
 
 var zstdDecoder, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
