@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 
 	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
+	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -29,25 +30,27 @@ const (
 	nativeMailboxStableAfter   = 5 * time.Minute
 	nativeMailboxPushWindow    = 3 * time.Second
 	nativeMailboxTrackedPushes = 256
-	nativeMailboxResnapParams  = `{"bloks_version":"b8294ead91549c7c4c09ca35bbe02e6743aa5dc1c4a039cfac8c262df0f9f1d0","full_height":2560,"full_width":1600,"gif_mime_type":"image/gif","graphql_doc_id":"26090498395391582247978222509","graphql_variables":"{\"enable_tpq_dff_payloads\":true,\"enable_new_message_payloads\":false,\"enable_new_group_thread_payloads\":false,\"enable_unphased_deltas\":false,\"enable_folder_thread_lists\":false}","is_delta_message_delivery_processing_enabled":false,"is_total_message_visibility_enabled":true,"is_unified_message_query":true,"locale":"en_US","mdcore_features":{"mdcore_variant":"THREAD_SETTINGS_UI","only_send_subscription_callback":false,"resnapshot_immediately":false,"should_suppress_mps_handled_deltas":true},"mi_sot_group_feature_admin_messages_enabled":false,"preview_height":960,"preview_width":720,"scale":1.75,"snapshot_graphql_client_doc_id":null,"snapshot_graphql_variables":null,"sticker_height":768,"sticker_width":480,"xma_blob_rollout_status":0}`
 )
 
 type nativeMailboxIdentity struct {
-	AppID      string
-	AppVersion string
-	UserAgent  string
+	AppID        string
+	AppVersion   string
+	UserAgent    string
+	BloksVersion string
 }
 
 var (
 	nativeMailboxAndroid = nativeMailboxIdentity{
-		AppID:      useragent.MessengerLiteAndroidAppID,
-		AppVersion: useragent.MessengerLiteAndroidAppVersion,
-		UserAgent:  useragent.MessengerLiteAndroidUserAgent,
+		AppID:        useragent.MessengerLiteAndroidAppID,
+		AppVersion:   useragent.MessengerLiteAndroidAppVersion,
+		UserAgent:    useragent.MessengerLiteAndroidUserAgent,
+		BloksVersion: bloks.BloksVersionAndroid,
 	}
 	nativeMailboxIOS = nativeMailboxIdentity{
-		AppID:      useragent.MessengerLiteIOSAppID,
-		AppVersion: useragent.MessengerLiteIOSAppVersion,
-		UserAgent:  useragent.MessengerLiteIOSUserAgent,
+		AppID:        useragent.MessengerLiteIOSAppID,
+		AppVersion:   useragent.MessengerLiteIOSAppVersion,
+		UserAgent:    useragent.MessengerLiteIOSUserAgent,
+		BloksVersion: bloks.BloksVersionIOS,
 	}
 )
 
@@ -103,7 +106,7 @@ func (s *nativeMailboxState) notePush(push *nativeMailboxPush) {
 	if s.pushes == nil {
 		s.pushes = make(map[int64]bool)
 	}
-	for _, seq := range push.sequenceIDs {
+	for _, seq := range push.SequenceIDs {
 		s.pushes[seq] = push.covered
 		for old := range s.pushes {
 			if old <= seq-nativeMailboxTrackedPushes {
@@ -138,6 +141,74 @@ func (s *nativeMailboxState) setCursor(cursor, sentinel string) {
 	if sentinel != "" {
 		s.sentinel = sentinel
 	}
+}
+
+// nativeMailboxSyncParams are the database 1 sync params the native app sends to resnapshot its
+// mailbox, captured from Messenger Android.
+type nativeMailboxSyncParams struct {
+	BloksVersion                            string                      `json:"bloks_version"`
+	FullHeight                              int                         `json:"full_height"`
+	FullWidth                               int                         `json:"full_width"`
+	GIFMimeType                             string                      `json:"gif_mime_type"`
+	GraphQLDocID                            string                      `json:"graphql_doc_id"`
+	GraphQLVariables                        string                      `json:"graphql_variables"`
+	IsDeltaMessageDeliveryProcessingEnabled bool                        `json:"is_delta_message_delivery_processing_enabled"`
+	IsTotalMessageVisibilityEnabled         bool                        `json:"is_total_message_visibility_enabled"`
+	IsUnifiedMessageQuery                   bool                        `json:"is_unified_message_query"`
+	Locale                                  string                      `json:"locale"`
+	MDCoreFeatures                          nativeMailboxMDCoreFeatures `json:"mdcore_features"`
+	MISOTGroupFeatureAdminMessagesEnabled   bool                        `json:"mi_sot_group_feature_admin_messages_enabled"`
+	PreviewHeight                           int                         `json:"preview_height"`
+	PreviewWidth                            int                         `json:"preview_width"`
+	Scale                                   float64                     `json:"scale"`
+	SnapshotGraphQLClientDocID              *string                     `json:"snapshot_graphql_client_doc_id"`
+	SnapshotGraphQLVariables                *string                     `json:"snapshot_graphql_variables"`
+	StickerHeight                           int                         `json:"sticker_height"`
+	StickerWidth                            int                         `json:"sticker_width"`
+	XMABlobRolloutStatus                    int                         `json:"xma_blob_rollout_status"`
+}
+
+type nativeMailboxMDCoreFeatures struct {
+	MDCoreVariant                  string `json:"mdcore_variant"`
+	OnlySendSubscriptionCallback   bool   `json:"only_send_subscription_callback"`
+	ResnapshotImmediately          bool   `json:"resnapshot_immediately"`
+	ShouldSuppressMPSHandledDeltas bool   `json:"should_suppress_mps_handled_deltas"`
+}
+
+type nativeMailboxGraphQLVariables struct {
+	EnableTPQDFFPayloads         bool `json:"enable_tpq_dff_payloads"`
+	EnableNewMessagePayloads     bool `json:"enable_new_message_payloads"`
+	EnableNewGroupThreadPayloads bool `json:"enable_new_group_thread_payloads"`
+	EnableUnphasedDeltas         bool `json:"enable_unphased_deltas"`
+	EnableFolderThreadLists      bool `json:"enable_folder_thread_lists"`
+}
+
+func (id nativeMailboxIdentity) resnapshotSyncParams() (string, error) {
+	variables, err := json.Marshal(nativeMailboxGraphQLVariables{EnableTPQDFFPayloads: true})
+	if err != nil {
+		return "", err
+	}
+	params, err := json.Marshal(nativeMailboxSyncParams{
+		BloksVersion:                    id.BloksVersion,
+		FullHeight:                      2560,
+		FullWidth:                       1600,
+		GIFMimeType:                     "image/gif",
+		GraphQLDocID:                    "26090498395391582247978222509",
+		GraphQLVariables:                string(variables),
+		IsTotalMessageVisibilityEnabled: true,
+		IsUnifiedMessageQuery:           true,
+		Locale:                          "en_US",
+		MDCoreFeatures: nativeMailboxMDCoreFeatures{
+			MDCoreVariant:                  "THREAD_SETTINGS_UI",
+			ShouldSuppressMPSHandledDeltas: true,
+		},
+		PreviewHeight: 960,
+		PreviewWidth:  720,
+		Scale:         1.75,
+		StickerHeight: 768,
+		StickerWidth:  480,
+	})
+	return string(params), err
 }
 
 type nativeMailboxQuery struct {
@@ -351,7 +422,10 @@ func (conn *nativeMailboxConn) bootstrap(ctx context.Context, s *dgw.Socket) (cu
 	if sentinel, err = nativeMailboxNextCursor(payload); err != nil {
 		return "", "", false, fmt.Errorf("native mailbox sentinel response: %w", err)
 	}
-	syncParams := nativeMailboxResnapParams
+	syncParams, err := conn.identity.resnapshotSyncParams()
+	if err != nil {
+		return "", "", false, fmt.Errorf("failed to build native mailbox sync params: %w", err)
+	}
 	resnapStep := newNativeMailboxStep("resnapshot")
 	if err = conn.open(ctx, s, resnapStep, sentinel, &syncParams, nil); err != nil {
 		return "", "", false, fmt.Errorf("failed to open native mailbox resnapshot stream: %w", err)
@@ -364,10 +438,10 @@ func (conn *nativeMailboxConn) bootstrap(ctx context.Context, s *dgw.Socket) (cu
 	push, err := conn.c.handleNativeMailboxPayload(ctx, payload)
 	if err != nil {
 		return "", "", false, fmt.Errorf("native mailbox resnapshot response: %w", err)
-	} else if push.nextCursor == "" || push.nextCursor == sentinel {
+	} else if push.NextCursor == "" || push.NextCursor == sentinel {
 		return "", "", false, errors.New("native mailbox resnapshot didn't return a new cursor")
 	}
-	return push.nextCursor, sentinel, push.covered, nil
+	return push.NextCursor, sentinel, push.covered, nil
 }
 
 func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fatalError func(error)) (covered bool, err error) {
@@ -397,17 +471,17 @@ func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fat
 			zerolog.Ctx(ctx).Warn().Err(err).Int64("frame", n).Msg("Failed to handle native mailbox frame")
 			conn.c.scheduleMailboxResnapshot(runCtx)
 			return nil
-		} else if push.dropped() && len(push.sequenceIDs) == 0 {
+		} else if push.dropped() && len(push.SequenceIDs) == 0 {
 			conn.c.scheduleMailboxResnapshot(runCtx)
 		}
-		if push.nextCursor == "" {
+		if push.NextCursor == "" {
 			return nil
-		} else if n == 1 && push.nextCursor == sentinel {
+		} else if n == 1 && push.NextCursor == sentinel {
 			state.setCursor("", "")
 			fatalError(errors.New("native mailbox cursor was rejected"))
 			return nil
 		}
-		state.setCursor(push.nextCursor, "")
+		state.setCursor(push.NextCursor, "")
 		return nil
 	})
 	if err != nil {
