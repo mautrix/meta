@@ -218,9 +218,7 @@ func ItemsToSlide(
 ) (*slidetypes.SlideMessages, error) {
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
-		if item.Ignored() {
-			continue
-		} else if _, ok := userFBIDs[item.UserID]; !ok && !item.IsSentByViewer {
+		if _, ok := userFBIDs[item.UserID]; !ok && !item.IsSentByViewer {
 			return nil, fmt.Errorf("%w (user %d in %s item %s)", ErrUnresolvedSender, item.UserID, item.ItemType, item.MessageID)
 		}
 		msg := item.ToSlide(userFBIDs, viewerFBID)
@@ -483,24 +481,9 @@ var xmaItemTypes = exmaps.NewSetWithItems([]string{
 	"hscroll_share", "ig_rooms_xma", "location_share_xma", "reels_audio_share", "music", "ig_ai_music_clip",
 	"shop_share", "shops_collection_share", "collections_share", "public_collections_share", "appointment_booking",
 	"book_now_link_share", "p2p_payment", "p2b_order", "fbpay_referral", "fundraiser", "info_center", "info_center_fact",
-	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker",
+	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker", "comment_reshare",
+	"repost_reply", "cutout_sticker", "ify_content", "ai_group_activity",
 })
-
-var ignoredItemTypes = exmaps.NewSetWithItems([]string{
-	"e2ee_notice", "instamadillo_action_log", "opaque_message", "null_state", "generic_fallback", "stack",
-	"permish_transparency_notice", "avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction",
-	"note_reply", "media_mention", "clips_mention", "clips_preview_share",
-	"comment_reshare", "repost_reply", "wall_post_reply", "profile_card",
-	"receiver_profile_card", "direct_headmoji", "selfie_sticker", "viewer_avatar_sticker", "cutout_sticker", "ify_content",
-	"ai_group_activity", "ai_agent_screenshot", "blend_invite", "invite_contact", "collaborator_invite",
-	"collab_post_invite_coauthor", "collab_post_coauthor_accept", "channel_invite_link", "channel_challenge",
-	"channel_screenshot_and_invite_link", "thread_share_link", "daily_prompt", "direct_daily_snapshot",
-	"faceswap_share", "faceswap_share_xma", "interop_permanent_media_list",
-})
-
-func (item *Item) Ignored() bool {
-	return ignoredItemTypes.Has(item.ItemType)
-}
 
 func (item *Item) UnmarshalJSON(data []byte) error {
 	type plainItem Item
