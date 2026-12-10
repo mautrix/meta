@@ -197,10 +197,20 @@ type GroupPoll struct {
 }
 
 type GroupPollOption struct {
-	ID         json.Number
-	Title      string
-	VoteCount  int
-	VoterIGIDs []json.Number
+	ID         json.Number   `json:"id"`
+	Title      string        `json:"text"`
+	VoteCount  int           `json:"-"`
+	VoterIGIDs []json.Number `json:"voter_igids"`
+}
+
+type GroupPollDetails struct {
+	PollID   json.Number        `json:"poll_question_id"`
+	Question string             `json:"poll_question_text"`
+	Options  []*GroupPollOption `json:"options"`
+}
+
+func (d *GroupPollDetails) GroupPoll() *GroupPoll {
+	return &GroupPoll{ListItemsID: d.PollID, Question: d.Question, Options: d.Options}
 }
 
 func (gp *GroupPoll) UnmarshalJSON(data []byte) error {
@@ -234,7 +244,7 @@ func (gp *GroupPoll) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (gp *GroupPoll) toSlide(userFBIDs map[int64]int64) *slidetypes.MessageContentPoll {
+func (gp *GroupPoll) ToSlide(userFBIDs map[int64]int64) *slidetypes.MessageContentPoll {
 	pollID, _ := gp.ListItemsID.Int64()
 	if pollID == 0 || len(gp.Options) == 0 {
 		return nil
@@ -290,12 +300,18 @@ func ItemPollVoterPKs(items []*Item) []int64 {
 	var pks []int64
 	for _, item := range items {
 		if len(item.DirectGroupPoll) > 0 && item.DirectGroupPoll[0] != nil {
-			for _, option := range item.DirectGroupPoll[0].Options {
-				for _, voter := range option.VoterIGIDs {
-					if pk, _ := voter.Int64(); pk != 0 {
-						pks = append(pks, pk)
-					}
-				}
+			pks = append(pks, item.DirectGroupPoll[0].VoterPKs()...)
+		}
+	}
+	return pks
+}
+
+func (gp *GroupPoll) VoterPKs() []int64 {
+	var pks []int64
+	for _, option := range gp.Options {
+		for _, voter := range option.VoterIGIDs {
+			if pk, _ := voter.Int64(); pk != 0 {
+				pks = append(pks, pk)
 			}
 		}
 	}
@@ -465,7 +481,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 		if len(item.DirectGroupPoll) > 0 && item.DirectGroupPoll[0] != nil && item.DirectGroupPoll[0].ActionLog != nil {
 			msg.ContentType = "GROUP_POLL_XMAT"
 			msg.IGDSnippet = item.DirectGroupPoll[0].ActionLog.Description
-			if poll := item.DirectGroupPoll[0].toSlide(userFBIDs); poll != nil {
+			if poll := item.DirectGroupPoll[0].ToSlide(userFBIDs); poll != nil {
 				return poll
 			}
 			return &slidetypes.MessageContentAdminText{}
