@@ -210,7 +210,6 @@ const (
 	NativeDeltaThreadMute       = "deltaThreadMuteSettings"
 	NativeDeltaNonPersisted     = "deltaNonPersistedPayload"
 	NativeDeltaNoOp             = "deltaNoOp"
-	NativePatchDeltaNewMessage  = "deltaNewMessage"
 )
 
 type NativePatchEvent struct {
@@ -227,6 +226,16 @@ type NativePatchOp struct {
 }
 
 func (*NativePatchEvent) isDeltaEvent() {}
+
+func (evt *NativePatchEvent) AddsItem() bool {
+	switch evt.PatchDeltaType {
+	case "deltaNewMessage", "deltaNewRavenMessage", "deltaGenieMessage", "deltaAdminTextMessage",
+		"deltaThreadName", "deltaParticipantsAddedToGroupThread", "deltaParticipantLeftGroupThread":
+		return true
+	default:
+		return false
+	}
+}
 
 func unwrapJSONString(data json.RawMessage) json.RawMessage {
 	var str string

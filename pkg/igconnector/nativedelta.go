@@ -47,7 +47,7 @@ type nativeThread struct {
 }
 
 func (ic *IGClient) handleNativeDelta(ctx context.Context, evt *slidetypes.NativePatchEvent) error {
-	if evt.DeltaType == slidetypes.NativeDeltaNoOp && evt.PatchDeltaType == slidetypes.NativePatchDeltaNewMessage {
+	if evt.DeltaType == slidetypes.NativeDeltaNoOp && evt.AddsItem() {
 		ic.resyncNativeRequests(ctx)
 		return nil
 	} else if evt.Event != "patch" {
