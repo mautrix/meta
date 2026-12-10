@@ -230,17 +230,17 @@ func (ic *IGClient) handleNativeItem(
 	if item.Ignored() {
 		return bridgev2.EventHandlingResultIgnored, nil
 	} else if item.ItemType != "action_log" {
-		fbids, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs([]*directtypes.Item{item}))
+		items := []*directtypes.Item{item}
+		fbids, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs(items), directtypes.ItemPollVoterPKs(items))
 		if err != nil {
 			return bridgev2.EventHandlingResult{}, err
 		}
-		ic.resolveNativePollVoters(ctx, fbids, directtypes.ItemPollVoterPKs([]*directtypes.Item{item}))
 		if msg := item.ToSlide(fbids, metaid.ParseUserLoginID(ic.UserLogin.ID)); msg != nil && (msg.SenderFBID != 0 || msg.SenderIGID != 0) {
 			if item.ItemID != "" {
 				ic.recentNativeItems.Push(item.ItemID, msg.ID)
 			}
-			if _, ok := msg.Content.Content.(*slidetypes.MessageContentPoll); ok {
-				return ic.UserLogin.QueueRemoteEvent(ic.wrapNativePoll(thread.portalKey, msg)), nil
+			if poll, ok := msg.Content.Content.(*slidetypes.MessageContentPoll); ok {
+				return ic.handleNativePoll(ctx, thread.portalKey, msg, poll)
 			}
 			return ic.handleMessage(thread.portalKey, msg), nil
 		}
@@ -443,6 +443,6 @@ func findNativeActionLog(ops []slidetypes.NativePatchOp) *directtypes.Item {
 }
 
 func (ic *IGClient) resolveNativeUser(ctx context.Context, pk int64) (int64, error) {
-	fbids, err := ic.resolveNativeUsers(ctx, []int64{pk})
+	fbids, err := ic.resolveNativeUsers(ctx, []int64{pk}, nil)
 	return fbids[pk], err
 }

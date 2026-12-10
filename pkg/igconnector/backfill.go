@@ -356,11 +356,10 @@ func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.Port
 }
 
 func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes.Item, olderCursor string) (*slidetypes.SlideMessages, error) {
-	fbids, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs(items))
+	fbids, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs(items), directtypes.ItemPollVoterPKs(items))
 	if err != nil {
 		return nil, err
 	}
-	ic.resolveNativePollVoters(ctx, fbids, directtypes.ItemPollVoterPKs(items))
 	viewerFBID := metaid.ParseUserLoginID(ic.UserLogin.ID)
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
@@ -381,44 +380,30 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 	return out, nil
 }
 
-func (ic *IGClient) resolveNativeUsers(ctx context.Context, pks []int64) (map[int64]int64, error) {
+func (ic *IGClient) resolveNativeUsers(ctx context.Context, pks, lenientPKs []int64) (map[int64]int64, error) {
 	fbids := map[int64]int64{}
 	if viewerPK := ic.nativeViewerPK(); viewerPK != 0 {
 		fbids[viewerPK] = metaid.ParseUserLoginID(ic.UserLogin.ID)
 	}
-	for _, pk := range pks {
+	for i, pk := range slices.Concat(pks, lenientPKs) {
 		if _, ok := fbids[pk]; ok || pk == 0 {
 			continue
 		}
 		igid := strconv.FormatInt(pk, 10)
 		fbid, err := ic.Main.DB.GetFBIDForIGUser(ctx, igid)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
+			err = fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
 		} else if fbid == 0 {
-			if fbid, err = ic.fetchNativeUserFBID(ctx, igid); err != nil {
-				return nil, err
-			}
+			fbid, err = ic.fetchNativeUserFBID(ctx, igid)
+		}
+		if err != nil && i < len(pks) {
+			return nil, err
+		} else if err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Int64("ig_user_id", pk).Msg("Failed to resolve native user, leaving them unmapped")
 		}
 		fbids[pk] = fbid
 	}
 	return fbids, nil
-}
-
-func (ic *IGClient) resolveNativePollVoters(ctx context.Context, fbids map[int64]int64, pks []int64) {
-	for _, pk := range pks {
-		if _, ok := fbids[pk]; ok {
-			continue
-		}
-		igid := strconv.FormatInt(pk, 10)
-		fbid, err := ic.Main.DB.GetFBIDForIGUser(ctx, igid)
-		if err == nil && fbid == 0 {
-			fbid, err = ic.fetchNativeUserFBID(ctx, igid)
-		}
-		if err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Int64("ig_user_id", pk).Msg("Failed to resolve native poll voter, marking their options as truncated")
-		}
-		fbids[pk] = fbid
-	}
 }
 
 func (ic *IGClient) fetchNativeUserFBID(ctx context.Context, igid string) (int64, error) {

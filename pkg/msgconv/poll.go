@@ -2,6 +2,7 @@ package msgconv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -271,6 +272,46 @@ func ReconcilePollVotes(meta *metaid.MessageMetadata, data *table.PollData, requ
 		meta.PollVotes = votes
 	}
 	return changed
+}
+
+func ApplyPollSnapshot(
+	ctx context.Context, br *bridgev2.Bridge, portal networkid.PortalKey, parts []*database.Message, data *table.PollData,
+	updatedMS, requestedMS int64, importing bool, voteTS time.Time, sender func(int64) bridgev2.EventSender,
+) (result bridgev2.UpsertResult, meta *metaid.MessageMetadata, partIDs []networkid.PartID, err error) {
+	parent := PollRoot(parts)
+	edit, err := ConvertPollSnapshot(parent, data)
+	if err != nil && !errors.Is(err, bridgev2.ErrIgnoringRemoteEvent) {
+		return result, nil, nil, err
+	}
+	meta = parent.Metadata.(*metaid.MessageMetadata)
+	if edit != nil {
+		result.SubEvents = append(result.SubEvents, MakePollEdit(portal, parent, edit))
+		meta = edit.ModifiedParts[0].Part.Metadata.(*metaid.MessageMetadata)
+	}
+	updated := updatedMS > meta.PollUpdatedMS
+	if updated {
+		meta.PollUpdatedMS = updatedMS
+	}
+	votes := meta.PollVotes
+	if !importing {
+		votes = ReconcilePollVotes(meta, data, requestedMS)
+		if edit == nil && (updated || len(votes) > 0) {
+			if err = br.DB.Message.Update(ctx, parent); err != nil {
+				return result, meta, nil, err
+			}
+		}
+	}
+	for actor, vote := range votes {
+		partID := networkid.PartID(PollVotePartPrefix + strconv.FormatInt(actor, 10))
+		if !importing {
+			partID += networkid.PartID(":" + strconv.FormatInt(requestedMS, 10))
+		}
+		partIDs = append(partIDs, partID)
+		if !slices.ContainsFunc(parts, func(part *database.Message) bool { return part.PartID == partID }) {
+			result.SubEvents = append(result.SubEvents, MakePollVoteEvent(br, portal, parent, meta, sender(actor), voteTS, partID, vote.OptionIDs))
+		}
+	}
+	return result, meta, partIDs, nil
 }
 
 func MakePollVoteEvent(

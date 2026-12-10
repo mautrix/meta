@@ -2,9 +2,7 @@ package connector
 
 import (
 	"context"
-	"errors"
 	"slices"
-	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -198,50 +196,14 @@ func (m *MetaClient) wrapPollSnapshot(data *table.PollData) bridgev2.RemoteEvent
 			}
 			query.importVotes = query.importVotes || !parent.Metadata.(*metaid.MessageMetadata).PollFetched
 			importing = query.importVotes && query.importing.CompareAndSwap(false, true)
-			edit, err := msgconv.ConvertPollSnapshot(parent, data)
-			if err != nil && !errors.Is(err, bridgev2.ErrIgnoringRemoteEvent) {
-				return bridgev2.UpsertResult{}, err
+			result, meta, partIDs, err := msgconv.ApplyPollSnapshot(
+				ctx, m.Main.Bridge, portal.PortalKey, parts, data, query.coveredMS.Load(), query.requestedMS.Load(), importing, parent.Timestamp, m.makeEventSender,
+			)
+			if meta != nil {
+				expectedOptions = meta.PollAnswers
 			}
-			result := bridgev2.UpsertResult{}
-			meta := parent.Metadata.(*metaid.MessageMetadata)
-			if edit != nil {
-				result.SubEvents = append(result.SubEvents, msgconv.MakePollEdit(portal.PortalKey, parent, edit))
-				meta = edit.ModifiedParts[0].Part.Metadata.(*metaid.MessageMetadata)
-			}
-			expectedOptions = meta.PollAnswers
-			covered := query.coveredMS.Load()
-			updated := covered > meta.PollUpdatedMS
-			if updated {
-				meta.PollUpdatedMS = covered
-			}
-			votes := meta.PollVotes
-			requestedMS := query.requestedMS.Load()
-			if !importing {
-				votes = msgconv.ReconcilePollVotes(meta, data, requestedMS)
-				if edit == nil && (updated || len(votes) > 0) {
-					if err = m.Main.Bridge.DB.Message.Update(ctx, parent); err != nil {
-						return result, err
-					}
-				}
-				if len(votes) == 0 {
-					return result, nil
-				}
-			}
-			existingParts := make(map[networkid.PartID]struct{}, len(parts))
-			for _, part := range parts {
-				existingParts[part.PartID] = struct{}{}
-			}
-			for actor, vote := range votes {
-				partID := networkid.PartID(msgconv.PollVotePartPrefix + strconv.FormatInt(actor, 10))
-				if !importing {
-					partID += networkid.PartID(":" + strconv.FormatInt(requestedMS, 10))
-				}
-				expected = append(expected, partID)
-				if _, ok := existingParts[partID]; !ok {
-					result.SubEvents = append(result.SubEvents, msgconv.MakePollVoteEvent(m.Main.Bridge, portal.PortalKey, parent, meta, m.makeEventSender(actor), parent.Timestamp, partID, vote.OptionIDs))
-				}
-			}
-			return result, nil
+			expected = partIDs
+			return result, err
 		},
 	}
 }
