@@ -477,7 +477,7 @@ func (ic *IGClient) handleMessage(portalKey networkid.PortalKey, msg *slidetypes
 
 func (ic *IGClient) wrapMessage(portalKey networkid.PortalKey, msg *slidetypes.Message) *simplevent.Message[*slidetypes.Message] {
 	msgID := metaid.MakeFBMessageID(msg.ID)
-	return &simplevent.Message[*slidetypes.Message]{
+	evt := &simplevent.Message[*slidetypes.Message]{
 		EventMeta: ic.makeMessageEventMeta(portalKey, msg, bridgev2.RemoteEventMessage),
 		//TransactionID: msg.OfflineThreadingID,
 		Data: msg,
@@ -486,6 +486,10 @@ func (ic *IGClient) wrapMessage(portalKey networkid.PortalKey, msg *slidetypes.M
 			return ic.Main.MsgConv.ToMatrix(ctx, portal, ic.Client, ic.UserLogin, intent, msgID, data, ic.Main.Config.DisableXMAAlways), ctx.Err()
 		},
 	}
+	if msg.IGItemID != "" {
+		evt.TransactionID = networkid.TransactionID(msg.OfflineThreadingID)
+	}
+	return evt
 }
 
 func (ic *IGClient) updateGhostFromEvent(sender *slidetypes.MessageSender) {
