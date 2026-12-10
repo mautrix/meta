@@ -18,6 +18,7 @@ package igconnector
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.mau.fi/util/ffmpeg"
@@ -26,6 +27,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/event"
+
+	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
 var metaGeneralCaps = &bridgev2.NetworkGeneralCapabilities{
@@ -33,6 +36,7 @@ var metaGeneralCaps = &bridgev2.NetworkGeneralCapabilities{
 	AggressiveUpdateInfo: false,
 	ImplicitReadReceipts: true,
 	Provisioning: bridgev2.ProvisioningCapabilities{
+		ImagePackImport: true,
 		ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{
 			CreateDM: true,
 			Search:   true,
@@ -51,7 +55,7 @@ func (ic *IGConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (ic *IGConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 19
+	return 1, 22
 }
 
 const MaxTextLength = 1000
@@ -65,101 +69,106 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 func capID() string {
-	base := "fi.mau.instagram.capabilities.2026_11_11"
+	base := "fi.mau.instagram.capabilities.2026_11_27"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
 	return base
 }
 
-var igCaps = &event.RoomFeatures{
-	ID: capID(),
-	Formatting: event.FormattingFeatureMap{
-		event.FmtUserLink:      event.CapLevelFullySupported,
-		event.FmtCodeBlock:     event.CapLevelFullySupported,
-		event.FmtInlineCode:    event.CapLevelFullySupported,
-		event.FmtBold:          event.CapLevelFullySupported,
-		event.FmtItalic:        event.CapLevelFullySupported,
-		event.FmtStrikethrough: event.CapLevelFullySupported,
-		event.FmtBlockquote:    event.CapLevelFullySupported,
-	},
-	File: event.FileFeatureMap{
-		event.MsgImage: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"image/jpeg": event.CapLevelFullySupported,
-				"image/png":  event.CapLevelFullySupported,
-				"image/gif":  event.CapLevelFullySupported,
-				"image/webp": event.CapLevelFullySupported,
-			},
-			Caption: event.CapLevelDropped,
-			MaxSize: MaxFileSize,
-		},
-		event.MsgVideo: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"video/mp4":       event.CapLevelFullySupported,
-				"video/quicktime": event.CapLevelFullySupported,
-				"video/webm":      event.CapLevelFullySupported,
-				"video/ogg":       event.CapLevelFullySupported,
-			},
-			Caption: event.CapLevelDropped,
-			MaxSize: MaxFileSize,
-		},
-		event.MsgAudio: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"audio/mpeg": event.CapLevelFullySupported,
-				"audio/mp4":  event.CapLevelFullySupported,
-				"audio/wav":  event.CapLevelFullySupported,
-			},
-			Caption: event.CapLevelDropped,
-			MaxSize: MaxFileSize,
-		},
-		event.CapMsgGIF: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"image/gif": event.CapLevelFullySupported,
-			},
-			Caption: event.CapLevelDropped,
-			MaxSize: MaxFileSize,
-		},
-		event.CapMsgSticker: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"image/png":  event.CapLevelFullySupported,
-				"image/webp": event.CapLevelFullySupported,
-			},
-			Caption: event.CapLevelDropped,
-			MaxSize: MaxFileSize,
-		},
-		event.CapMsgVoice: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"audio/mp4": event.CapLevelFullySupported,
-				"audio/ogg": supportedIfFFmpeg(),
-			},
-			Caption: event.CapLevelDropped,
-			MaxSize: MaxFileSize,
-		},
-	},
-	MaxTextLength:       MaxTextLength,
-	Reply:               event.CapLevelFullySupported,
-	Edit:                event.CapLevelFullySupported,
-	EditMaxCount:        5,
-	EditMaxAge:          ptr.Ptr(jsontime.S(15 * time.Minute)),
-	Delete:              event.CapLevelFullySupported,
-	DeleteForMe:         false,
-	Reaction:            event.CapLevelFullySupported,
-	ReactionCount:       1,
-	TypingNotifications: true,
-	MessageRequest: &event.MessageRequestFeatures{
-		AcceptWithButton: event.CapLevelFullySupported,
-	},
-	//LocationMessage: event.CapLevelPartialSupport,
-	DeleteChat: true,
-}
-
+var igCaps *event.RoomFeatures
 var igCapsGroup *event.RoomFeatures
 var igCapsSelf *event.RoomFeatures
+var initCapsOnce sync.Once
 
-func init() {
+func initCaps() {
+	igCaps = &event.RoomFeatures{
+		ID: capID(),
+		Formatting: event.FormattingFeatureMap{
+			event.FmtUserLink:      event.CapLevelFullySupported,
+			event.FmtCodeBlock:     event.CapLevelFullySupported,
+			event.FmtInlineCode:    event.CapLevelFullySupported,
+			event.FmtBold:          event.CapLevelFullySupported,
+			event.FmtItalic:        event.CapLevelFullySupported,
+			event.FmtStrikethrough: event.CapLevelFullySupported,
+			event.FmtBlockquote:    event.CapLevelFullySupported,
+		},
+		File: event.FileFeatureMap{
+			event.MsgImage: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"image/jpeg": event.CapLevelFullySupported,
+					"image/png":  event.CapLevelFullySupported,
+					"image/gif":  event.CapLevelFullySupported,
+					"image/webp": event.CapLevelFullySupported,
+				},
+				Caption: event.CapLevelDropped,
+				MaxSize: MaxFileSize,
+			},
+			event.MsgVideo: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"video/mp4":       event.CapLevelFullySupported,
+					"video/quicktime": event.CapLevelFullySupported,
+					"video/webm":      event.CapLevelFullySupported,
+					"video/ogg":       event.CapLevelFullySupported,
+				},
+				Caption: event.CapLevelDropped,
+				MaxSize: MaxFileSize,
+			},
+			event.MsgAudio: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"audio/mpeg": event.CapLevelFullySupported,
+					"audio/mp4":  event.CapLevelFullySupported,
+					"audio/wav":  event.CapLevelFullySupported,
+				},
+				Caption: event.CapLevelDropped,
+				MaxSize: MaxFileSize,
+			},
+			event.CapMsgGIF: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"image/gif": event.CapLevelFullySupported,
+				},
+				Caption:   event.CapLevelDropped,
+				MaxSize:   MaxFileSize,
+				MaxWidth:  mediadl.MaxGIFDimension,
+				MaxHeight: mediadl.MaxGIFDimension,
+			},
+			event.CapMsgSticker: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"image/png":  event.CapLevelFullySupported,
+					"image/webp": event.CapLevelFullySupported,
+				},
+				Caption: event.CapLevelDropped,
+				MaxSize: MaxFileSize,
+			},
+			event.CapMsgVoice: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"audio/mp4": event.CapLevelFullySupported,
+					"audio/ogg": supportedIfFFmpeg(),
+				},
+				Caption: event.CapLevelDropped,
+				MaxSize: MaxFileSize,
+			},
+		},
+		MaxTextLength:       MaxTextLength,
+		Reply:               event.CapLevelFullySupported,
+		Edit:                event.CapLevelFullySupported,
+		EditMaxCount:        5,
+		EditMaxAge:          ptr.Ptr(jsontime.S(15 * time.Minute)),
+		Delete:              event.CapLevelFullySupported,
+		DeleteForMe:         false,
+		Reaction:            event.CapLevelFullySupported,
+		ReactionCount:       1,
+		TypingNotifications: true,
+		MessageRequest: &event.MessageRequestFeatures{
+			AcceptWithButton: event.CapLevelFullySupported,
+		},
+		//LocationMessage: event.CapLevelPartialSupport,
+		DeleteChat: true,
+	}
+
 	igCapsGroup = igCaps.Clone()
 	igCapsGroup.ID += "+group"
+	igCapsGroup.Formatting[event.FmtAtRoomMention] = event.CapLevelFullySupported
 	igCapsGroup.State = event.StateFeatureMap{
 		event.StateRoomName.Type:   {Level: event.CapLevelFullySupported},
 		event.StateRoomAvatar.Type: {Level: event.CapLevelFullySupported},

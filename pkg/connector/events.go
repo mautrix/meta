@@ -452,7 +452,11 @@ func (m *MetaClient) waKeyToMessageID(chat, sender types.JID, key *waCommon.Mess
 				sender.Server = types.DefaultUserServer
 			}
 		} else if chat.Server == types.DefaultUserServer || chat.Server == types.MessengerServer {
-			ownID := ptr.Val(m.WADevice.ID).ToNonAD()
+			dev := m.WADevice
+			if dev == nil {
+				return ""
+			}
+			ownID := ptr.Val(dev.ID).ToNonAD()
 			if sender.User == ownID.User {
 				sender = chat
 			} else {
@@ -776,12 +780,18 @@ func (r *FBChatResync) CheckNeedsBackfill(ctx context.Context, lastMessage *data
 	// Check for forward backfill if we're handling a remote update, we need to fill any gap between
 	// the last message we know of and the last activity timestamp specified on the thread.
 	lastActivity := r.getLastActivityTimestampMs()
-	if r.Backfill == nil && lastActivity != 0 && lastMessage != nil && lastActivity > lastMessage.Timestamp.UnixMilli() {
-		zerolog.Ctx(ctx).Debug().
-			Int64("last_message_ts", lastMessage.Timestamp.UnixMilli()).
-			Int64("thread_last_activity_ts", lastActivity).
-			Msg("Thread has newer activity than last known message, triggering forward backfill")
-		return true, nil
+	if r.Backfill == nil && lastActivity != 0 && lastMessage != nil {
+		lastMessageTS := lastMessage.Timestamp.UnixMilli()
+		if _, isWA := metaid.ParseMessageID(lastMessage.ID).(metaid.ParsedWAMessageID); isWA && lastMessageTS > 0 && lastMessageTS%1000 == 0 {
+			lastMessageTS += 999
+		}
+		if lastActivity > lastMessageTS {
+			zerolog.Ctx(ctx).Debug().
+				Int64("last_message_ts", lastMessage.Timestamp.UnixMilli()).
+				Int64("thread_last_activity_ts", lastActivity).
+				Msg("Thread has newer activity than last known message, triggering forward backfill")
+			return true, nil
+		}
 	}
 	if r.Backfill == nil {
 		return false, nil

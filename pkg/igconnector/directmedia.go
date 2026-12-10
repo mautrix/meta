@@ -41,6 +41,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"go.mau.fi/mautrix-meta/pkg/msgconv/igconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
@@ -91,7 +92,7 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 		return nil, err
 	} else if msg == nil {
 		zerolog.Ctx(ctx).Trace().Any("media_info", mediaInfo).Msg("Message not found in database")
-		return nil, fmt.Errorf("message not found")
+		return nil, bridgev2.ErrDirectMediaMessageNotFound
 	}
 
 	msgMeta := msg.Metadata.(*metaid.MessageMetadata)
@@ -527,7 +528,11 @@ func (ic *IGConnector) refreshXMAMedia(
 		if len(resp.Items) == 0 {
 			return "", fmt.Errorf("empty response from FetchMedia")
 		}
-		return extractBestURL(resp.Items[0])
+		bestURL, err := extractBestURL(resp.Items[0])
+		if err == nil && len(resp.Items[0].VideoVersions) > 0 {
+			igconv.LogVideoAudioInfo(ctx, resp.Items[0], bestURL)
+		}
+		return bestURL, err
 	}
 
 	return "", fmt.Errorf("no XMA identifiers available for refresh")

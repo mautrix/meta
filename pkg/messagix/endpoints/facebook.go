@@ -31,12 +31,12 @@ func makeFacebookEndpoints(host string) map[string]string {
 		"dgw_lightspeed": dgwBase + "/ws/lightspeed",
 
 		"e2ee_ws_url":   "wss://web-chat-e2ee.facebook.com/ws/chat",
-		"icdc_fetch":    "https://reg-e2ee.facebook.com/v2/fb_icdc_fetch",
 		"icdc_register": "https://reg-e2ee.facebook.com/v2/fb_register_v2",
 	}
 	if host == messengerHost {
 		urls["messages"] = baseURL + "/"
 		urls["thread"] = baseURL + "/t/"
+		urls["logout"] = baseURL + "/logout/"
 	}
 	return urls
 }
@@ -50,9 +50,9 @@ func makeMessengerLiteEndpoints(host string, graph string, doubleSlash bool) map
 	endpoints["graph_graphql"] = fmt.Sprintf("https://%s/graphql", graph)
 	endpoints["pwd_key"] = fmt.Sprintf("https://%s%spwd_key_fetch", graph, slash)
 	endpoints["session_for_app"] = fmt.Sprintf("https://%s/auth/create_session_for_app", graph)
+	endpoints["expire_session"] = fmt.Sprintf("https://%s/auth/expire_session", graph)
 	endpoints["v2.10"] = "https://graph.facebook.com/v2.10"
 	endpoints["cat"] = "https://web.facebook.com/messaging/lightspeed/cat"
-	endpoints["icdc_fetch"] = "https://v.whatsapp.net/v2/fb_icdc_fetch"
 	endpoints["icdc_register"] = "https://v.whatsapp.net/v2/fb_register_v2"
 
 	return endpoints

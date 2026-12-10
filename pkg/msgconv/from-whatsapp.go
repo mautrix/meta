@@ -120,11 +120,13 @@ type AttachmentMessageWithCaption[Integral MediaTransportContainer, Ancillary an
 }
 
 type DirectMediaWhatsApp struct {
-	Key        []byte              `json:"key"`
-	Type       whatsmeow.MediaType `json:"type"`
-	SHA256     []byte              `json:"sha256"`
-	EncSHA256  []byte              `json:"enc_sha256"`
-	DirectPath string              `json:"direct_path"`
+	Key             []byte              `json:"key"`
+	Type            whatsmeow.MediaType `json:"type"`
+	SHA256          []byte              `json:"sha256"`
+	EncSHA256       []byte              `json:"enc_sha256"`
+	DirectPath      string              `json:"direct_path"`
+	ObjectID        string              `json:"object_id,omitempty"`
+	ServerMediaType string              `json:"server_media_type,omitempty"`
 }
 
 func (f *DirectMediaWhatsApp) GetDirectPath() string {
@@ -192,9 +194,23 @@ func convertWhatsAppAttachment[
 		caption = mc.WhatsAppTextToMatrix(ctx, msgWithCaption.GetCaption())
 		caption.Content.MsgType = event.MsgText
 	}
+	serverMediaType := "file"
+	switch typed := untypedTransport.(type) {
+	case *waMediaTransport.ImageTransport:
+		serverMediaType = "image"
+	case *waMediaTransport.StickerTransport:
+		serverMediaType = "sticker"
+	case *waMediaTransport.VideoTransport:
+		serverMediaType = "video"
+		if typed.GetAncillary().GetGifPlayback() {
+			serverMediaType = "gif"
+		}
+	case *waMediaTransport.AudioTransport:
+		serverMediaType = "audio"
+	}
 	metadata = typedTransport.GetAncillary()
 	transport := typedTransport.GetIntegral().GetTransport()
-	media, err = mc.reuploadWhatsAppAttachment(ctx, transport, mediaType, fileName, convert)
+	media, err = mc.reuploadWhatsAppAttachment(ctx, transport, mediaType, serverMediaType, fileName, convert)
 	return
 }
 
@@ -218,6 +234,7 @@ func (mc *MessageConverter) reuploadWhatsAppAttachment(
 	ctx context.Context,
 	transport *waMediaTransport.WAMediaTransport,
 	mediaType whatsmeow.MediaType,
+	serverMediaType string,
 	fileName string,
 	convert convertFunc,
 ) (*bridgev2.ConvertedMessagePart, error) {
@@ -259,11 +276,13 @@ func (mc *MessageConverter) reuploadWhatsAppAttachment(
 			return nil, err
 		}
 		directMediaMeta, err := json.Marshal(DirectMediaWhatsApp{
-			Key:        transport.Integral.MediaKey,
-			Type:       mediaType,
-			SHA256:     transport.Integral.FileSHA256,
-			EncSHA256:  transport.Integral.FileEncSHA256,
-			DirectPath: transport.GetIntegral().GetDirectPath(),
+			Key:             transport.Integral.MediaKey,
+			Type:            mediaType,
+			SHA256:          transport.Integral.FileSHA256,
+			EncSHA256:       transport.Integral.FileEncSHA256,
+			DirectPath:      transport.GetIntegral().GetDirectPath(),
+			ObjectID:        transport.GetAncillary().GetObjectID(),
+			ServerMediaType: serverMediaType,
 		})
 		if err != nil {
 			return nil, err
@@ -367,7 +386,11 @@ func (mc *MessageConverter) convertWhatsAppAudio(ctx context.Context, audio *waC
 	isVoiceMessage := true // audio.GetPTT()
 	metadata, converted, caption, err := convertWhatsAppAttachment[*waMediaTransport.AudioTransport](ctx, mc, audio, whatsmeow.MediaAudio, "audio", func(ctx context.Context, data []byte, mimeType, fileName string) ([]byte, string, string, error) {
 		if isVoiceMessage && !strings.HasPrefix(mimeType, "audio/ogg") {
-			data, err = ffmpeg.ConvertBytes(ctx, data, ".ogg", []string{}, []string{"-c:a", "libopus"}, mimeType)
+			demuxer := ffmpeg.DemuxerFromMime(mimeType)
+			if demuxer == "" {
+				return data, mimeType, fileName, fmt.Errorf("%w: no demuxer found for mimetype %s", bridgev2.ErrMediaConvertFailed, mimeType)
+			}
+			data, err = ffmpeg.ConvertBytes(ctx, data, ".ogg", []string{"-f", demuxer}, []string{"-c:a", "libopus"}, mimeType)
 			if err != nil {
 				return data, mimeType, fileName, fmt.Errorf("%w audio to ogg/opus: %w", bridgev2.ErrMediaConvertFailed, err)
 			}
@@ -613,7 +636,7 @@ func (mc *MessageConverter) waExternalLinkShareToMatrix(ctx context.Context, con
 		if transport.GetIntegral().GetDirectPath() == "" {
 			continue
 		}
-		converted, err := mc.reuploadWhatsAppAttachment(ctx, transport, whatsmeow.MediaImage, "preview", nil)
+		converted, err := mc.reuploadWhatsAppAttachment(ctx, transport, whatsmeow.MediaImage, "xma", "preview", nil)
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to reupload external link preview image")
 			continue
@@ -714,7 +737,7 @@ func (mc *MessageConverter) waRavenMessageToMatrix(ctx context.Context, message 
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode raven image message: %w", err)
 		}
-		converted, err := mc.reuploadWhatsAppAttachment(ctx, img.GetIntegral().GetTransport(), whatsmeow.MediaImage, "image", nil)
+		converted, err := mc.reuploadWhatsAppAttachment(ctx, img.GetIntegral().GetTransport(), whatsmeow.MediaImage, "image", "image", nil)
 		if err != nil {
 			return nil, err
 		}
@@ -725,7 +748,7 @@ func (mc *MessageConverter) waRavenMessageToMatrix(ctx context.Context, message 
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode raven video message: %w", err)
 		}
-		converted, err := mc.reuploadWhatsAppAttachment(ctx, video.GetIntegral().GetTransport(), whatsmeow.MediaVideo, "video", nil)
+		converted, err := mc.reuploadWhatsAppAttachment(ctx, video.GetIntegral().GetTransport(), whatsmeow.MediaVideo, "video", "video", nil)
 		if err != nil {
 			return nil, err
 		}
@@ -749,7 +772,7 @@ func (mc *MessageConverter) waArmadilloGalleryToMatrix(ctx context.Context, mess
 	}
 	parts := make([]*bridgev2.ConvertedMessagePart, len(images))
 	for i, img := range images {
-		converted, err := mc.reuploadWhatsAppAttachment(ctx, img.GetIntegral().GetTransport(), whatsmeow.MediaImage, "image", nil)
+		converted, err := mc.reuploadWhatsAppAttachment(ctx, img.GetIntegral().GetTransport(), whatsmeow.MediaImage, "image", "image", nil)
 		if err != nil {
 			parts[i] = wrapError("Failed to transfer media", err)
 		} else {
@@ -788,6 +811,18 @@ func (mc *MessageConverter) waArmadilloToMatrix(ctx context.Context, rawContent 
 		parts = append(parts, part)
 	case *waArmadilloApplication.Armadillo_Content_ImageGalleryMessage_:
 		return mc.waArmadilloGalleryToMatrix(ctx, content.ImageGalleryMessage), nil
+	case *waArmadilloApplication.Armadillo_Content_ScreenshotAction_:
+		body := "Took a screenshot"
+		if content.ScreenshotAction.GetScreenshotType() == waArmadilloApplication.Armadillo_Content_ScreenshotAction_SCREEN_RECORDING {
+			body = "Recorded the screen"
+		}
+		parts = append(parts, &bridgev2.ConvertedMessagePart{
+			Type: event.EventMessage,
+			Content: &event.MessageEventContent{
+				MsgType: event.MsgNotice,
+				Body:    body,
+			},
+		})
 	default:
 		zerolog.Ctx(ctx).Warn().Type("content_type", content).Msg("Unrecognized armadillo content type")
 		parts = append(parts, &bridgev2.ConvertedMessagePart{
@@ -834,9 +869,8 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 			Timer: time.Duration(disappear.GetEphemeralExpiration()) * time.Second,
 		}
 		switch disappear.GetEphemeralityType() {
-		case waMsgApplication.MessageApplication_EphemeralSetting_SEEN_BASED_WITH_TIMER:
-			cm.Disappear.Type = event.DisappearingTypeAfterRead
-		case waMsgApplication.MessageApplication_EphemeralSetting_SEND_BASED_WITH_TIMER,
+		case waMsgApplication.MessageApplication_EphemeralSetting_SEEN_BASED_WITH_TIMER,
+			waMsgApplication.MessageApplication_EphemeralSetting_SEND_BASED_WITH_TIMER,
 			waMsgApplication.MessageApplication_EphemeralSetting_UNKNOWN:
 			cm.Disappear.Type = event.DisappearingTypeAfterSend
 		case waMsgApplication.MessageApplication_EphemeralSetting_SEEN_ONCE:
@@ -847,7 +881,8 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 			cm.Disappear.Type = event.DisappearingTypeNone
 		}
 		meta := portal.Metadata.(*metaid.PortalMetadata)
-		if evt.Message != nil && cm.Disappear != portal.Disappear && disappear.EphemeralSettingTimestamp != nil && *disappear.EphemeralSettingTimestamp > meta.EphemeralSettingTimestamp {
+		isBackfill, _ := ctx.Value(mediadl.ContextKeyBackfill).(bool)
+		if !isBackfill && evt.Message != nil && cm.Disappear != portal.Disappear && disappear.EphemeralSettingTimestamp != nil && *disappear.EphemeralSettingTimestamp > meta.EphemeralSettingTimestamp {
 			meta.EphemeralSettingTimestamp = *disappear.EphemeralSettingTimestamp
 			portal.UpdateDisappearingSetting(ctx, cm.Disappear, bridgev2.UpdateDisappearingSettingOpts{
 				Sender:     intent,
@@ -878,7 +913,11 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 			meta := portal.Metadata.(*metaid.PortalMetadata)
 			dontBridge := cm.Disappear == portal.Disappear
 			if disappear.EphemeralSettingTimestamp == nil || disappear.GetEphemeralSettingTimestamp() > meta.EphemeralSettingTimestamp {
-				meta.EphemeralSettingTimestamp = disappear.GetEphemeralSettingTimestamp()
+				if disappear.EphemeralSettingTimestamp != nil {
+					meta.EphemeralSettingTimestamp = disappear.GetEphemeralSettingTimestamp()
+				} else {
+					meta.EphemeralSettingTimestamp = max(meta.EphemeralSettingTimestamp, evt.Info.Timestamp.UnixMilli())
+				}
 				portal.UpdateDisappearingSetting(ctx, cm.Disappear, bridgev2.UpdateDisappearingSettingOpts{
 					Sender:    intent,
 					Timestamp: evt.Info.Timestamp,

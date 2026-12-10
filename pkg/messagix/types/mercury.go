@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"strconv"
 )
 
@@ -21,25 +22,27 @@ type StringOrInt int64
 const maxSafeIntInFloat64 = 1<<53 - 1
 const minSafeIntInFloat64 = -maxSafeIntInFloat64
 
-func (soi *StringOrInt) MarshalJSON() ([]byte, error) {
+func (soi *StringOrInt) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if *soi > maxSafeIntInFloat64 || *soi < minSafeIntInFloat64 {
-		return json.Marshal(strconv.FormatInt(int64(*soi), 10))
+		return enc.WriteToken(jsontext.String(strconv.FormatInt(int64(*soi), 10)))
 	}
-	return json.Marshal(soi)
+	return enc.WriteToken(jsontext.Int(int64(*soi)))
 }
 
-func (soi *StringOrInt) UnmarshalJSON(data []byte) (err error) {
-	if data[0] == '"' {
-		var str string
-		err = json.Unmarshal(data, &str)
-		if err != nil {
-			return err
-		}
-		*(*int64)(soi), err = strconv.ParseInt(str, 10, 64)
-	} else {
-		err = json.Unmarshal(data, (*int64)(soi))
+func (soi *StringOrInt) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return err
+	} else if tok.Kind() == jsontext.KindNull {
+		*soi = 0
+		return nil
 	}
-	return
+	val, err := strconv.ParseInt(tok.String(), 10, 64)
+	if err != nil {
+		return err
+	}
+	*(*int64)(soi) = val
+	return nil
 }
 
 type FileMetadata struct {

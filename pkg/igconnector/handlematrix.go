@@ -36,6 +36,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
@@ -155,7 +156,7 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		return c.Int64("otid", otid)
 	})
 	log.Debug().Msg("Sending Matrix message to Meta")
-	converted, err := ic.Main.MsgConv.ToInstagram(ctx, cli, msg.Event, msg.Content, msg.ReplyTo, otid, msg.OrigSender != nil, msg.Portal)
+	converted, err := ic.Main.MsgConv.ToInstagram(ctx, cli, msg.Event, msg.Content, msg.ReplyTo, otid, msg.OrigSender != nil, msg.Portal, ic.getTrayStickerID(ctx, msg))
 	if err != nil {
 		if state := ic.errorToBridgeState(ctx, err); state != nil {
 			ic.UserLogin.BridgeState.Send(*state)
@@ -170,7 +171,11 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 	case *slidetypes.SendTextRequest:
 		resp, err = cli.SendMessage(ctx, req)
 	case *slidetypes.SendMediaRequest:
-		resp, err = cli.SendMedia(ctx, req)
+		resp, err = retryFieldException(ctx, "media send", func() (*slidetypes.SendMediaResponse, error) {
+			return cli.SendMedia(ctx, req)
+		})
+	case *slidetypes.SendStoreStickerRequest:
+		resp, err = cli.SendStoreSticker(ctx, req)
 	default:
 		return nil, fmt.Errorf("unexpected converted request type %T", converted)
 	}
@@ -187,6 +192,33 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		},
 		StreamOrder: respMsg.TimestampMS.UnixMilli(),
 	}, nil
+}
+
+const errCodeFieldException = 1675030
+
+func isFieldException(err error) bool {
+	var gqlErr *types.GraphQLError
+	return errors.As(err, &gqlErr) && gqlErr.Code == errCodeFieldException
+}
+
+func retryFieldException[T any](ctx context.Context, action string, fn func() (T, error)) (T, error) {
+	resp, err := fn()
+	for attempt := 1; attempt <= 2 && isFieldException(err); attempt++ {
+		zerolog.Ctx(ctx).Warn().Err(err).
+			Int("attempt", attempt).
+			Str("action", action).
+			Msg("Instagram rejected request with field_exception, retrying")
+		select {
+		case <-time.After(time.Duration(attempt) * 2 * time.Second):
+		case <-ctx.Done():
+			return resp, err
+		}
+		resp, err = fn()
+		if err == nil {
+			zerolog.Ctx(ctx).Info().Int("attempt", attempt).Str("action", action).Msg("Instagram request succeeded after retry")
+		}
+	}
+	return resp, err
 }
 
 func (ic *IGClient) PreHandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (bridgev2.MatrixReactionPreResponse, error) {
@@ -210,13 +242,16 @@ func (ic *IGClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Matr
 	if !ok {
 		return nil, fmt.Errorf("unexpected parsed message ID type")
 	}
-	resp, err := ic.Client.SendReaction(ctx, &slidetypes.CreateReactionRequest{Input: slidetypes.ReactionInput{
+	req := &slidetypes.CreateReactionRequest{Input: slidetypes.ReactionInput{
 		Emoji:          msg.PreHandleResp.Emoji,
 		ItemID:         "",
 		MessageID:      msgID.ID,
 		ReactionStatus: slidetypes.ReactionStatusCreated,
 		ThreadID:       meta.IGID,
-	}})
+	}}
+	resp, err := retryFieldException(ctx, "reaction send", func() (*slidetypes.SendReactionResponse, error) {
+		return ic.Client.SendReaction(ctx, req)
+	})
 	if err != nil {
 		return nil, wrapInstagramError(err)
 	}
@@ -269,12 +304,15 @@ func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixE
 		return fmt.Errorf("unexpected parsed message ID type")
 	}
 	text, _ := ic.Main.MsgConv.HTMLParser.Parse(ctx, edit.Content, edit.Portal)
-	_, err = ic.Client.EditMessage(ctx, &slidetypes.EditMessageRequest{
+	req := &slidetypes.EditMessageRequest{
 		ThreadID:           meta.IGID,
 		TargetItemID:       "",
 		Body:               slidetypes.SensitiveString{Value: text},
 		OfflineThreadingID: strconv.FormatInt(otid, 10),
 		TargetMessageID:    messageID.ID,
+	}
+	_, err = retryFieldException(ctx, "edit", func() (*slidetypes.EditMessageResponse, error) {
+		return ic.Client.EditMessage(ctx, req)
 	})
 	if err != nil {
 		return wrapInstagramError(err)

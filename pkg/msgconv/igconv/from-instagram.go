@@ -43,6 +43,8 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/msgconv/textfmt"
 )
 
+const XMATextBodyPartID networkid.PartID = "xma-text-body"
+
 func (mc *MessageConverter) getBasicUserInfo(ctx context.Context, user networkid.UserID) (id.UserID, string, error) {
 	ghost, err := mc.Bridge.GetGhostByID(ctx, user)
 	if err != nil {
@@ -152,7 +154,7 @@ func (mc *MessageConverter) ToMatrix(
 			cm.Parts = append(cm.Parts, xmaPart)
 			if content.XMATextBody != "" {
 				textPart := mc.wrapText(ctx, content.XMATextBody, msg.Mentions)
-				textPart.ID = "xma-text-body"
+				textPart.ID = XMATextBodyPartID
 				cm.Parts = append(cm.Parts, textPart)
 			}
 		} else {
@@ -199,7 +201,7 @@ func (mc *MessageConverter) wrapText(ctx context.Context, text string, mentions 
 
 func (mc *MessageConverter) mutateWrappedAdminText(ctx context.Context, part *bridgev2.ConvertedMessagePart, msg *slidetypes.Message, content *slidetypes.MessageContentAdminText) {
 	switch msg.ContentType {
-	case "IG_VIDEO_CALL_XMAT":
+	case "IG_VIDEO_CALL_XMAT", "GROUP_POLL_XMAT":
 		// TODO include call metadata if possible
 	default:
 		part.DontBridge = true
@@ -301,8 +303,13 @@ func (mc *MessageConverter) wrapMedia(
 	index int,
 	params mediadl.ReuploadParams,
 ) *bridgev2.ConvertedMessagePart {
+	partID := networkid.PartID(fmt.Sprintf("%s-%d", strings.ReplaceAll(typeName, " ", ""), index))
+	if index == 0 {
+		partID = ""
+	}
 	if params.URL == "" {
 		return &bridgev2.ConvertedMessagePart{
+			ID:   partID,
 			Type: event.EventMessage,
 			Content: &event.MessageEventContent{
 				MsgType: event.MsgNotice,
@@ -316,17 +323,14 @@ func (mc *MessageConverter) wrapMedia(
 		params.RefreshMeta = &mediadl.MediaRefreshMeta{}
 	}
 	params.RefreshMeta.PartIndex = index
-
-	partID := networkid.PartID(fmt.Sprintf("%s-%d", strings.ReplaceAll(typeName, " ", ""), index))
-	if index == 0 {
-		partID = ""
-	}
 	ctx = context.WithValue(ctx, mediadl.ContextKeyPartID, partID)
 
 	res, err := mediadl.ReuploadFileToMatrix(ctx, params)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to reupload attachment")
-		return errorToNotice(err, typeName, params)
+		notice := errorToNotice(err, typeName, params)
+		notice.ID = partID
+		return notice
 	}
 	res.ID = partID
 	return res

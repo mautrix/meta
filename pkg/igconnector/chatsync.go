@@ -37,11 +37,14 @@ var (
 )
 
 func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slidetypes.Mailbox) {
-	ic.waitMailboxProcessed = make(chan struct{})
-	ic.mailboxProcessed.Store(false)
+	wait := make(chan struct{})
+	waitPtr := &wait
+	if ic.waitMailboxProcessed.Swap(waitPtr) != nil {
+		zerolog.Ctx(ctx).Warn().Msg("Mailbox processing already in progress")
+	}
 	done := func() {
-		ic.mailboxProcessed.Store(true)
-		close(ic.waitMailboxProcessed)
+		ic.waitMailboxProcessed.CompareAndSwap(waitPtr, nil)
+		close(wait)
 	}
 	startTS := time.Now()
 

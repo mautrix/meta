@@ -89,7 +89,15 @@ type MinosSentMessage struct {
 	FrankingTag    []byte
 	IdentityPriv   *[32]byte
 	IdentityPub    *[32]byte
+	Recipients     []MinosRecipient
 }
+
+type MinosUploadResult struct {
+	Errors       []error
+	KeysOutdated bool
+}
+
+var ErrMissingOwnMinosKey = errors.New("own Minos mailbox key not found")
 
 type minosIdentifiers struct {
 	ActThreadID  string `json:"act_thread_id"`
@@ -172,6 +180,9 @@ type minosUploadResponse struct {
 			Success   bool   `json:"is_success"`
 			ErrorCode any    `json:"error_code"`
 		} `json:"mek_registration_results"`
+		OutdatedContactKeys *struct {
+			Contacts []json.RawMessage `json:"update_response_params"`
+		} `json:"update_outdated_contact_minos_keys"`
 	} `json:"labyrinth_1_1"`
 }
 
@@ -186,29 +197,28 @@ func marshalJSONString(v any) (string, error) {
 	return string(data), err
 }
 
-func (c *Client) UploadSentMessage(ctx context.Context, msg *MinosSentMessage) error {
-	if msg.BackupID == "" || msg.SenderID <= 0 || msg.OtherUserID <= 0 || msg.MessageID == "" || msg.IdentityPriv == nil || msg.IdentityPub == nil || c.AppID == "" {
-		return errors.New("missing Messenger history upload parameters")
+func encodeMinosSentMessage(msg *MinosSentMessage) (payload, mekID string, err error) {
+	if msg.BackupID == "" || msg.SenderID <= 0 || msg.OtherUserID <= 0 || msg.MessageID == "" || msg.IdentityPriv == nil || msg.IdentityPub == nil {
+		return "", "", errors.New("missing Messenger history upload parameters")
 	}
 	otid, err := strconv.ParseUint(msg.MessageID, 10, 64)
 	if err != nil {
-		return fmt.Errorf("invalid Messenger message ID: %w", err)
-	}
-	recipients, err := c.FetchMinosRecipients(ctx, msg.SenderID, msg.OtherUserID)
-	if err != nil {
-		return err
-	} else if len(recipients) == 0 {
-		return errors.New("no Minos recipients found")
-	}
-	mek, err := GenerateMinosMEK(recipients)
-	if err != nil {
-		return err
-	}
-	distribution, err := DistributeMinosMEKFromTransport(mek, recipients, msg.IdentityPriv, msg.IdentityPub)
-	if err != nil {
-		return err
+		return "", "", fmt.Errorf("invalid Messenger message ID: %w", err)
 	}
 	senderID := strconv.FormatInt(msg.SenderID, 10)
+	if !slices.ContainsFunc(msg.Recipients, func(recipient MinosRecipient) bool {
+		return recipient.ParticipantID == senderID
+	}) {
+		return "", "", ErrMissingOwnMinosKey
+	}
+	mek, err := GenerateMinosMEK(msg.Recipients)
+	if err != nil {
+		return "", "", err
+	}
+	distribution, err := DistributeMinosMEKFromTransport(mek, msg.Recipients, msg.IdentityPriv, msg.IdentityPub)
+	if err != nil {
+		return "", "", err
+	}
 	plaintext, err := proto.Marshal(&waArmadilloBackupMessage.BackupMessage{
 		Metadata: &waArmadilloBackupCommon.Metadata{
 			SenderID:    proto.String(senderID),
@@ -224,7 +234,7 @@ func (c *Client) UploadSentMessage(ctx context.Context, msg *MinosSentMessage) e
 		},
 	})
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	threadID := strconv.FormatInt(msg.OtherUserID, 10)
 	action := minosBackupActionUpsert
@@ -233,7 +243,7 @@ func (c *Client) UploadSentMessage(ctx context.Context, msg *MinosSentMessage) e
 	}
 	ciphertext, signature, err := EncryptMinosMessage(mek, msg.MessageID, minosDMThreadID(msg.SenderID, msg.OtherUserID), otid>>22, msg.IdentityPriv, msg.IdentityPub, plaintext)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	envelopes := make([]minosMEKEnvelopePayload, len(distribution.Envelopes))
 	for i, envelope := range distribution.Envelopes {
@@ -252,7 +262,7 @@ func (c *Client) UploadSentMessage(ctx context.Context, msg *MinosSentMessage) e
 		TransportSenderSigningPK: distribution.TransportSigningPK,
 	})
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	success, err := marshalJSONString(&minosUploadSuccess{
 		DeletionOTID:         msg.DeletedID,
@@ -279,48 +289,77 @@ func (c *Client) UploadSentMessage(ctx context.Context, msg *MinosSentMessage) e
 		ValueSecretReference: valueSecretRef,
 	})
 	if err != nil {
-		return err
+		return "", "", err
 	}
-	var payload minosUploadPayload
-	payload.Context.Identifiers = minosIdentifiers{
+	var uploadPayload minosUploadPayload
+	uploadPayload.Context.Identifiers = minosIdentifiers{
 		ActThreadID:  threadID,
 		BackupID:     msg.BackupID,
 		DeletionOTID: msg.DeletedID,
 		OTID:         msg.MessageID,
 		Timestamp:    msg.TimestampMS,
 	}
-	payload.Context.TaskMetadata = minosTaskMetadata{
+	uploadPayload.Context.TaskMetadata = minosTaskMetadata{
 		EnqueueTimestampMS:       msg.TimestampMS,
 		FirstExecutedTimestampMS: msg.TimestampMS,
 		QueueName:                "eb_upload_queue",
 	}
-	payload.Success = success
-	encodedPayload, err := marshalJSONString(&payload)
+	uploadPayload.Success = success
+	payload, err = marshalJSONString(&uploadPayload)
 	if err != nil {
-		return err
+		return "", "", err
+	}
+	return payload, base64.StdEncoding.EncodeToString(mek.ID), nil
+}
+
+func (c *Client) UploadSentMessages(ctx context.Context, msgs []*MinosSentMessage) (*MinosUploadResult, error) {
+	if c.AppID == "" {
+		return nil, errors.New("missing Messenger app ID")
+	}
+	result := &MinosUploadResult{Errors: make([]error, len(msgs))}
+	payloads := make([]string, 0, len(msgs))
+	mekIDs := make([]string, len(msgs))
+	for i, msg := range msgs {
+		var payload string
+		payload, mekIDs[i], result.Errors[i] = encodeMinosSentMessage(msg)
+		if result.Errors[i] == nil {
+			payloads = append(payloads, payload)
+		}
+	}
+	if len(payloads) == 0 {
+		return result, nil
 	}
 	resp, err := request[minosUploadResponse](ctx, c.HTTP, "EBMinosUploadMessagesMutation", "xfb_upload_encrypted_msg_to_backup", map[string]any{
 		"input": map[string]any{
 			"app_id_str":        c.AppID,
 			"labyrinth_version": 1,
 			"payload": map[string]any{
-				"msg_payloads": []string{encodedPayload},
+				"msg_payloads": payloads,
 			},
 		},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	} else if resp == nil || resp.Labyrinth == nil || !resp.Labyrinth.Success {
-		return errors.New("history upload was not accepted")
+		return nil, errors.New("history upload was not accepted")
 	}
-	mekID := base64.StdEncoding.EncodeToString(mek.ID)
-	for _, result := range resp.Labyrinth.MEKRegistrationResults {
-		if result.MEKID == mekID {
-			if !result.Success {
-				return fmt.Errorf("history key registration failed: %v", result.ErrorCode)
-			}
-			return nil
+	result.KeysOutdated = resp.Labyrinth.OutdatedContactKeys != nil && len(resp.Labyrinth.OutdatedContactKeys.Contacts) > 0
+	registrations := make(map[string]error, len(resp.Labyrinth.MEKRegistrationResults))
+	for _, registration := range resp.Labyrinth.MEKRegistrationResults {
+		if registration.Success {
+			registrations[registration.MEKID] = nil
+		} else {
+			registrations[registration.MEKID] = fmt.Errorf("history key registration failed: %v", registration.ErrorCode)
 		}
 	}
-	return errors.New("history upload response is missing the key registration result")
+	for i, mekID := range mekIDs {
+		if result.Errors[i] != nil {
+			continue
+		} else if registrationErr, ok := registrations[mekID]; !ok {
+			result.Errors[i] = errors.New("history upload response is missing the key registration result")
+		} else {
+			result.Errors[i] = registrationErr
+		}
+	}
+	return result, nil
 }

@@ -117,7 +117,7 @@ func (c *Client) refreshCAT(ctx context.Context) error {
 func (c *Client) getClientPayload() *waWa6.ClientPayload {
 	dev := c.device
 	cfgs := c.configs
-	if dev == nil || cfgs == nil {
+	if dev == nil || dev.ID == nil || cfgs == nil {
 		return nil
 	}
 	userID, _ := strconv.ParseUint(dev.ID.User, 10, 64)

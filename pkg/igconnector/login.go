@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -14,8 +12,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/status"
 
-	"go.mau.fi/util/exslices"
 	"go.mau.fi/util/l10n"
+	"go.mau.fi/util/shape"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
@@ -148,7 +146,7 @@ func loginWithCookies(
 	beforeClientStart func(),
 ) (*bridgev2.LoginStep, error) {
 	log.Debug().
-		Strs("cookie_names", exslices.CastToString[string](slices.Collect(maps.Keys(c.GetAll())))).
+		Strs("cookie_names", shape.Keys(c.GetAll())).
 		Msg("Logging in with cookies")
 	if requireNative {
 		if nativeSession == nil || nativeSession.Authorization == "" || nativeSession.UserID != c.Get(cookies.IGCookieDSUserID) {
@@ -212,6 +210,9 @@ func loginWithCookies(
 	if err != nil {
 		return nil, fmt.Errorf("failed to save new login: %w", err)
 	}
+	if nativeSession == nil {
+		conn.saveInstagramWebDevice(ctx, bridgeUser, c)
+	}
 	if beforeClientStart != nil {
 		beforeClientStart()
 	}
@@ -221,7 +222,8 @@ func loginWithCookies(
 	// Override the client because LoadMessagesPage saves some state and we don't want to call it again
 	client.SetLogger(ul.Log.With().Str("component", "instameow").Logger())
 	client.SetEventHandler(igClient.handleIGEvent)
-	igClient.lastFullReconnect = time.Time{}
+	client.SetSaveNativeSession(igClient.saveNativeSession)
+	igClient.lastFullReconnect = time.Now()
 	igClient.Client = client
 
 	dumpedState, err := client.DumpState()
@@ -238,6 +240,7 @@ func loginWithCookies(
 		igClient.schedulePeriodicReconnect(backgroundCtx)
 		zerolog.Ctx(ctx).Debug().Msg("Processed mailbox after login, connecting to DGW")
 		go igClient.Client.Connect(backgroundCtx)
+		igClient.refreshVettedDeviceNonces(backgroundCtx, true)
 	}()
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,
@@ -248,6 +251,23 @@ func loginWithCookies(
 			UserLogin:   ul,
 		},
 	}, nil
+}
+
+func (ic *IGConnector) saveInstagramWebDevice(ctx context.Context, user *bridgev2.User, c *cookies.Cookies) {
+	if ic.DB == nil || c == nil {
+		return
+	}
+	device := types.InstagramWebDevice{
+		MachineID: c.Get(cookies.IGCookieMachineID),
+		DeviceID:  c.Get(cookies.IGCookieDeviceID),
+		Datr:      c.Get(cookies.MetaCookieDatr),
+	}
+	if device.MachineID == "" || device.DeviceID == "" {
+		return
+	}
+	if err := ic.DB.PutInstagramWebDevice(ctx, user.MXID, device); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save Instagram web device")
+	}
 }
 
 func submitInstagramCookies(ctx context.Context, conn *IGConnector, user *bridgev2.User, strCookies map[string]string, nativeSession *types.InstagramNativeSession) (*bridgev2.LoginStep, error) {
