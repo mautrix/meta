@@ -698,7 +698,7 @@ func (c *Client) makeNativeMutation(ctx context.Context, docName, rootFieldName 
 	}
 	body, err := c.makeIGraphQLRequest(ctx, docName, rootFieldName, variables)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to send %s: %w", docName, err)
 	}
 	var resp graphql.Response[map[string]json.RawMessage]
 	if err = json.Unmarshal(body, &resp); err != nil {
@@ -715,7 +715,7 @@ type muteThreadVariables struct {
 	OfflineThreadingID string `json:"offline_threading_id"`
 	IGThreadIGID       string `json:"ig_thread_igid"`
 	Mute               bool   `json:"mute"`
-	MuteSeconds        int    `json:"mute_seconds,omitempty"`
+	MuteSeconds        int    `json:"mute_seconds,omitzero"`
 }
 
 func (c *Client) MuteNativeThread(ctx context.Context, threadID, otid string, muteSeconds int) error {
@@ -745,7 +745,10 @@ func (c *Client) makeNativeThreadAction(ctx context.Context, threadID, action st
 		return ErrNativeSessionMissing
 	}
 	_, err := c.makeNativePostRequest(ctx, "direct_v2/threads/"+threadID+"/"+action+"/", orderedQuery(append(form, "_uuid", session.Device.DeviceID)...))
-	return err
+	if err != nil {
+		return fmt.Errorf("failed to %s thread: %w", action, err)
+	}
+	return nil
 }
 
 func (c *Client) HideNativeThread(ctx context.Context, threadID string) error {

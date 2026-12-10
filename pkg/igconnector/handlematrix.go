@@ -135,7 +135,7 @@ func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameo
 func (ic *IGClient) fetchNativeDM(ctx context.Context, userID int64) (*slidetypes.ThreadInfo, *directtypes.User, error) {
 	userIGID, err := ic.Main.DB.GetIGUserForFBID(ctx, userID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to get IG user ID for %d: %w", userID, err)
 	} else if userIGID == "" {
 		return nil, nil, fmt.Errorf("%w for %d", errNativeUserUnknown, userID)
 	}
@@ -765,14 +765,13 @@ func (ic *IGClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) er
 	} else {
 		muteSeconds = int(dur.Seconds())
 	}
-	otid := strconv.FormatInt(getOTID(msg.InputTransactionID), 10)
 	if ic.Client.HasNativeSession() {
-		return ic.Client.MuteNativeThread(ctx, meta.IGThreadID, otid, muteSeconds)
+		return wrapInstagramError(ic.Client.MuteNativeThread(ctx, meta.IGThreadID, strconv.FormatInt(getOTID(msg.InputTransactionID), 10), muteSeconds))
 	}
 	_, err = ic.Client.MuteThread(ctx, &slidetypes.MuteThreadRequest{
 		ThreadID:           meta.IGID,
 		MuteSeconds:        muteSeconds,
-		OfflineThreadingID: otid,
+		OfflineThreadingID: strconv.FormatInt(getOTID(msg.InputTransactionID), 10),
 	})
 	return err
 }
@@ -784,7 +783,7 @@ func (ic *IGClient) HandleRoomTag(ctx context.Context, msg *bridgev2.MatrixRoomT
 	}
 	_, pinned := msg.Content.Tags[event.RoomTagFavourite]
 	if ic.Client.HasNativeSession() {
-		return ic.Client.PinNativeThread(ctx, meta.IGThreadID, pinned)
+		return wrapInstagramError(ic.Client.PinNativeThread(ctx, meta.IGThreadID, pinned))
 	}
 	_, err = ic.Client.PinThread(ctx, &slidetypes.PinThreadRequest{
 		ThreadID: meta.IGID,
