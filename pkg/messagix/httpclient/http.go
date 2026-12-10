@@ -437,8 +437,8 @@ func GetErrorRedirectURL(err error) string {
 	return ""
 }
 
-func instagramMobileAccountError(headers http.Header, body []byte) error {
-	if !strings.HasPrefix(headers.Get("authorization"), "Bearer IGT:") || !bytes.Contains(body, []byte(`_required"`)) {
+func (c *HTTPClient) instagramNativeAccountError(status int, headers http.Header, body []byte) error {
+	if !c.instagramNative.Load() || status < 400 || headers.Get("authorization") == "" || !bytes.Contains(body, []byte(`_required"`)) {
 		return nil
 	}
 	var resp struct {
@@ -671,7 +671,7 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		return response, responseBody, ErrRateLimited
 	} else if readErr != nil {
 		return response, nil, fmt.Errorf("%w: %w", ErrResponseReadFailed, readErr)
-	} else if err = instagramMobileAccountError(headers, responseBody); err != nil {
+	} else if err = c.instagramNativeAccountError(response.StatusCode, headers, responseBody); err != nil {
 		return response, responseBody, err
 	}
 

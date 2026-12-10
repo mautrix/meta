@@ -327,9 +327,7 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 			})
 		} else if attempts < MaxConnectRetries && (errors.Is(err, instameow.ErrInboxMissingViewer) || (cli.HasNativeSession() && (isInstagramTimeout(err) ||
 			errors.Is(err, httpclient.ErrRequestFailed) ||
-			errors.Is(err, httpclient.ErrResponseReadFailed) ||
-			errors.Is(err, httpclient.ErrMaxRetriesReached) ||
-			errors.Is(err, httpclient.ErrRateLimited)))) {
+			errors.Is(err, httpclient.ErrResponseReadFailed)))) {
 			ic.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      MetaConnectError,
