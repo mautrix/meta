@@ -269,9 +269,6 @@ func (ic *IGClient) wrapBackfillMessages(
 			Reactions:   make([]*bridgev2.BackfillReaction, len(msg.Node.Reactions)),
 			//TxnID: msg.Node.OfflineThreadingID,
 		}
-		if msg.Node.IGItemID != "" {
-			out[i].TxnID = networkid.TransactionID(msg.Node.OfflineThreadingID)
-		}
 		var reactionTargetPart *networkid.PartID
 		for _, part := range out[i].Parts {
 			if part.ID == igconv.XMATextBodyPartID {
