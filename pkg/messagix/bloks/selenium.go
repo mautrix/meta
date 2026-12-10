@@ -361,8 +361,6 @@ type Browser struct {
 	AFADInterval     time.Duration
 	AFADCallback     func(context.Context) error
 	MFACanGoBack     bool
-	MFAMethod        string
-	MFAMethods       []string
 
 	AuthCodeEntryChosen bool
 
@@ -893,7 +891,12 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				newState = b.profile.twoStepEntrypointState(page)
 				b.profile.logTwoStepEntrypoint(log, page, newState)
 				b.MFACanGoBack = hasTryAnotherWay(page)
-				b.MFAMethod, b.MFAMethods = "", nil
+				switch newState {
+				case StateTOTPPage, StateBackupCodePage, StateWhatsAppPage, StateSMSPage, StateCodeEntryPage:
+					if b.MFACanGoBack && b.State != StateChooseMFAPage {
+						newState = StateMFALandingPage
+					}
+				}
 			case "com.bloks.www.two_step_verification.enter_text_captcha_code",
 				"com.bloks.www.caa.ar.sms_captcha",
 				"com.bloks.www.ap.anti_scripting.text_captcha":
@@ -1627,11 +1630,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				break
 			}
 		}
-		if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-			return nil, err
-		} else if switched {
-			break
-		}
 		otpCode := userInput["otp_code"]
 		if otpCode == "" {
 			remoteInstructions := ""
@@ -1647,11 +1645,13 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				Instructions: b.stepInstructions(remoteInstructions, b.profile.codeInstruction),
 				UserInputParams: &bridgev2.LoginUserInputParams{
 					CanCancel: b.MFACanGoBack || (codeState == StateAuthenticationCodePage && b.AuthCodeEntryChosen),
-					Fields: b.codeStepFields(bridgev2.LoginInputDataField{
-						ID:   "otp_code",
-						Name: b.profile.codeFieldName.Message(),
-						Type: bridgev2.LoginInputFieldType2FACode,
-					}),
+					Fields: []bridgev2.LoginInputDataField{
+						{
+							ID:   "otp_code",
+							Name: b.profile.codeFieldName.Message(),
+							Type: bridgev2.LoginInputFieldType2FACode,
+						},
+					},
 				},
 			}
 			break
@@ -1707,11 +1707,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		b.profile.finishCodeSubmission(b, codeState, actionRPCCountBefore)
 
 	case StateBackupCodePage:
-		if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-			return nil, err
-		} else if switched {
-			break
-		}
 		backupCode := userInput["backup_code"]
 		if backupCode == "" {
 			step = &bridgev2.LoginStep{
@@ -1722,9 +1717,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				}),
 				UserInputParams: &bridgev2.LoginUserInputParams{
 					CanCancel: b.MFACanGoBack,
-					Fields: b.codeStepFields(bridgev2.LoginInputDataField{
-						ID: "backup_code", Name: msgFieldBackupCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode,
-					}),
+					Fields: []bridgev2.LoginInputDataField{
+						{ID: "backup_code", Name: msgFieldBackupCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode},
+					},
 				},
 			}
 			break
@@ -2000,6 +1995,15 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, fmt.Errorf("couldn't find any mfa types at all")
 		}
 
+		var landingMethod string
+		landingState := StateUnknown
+		if b.PreviousPageState == StateMFALandingPage {
+			landingState = b.profile.twoStepEntrypointState(b.PreviousPage)
+			if i := slices.IndexFunc(methodNames, func(name string) bool { return mfaMethodPageState(name) == landingState }); i >= 0 {
+				landingMethod = methodNames[i]
+			}
+		}
+
 		chosenMethod := userInput["mfatype"]
 		if chosenMethod == "" && len(foundMethods) == 1 && b.LastError.IsZero() {
 			chosenMethod = methodNames[0]
@@ -2015,7 +2019,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 					Fields: []bridgev2.LoginInputDataField{
 						{
 							ID: "mfatype", Name: msgFieldMFATypeName.Message(), Type: bridgev2.LoginInputFieldTypeSelect,
-							Options: bridgev2.UnlocalizedOptions(methodNames...),
+							DefaultValue: landingMethod,
+							Options:      bridgev2.UnlocalizedOptions(methodNames...),
 						},
 					},
 				},
@@ -2028,6 +2033,13 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, b.profile.invalidMFAMethodError(chosenMethod)
 		}
 		delete(userInput, "mfatype")
+		if chosenMethod == landingMethod {
+			log.Debug().Str("state", string(landingState)).Msg("Returning to the code page Meta opened first")
+			b.CurrentPage = b.PreviousPage
+			b.State = landingState
+			b.MFACanGoBack = len(foundMethods) > 1
+			break
+		}
 
 		err := foundMethods[chosenMethod].
 			FindContainingButton().
@@ -2036,7 +2048,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, b.profile.mfaMethodTapError(chosenMethod, err)
 		}
 		b.MFACanGoBack = len(foundMethods) > 1
-		b.MFAMethod, b.MFAMethods = chosenMethod, methodNames
 		if !b.profile.shouldContinueAfterMFAMethod(b.State) {
 			break
 		}
@@ -2058,11 +2069,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 	case StateTOTPPage:
-		if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-			return nil, err
-		} else if switched {
-			break
-		}
 		totpCode := userInput["totp_code"]
 		if totpCode == "" {
 			step = &bridgev2.LoginStep{
@@ -2073,9 +2079,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				}),
 				UserInputParams: &bridgev2.LoginUserInputParams{
 					CanCancel: b.MFACanGoBack,
-					Fields: b.codeStepFields(bridgev2.LoginInputDataField{
-						ID: "totp_code", Name: msgFieldTOTPCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode, AutofillDomain: b.profile.autofillDomain,
-					}),
+					Fields: []bridgev2.LoginInputDataField{
+						{ID: "totp_code", Name: msgFieldTOTPCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode, AutofillDomain: b.profile.autofillDomain},
+					},
 				},
 			}
 			break
@@ -2297,19 +2303,21 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				log.Warn().Err(err).Msg("Meta couldn't send an SMS code")
 				if !b.MFACanGoBack {
 					return nil, loginerrors.WithMessage(b.profile.errors.NoSMSAvailable, toast.Error())
+				} else if err = b.tapTryAnotherWay(ctx); err != nil {
+					return nil, err
 				}
 				b.LastError = toastMessage(toast)
-				break
+				return b.DoLoginStep(ctx, userInput)
 			} else if err != nil {
+				if strings.Contains(err.Error(), "We can't send a code right now") {
+					return nil, b.profile.errors.NoSMSAvailable
+				}
 				return nil, fmt.Errorf("sms on_mount script: %w", err)
 			}
 		}
 
 		// Running the on_mount handlers should have triggered a code to be sent.
 		b.State = StateSMSPageAfterSend
-		if !b.LastError.IsZero() {
-			step = b.smsCodeStep()
-		}
 
 	case StateSilentCaptchaPage:
 		// This is handled the same way as the SMS page, it should
@@ -2347,14 +2355,19 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 	case StateSMSPageAfterSend:
-		if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-			return nil, err
-		} else if switched {
-			break
-		}
 		smsCode := userInput["sms_code"]
 		if smsCode == "" {
-			step = b.smsCodeStep()
+			step = &bridgev2.LoginStep{
+				Type:         bridgev2.LoginStepTypeUserInput,
+				StepID:       b.stepID("sms"),
+				Instructions: b.stepInstructions(b.getCodeInstructions(), b.profile.smsInstruction),
+				UserInputParams: &bridgev2.LoginUserInputParams{
+					CanCancel: b.MFACanGoBack,
+					Fields: []bridgev2.LoginInputDataField{
+						{ID: "sms_code", Name: msgFieldSMSCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode},
+					},
+				},
+			}
 			break
 		}
 
@@ -2475,11 +2488,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		b.State = StateWhatsAppPageAfterSend
 
 	case StateWhatsAppPageAfterSend:
-		if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-			return nil, err
-		} else if switched {
-			break
-		}
 		whatsAppCode := userInput["whatsapp_code"]
 		if whatsAppCode == "" {
 			step = &bridgev2.LoginStep{
@@ -2488,9 +2496,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				Instructions: b.stepInstructions(b.getCodeInstructions(), b.profile.whatsAppInstruction),
 				UserInputParams: &bridgev2.LoginUserInputParams{
 					CanCancel: b.MFACanGoBack,
-					Fields: b.codeStepFields(bridgev2.LoginInputDataField{
-						ID: "whatsapp_code", Name: msgFieldWhatsAppCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode,
-					}),
+					Fields: []bridgev2.LoginInputDataField{
+						{ID: "whatsapp_code", Name: msgFieldWhatsAppCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode},
+					},
 				},
 			}
 			break
@@ -2616,64 +2624,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		b.LastError = l10n.Message{}
 	}
 	return step, nil
-}
-
-func (b *Browser) smsCodeStep() *bridgev2.LoginStep {
-	return &bridgev2.LoginStep{
-		Type:         bridgev2.LoginStepTypeUserInput,
-		StepID:       b.stepID("sms"),
-		Instructions: b.stepInstructions(b.getCodeInstructions(), b.profile.smsInstruction),
-		UserInputParams: &bridgev2.LoginUserInputParams{
-			CanCancel: b.MFACanGoBack,
-			Fields: b.codeStepFields(bridgev2.LoginInputDataField{
-				ID: "sms_code", Name: msgFieldSMSCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode,
-			}),
-		},
-	}
-}
-
-func (b *Browser) codeStepFields(codeField bridgev2.LoginInputDataField) []bridgev2.LoginInputDataField {
-	if !b.MFACanGoBack || !hasTryAnotherWay(b.CurrentPage) {
-		return []bridgev2.LoginInputDataField{codeField}
-	}
-	methodField := bridgev2.LoginInputDataField{
-		ID:           "mfatype",
-		Name:         msgFieldMFATypeName.Message(),
-		Type:         bridgev2.LoginInputFieldTypeSelect,
-		DefaultValue: authCodeActionEnter,
-		Options: []bridgev2.LoginInputOption{
-			{Value: authCodeActionEnter, Label: msgFieldCodeActionOptionEnter.Message()},
-			{Value: authCodeActionAnother, Label: msgFieldCodeActionOptionAnother.Message()},
-		},
-	}
-	if b.MFAMethod != "" {
-		methodField.DefaultValue = b.MFAMethod
-		methodField.Options = bridgev2.UnlocalizedOptions(b.MFAMethods...)
-	}
-	codeField.Optional = true
-	return []bridgev2.LoginInputDataField{codeField, methodField}
-}
-
-func (b *Browser) switchMFAMethod(ctx context.Context, userInput map[string]string) (bool, error) {
-	method := userInput["mfatype"]
-	delete(userInput, "mfatype")
-	if method == "" || method == authCodeActionEnter || method == b.MFAMethod || !b.MFACanGoBack {
-		return false, nil
-	}
-	clear(userInput)
-	log := zerolog.Ctx(ctx)
-	log.Info().Str("mfatype", method).Msg("Switching MFA method from code page")
-	b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
-	b.AuthCodeEntryChosen = false
-	if err := b.tapTryAnotherWay(ctx); err != nil {
-		return true, err
-	}
-	if b.State == StateChooseMFAPage {
-		if foundMethods, _, _ := b.profile.findMFAMethods(b.CurrentPage, log); foundMethods[method] != nil {
-			userInput["mfatype"] = method
-		}
-	}
-	return true, nil
 }
 
 func (b *Browser) CancelLoginStep(ctx context.Context) error {
@@ -3013,20 +2963,8 @@ func (profile browserPlatformProfile) twoStepEntrypointState(page *BloksBundle) 
 	}
 	if page.FindDescendant(FilterByComponent("bk.components.TextInput")) != nil {
 		for _, span := range page.FindDescendants(FilterByComponent("bk.data.TextSpan")) {
-			label := strings.ToLower(strings.Join(strings.Fields(span.GetAttribute("text")), " "))
-			switch {
-			case strings.Contains(label, "authentication app"),
-				strings.Contains(label, "authenticator app"),
-				strings.Contains(label, "six-digit"),
-				strings.Contains(label, "6-digit"):
-				return StateTOTPPage
-			case strings.Contains(label, "backup code"):
-				return StateBackupCodePage
-			case strings.Contains(label, "whatsapp"):
-				return StateWhatsAppPage
-			case strings.Contains(label, "text message"),
-				strings.Contains(label, "sms"):
-				return StateSMSPage
+			if state := mfaMethodPageState(span.GetAttribute("text")); state != StateUnknown {
+				return state
 			}
 		}
 		return StateCodeEntryPage
@@ -3037,6 +2975,25 @@ func (profile browserPlatformProfile) twoStepEntrypointState(page *BloksBundle) 
 		return StatePasskeyPage
 	}
 	return StateMFALandingPage
+}
+
+func mfaMethodPageState(label string) BrowserState {
+	label = strings.ToLower(strings.Join(strings.Fields(label), " "))
+	switch {
+	case strings.Contains(label, "authentication app"),
+		strings.Contains(label, "authenticator app"),
+		strings.Contains(label, "six-digit"),
+		strings.Contains(label, "6-digit"):
+		return StateTOTPPage
+	case strings.Contains(label, "backup code"):
+		return StateBackupCodePage
+	case strings.Contains(label, "whatsapp"):
+		return StateWhatsAppPage
+	case strings.Contains(label, "text message"),
+		strings.Contains(label, "sms"):
+		return StateSMSPage
+	}
+	return StateUnknown
 }
 
 func toastMessage(toast ToastError) l10n.Message {
