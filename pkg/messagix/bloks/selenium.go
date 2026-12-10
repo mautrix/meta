@@ -2046,11 +2046,15 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		var checkpointErr CheckpointError
-		if err != nil && (errors.As(err, &checkpointErr) || !strings.HasSuffix(err.Error(), ": Please try again.")) {
+		toast, isToast := errors.AsType[ToastError](err)
+		if err != nil && (errors.As(err, &checkpointErr) || !isToast && !strings.HasSuffix(err.Error(), ": Please try again.")) {
 			return nil, fmt.Errorf("tapping continue button: %w", err)
 		}
 		if b.PageTransitionCount == prevPageTransitionCount {
 			b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
+			if isToast {
+				b.LastError = toastMessage(toast)
+			}
 		}
 
 	case StateTOTPPage:
@@ -2289,14 +2293,14 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				continue
 			}
 			_, err := b.CurrentPage.Interpreter.Evaluate(InterpBindThis(ctx, mount), &script.AST)
-			if toast, ok := errors.AsType[ToastError](err); ok && b.MFACanGoBack {
+			if toast, ok := errors.AsType[ToastError](err); ok {
 				log.Warn().Err(err).Msg("Meta couldn't send an SMS code")
-				b.LastError = l10n.Unlocalized(strings.TrimSuffix(toast.Error(), "."))
+				if !b.MFACanGoBack {
+					return nil, loginerrors.WithMessage(b.profile.errors.NoSMSAvailable, toast.Error())
+				}
+				b.LastError = toastMessage(toast)
 				break
 			} else if err != nil {
-				if strings.Contains(err.Error(), "We can't send a code right now") {
-					return nil, b.profile.errors.NoSMSAvailable
-				}
 				return nil, fmt.Errorf("sms on_mount script: %w", err)
 			}
 		}
@@ -2657,13 +2661,17 @@ func (b *Browser) switchMFAMethod(ctx context.Context, userInput map[string]stri
 		return false, nil
 	}
 	clear(userInput)
-	zerolog.Ctx(ctx).Info().Str("mfatype", method).Msg("Switching MFA method from code page")
+	log := zerolog.Ctx(ctx)
+	log.Info().Str("mfatype", method).Msg("Switching MFA method from code page")
 	b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
-	if err := b.CancelLoginStep(ctx); err != nil {
+	b.AuthCodeEntryChosen = false
+	if err := b.tapTryAnotherWay(ctx); err != nil {
 		return true, err
 	}
-	if b.State == StateChooseMFAPage && slices.Contains(b.MFAMethods, method) {
-		userInput["mfatype"] = method
+	if b.State == StateChooseMFAPage {
+		if foundMethods, _, _ := b.profile.findMFAMethods(b.CurrentPage, log); foundMethods[method] != nil {
+			userInput["mfatype"] = method
+		}
 	}
 	return true, nil
 }
@@ -2682,6 +2690,10 @@ func (b *Browser) CancelLoginStep(ctx context.Context) error {
 	default:
 		return fmt.Errorf("current login step cannot be cancelled")
 	}
+	return b.tapTryAnotherWay(ctx)
+}
+
+func (b *Browser) tapTryAnotherWay(ctx context.Context) error {
 	btn := b.CurrentPage.
 		FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).
 		FindContainingButton()
@@ -2754,7 +2766,10 @@ func (b *Browser) handleAuthenticationCodeOptions(
 		} else if b.State != StateAuthenticationCodePage {
 			return nil, true, nil
 		}
-		if tapErr != nil || b.ActionRPCCount == actionRPCCountBefore {
+		if toast, ok := errors.AsType[ToastError](tapErr); ok {
+			log.Warn().Err(tapErr).Msg("Instagram refused to resend the code")
+			b.LastError = toastMessage(toast)
+		} else if tapErr != nil || b.ActionRPCCount == actionRPCCountBefore {
 			log.Warn().Err(tapErr).Msg("Instagram resend code request did not complete")
 			b.LastError = msgErrCodeResendFailed.Message()
 		} else {
@@ -3022,6 +3037,10 @@ func (profile browserPlatformProfile) twoStepEntrypointState(page *BloksBundle) 
 		return StatePasskeyPage
 	}
 	return StateMFALandingPage
+}
+
+func toastMessage(toast ToastError) l10n.Message {
+	return l10n.Unlocalized(strings.TrimSuffix(toast.Error(), "."))
 }
 
 func hasTryAnotherWay(page *BloksBundle) bool {
