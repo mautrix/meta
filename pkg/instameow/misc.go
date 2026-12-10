@@ -184,7 +184,7 @@ func (c *Client) FetchReel(ctx context.Context, reelIDs []string, mediaID string
 	if c == nil {
 		return nil, ErrClientIsNil
 	} else if c.HasNativeSession() {
-		return c.fetchNativeReel(ctx, reelIDs, mediaID)
+		return c.fetchNativeReel(ctx, reelIDs)
 	}
 	h := c.http.BuildHeaders(true, false)
 	h.Set("x-requested-with", "XMLHttpRequest")
@@ -221,14 +221,13 @@ func (c *Client) FetchReel(ctx context.Context, reelIDs []string, mediaID string
 	return reelInfo, nil
 }
 
-func (c *Client) fetchNativeReel(ctx context.Context, reelIDs []string, mediaID string) (*responses.ReelInfoResponse, error) {
+func (c *Client) fetchNativeReel(ctx context.Context, reelIDs []string) (*responses.ReelInfoResponse, error) {
 	session := c.GetInstagramNativeSession()
 	if session == nil {
 		return nil, ErrNativeSessionMissing
 	}
 	body, err := c.makeNativeSignedRequest(ctx, "feed/reels_media/", &reelsMediaPayload{
 		nativeUserIDs: newNativeUserIDs(session),
-		MediaID:       mediaID,
 		Reason:        "on_tap",
 		ReelIDs:       reelIDs,
 		Source:        "reel_direct",
@@ -245,7 +244,6 @@ func (c *Client) fetchNativeReel(ctx context.Context, reelIDs []string, mediaID 
 
 type reelsMediaPayload struct {
 	nativeUserIDs
-	MediaID string   `json:"media_id,omitempty"`
 	Reason  string   `json:"reason"`
 	ReelIDs []string `json:"reel_ids"`
 	Source  string   `json:"source"`
