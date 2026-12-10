@@ -3025,8 +3025,8 @@ func tryAnotherWayButton(page *BloksBundle) *BloksTreeComponent {
 }
 
 func userFacingError(err error) (l10n.Message, bool) {
-	var userErr UserFacingError
-	if !errors.As(err, &userErr) {
+	userErr, ok := errors.AsType[UserFacingError](err)
+	if !ok {
 		return l10n.Message{}, false
 	}
 	return l10n.Unlocalized(strings.TrimSuffix(userErr.Error(), ".")), true
@@ -3054,7 +3054,7 @@ func (b *Browser) codeNotSentFallback(ctx context.Context, sendErr error, fallba
 	if !b.MFACanGoBack || btn == nil {
 		return noAlternative
 	}
-	zerolog.Ctx(ctx).Debug().Str("state", string(b.State)).Msg("Code couldn't be sent, opening the other two-factor methods")
+	zerolog.Ctx(ctx).Warn().Err(sendErr).Str("state", string(b.State)).Msg("Code couldn't be sent, opening the other two-factor methods")
 	state := b.State
 	if err := btn.TapButton(ctx, b.CurrentPage.Interpreter); err != nil {
 		return fmt.Errorf("tapping try another way button: %w", err)
