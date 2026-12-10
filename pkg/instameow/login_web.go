@@ -395,18 +395,6 @@ func (c *Client) captureInstagramWebTwoFactor(
 	if info.EncryptedContext == "" && (info.Identifier == "" || username == "") {
 		return nil, errors.New("instagram web two-factor response is missing its challenge identifier")
 	}
-	var method TwoFactorMethod
-	switch {
-	case info.TOTP:
-		method = TwoFactorMethodTOTP
-	case info.SMS:
-		method = TwoFactorMethodSMS
-	case info.WhatsApp:
-		method = TwoFactorMethodWhatsApp
-	}
-	if info.EncryptedContext != "" && method == "" {
-		return nil, errors.New("instagram web two-factor response uses an unsupported verification method")
-	}
 	var methods []TwoFactorMethod
 	if info.TOTP {
 		methods = append(methods, TwoFactorMethodTOTP)
@@ -416,6 +404,20 @@ func (c *Client) captureInstagramWebTwoFactor(
 	}
 	if info.WhatsApp && info.EncryptedContext != "" {
 		methods = append(methods, TwoFactorMethodWhatsApp)
+	}
+	var method TwoFactorMethod
+	switch {
+	case info.TOTP:
+		method = TwoFactorMethodTOTP
+	case info.SOWA && slices.Contains(methods, TwoFactorMethodWhatsApp):
+		method = TwoFactorMethodWhatsApp
+	case info.SMS:
+		method = TwoFactorMethodSMS
+	case info.WhatsApp:
+		method = TwoFactorMethodWhatsApp
+	}
+	if info.EncryptedContext != "" && method == "" {
+		return nil, errors.New("instagram web two-factor response uses an unsupported verification method")
 	}
 	responseCSRFToken := c.cookies.Get(cookies.IGCookieCSRFToken)
 	csrfToken := responseCSRFToken
