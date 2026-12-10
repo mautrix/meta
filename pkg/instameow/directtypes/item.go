@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
@@ -123,18 +124,16 @@ type ActionLog struct {
 }
 
 type XMA struct {
-	XMALayoutType   int                         `json:"xma_layout_type"`
-	TargetURL       string                      `json:"target_url"`
-	TitleText       string                      `json:"title_text"`
-	SubtitleText    string                      `json:"subtitle_text"`
-	CaptionBodyText string                      `json:"caption_body_text"`
-	PreviewURL      string                      `json:"preview_url"`
-	PreviewWidth    int                         `json:"preview_width"`
-	PreviewHeight   int                         `json:"preview_height"`
-	PreviewURLInfo  *slidetypes.XMAPreviewImage `json:"preview_url_info"`
-	PlayableURLInfo *slidetypes.XMAPreviewImage `json:"playable_url_info"`
-	ImageVersions2  responses.ImageVersions2    `json:"image_versions2"`
-	CTAButtons      []*slidetypes.CTAButton     `json:"cta_buttons"`
+	slidetypes.XMAContent
+	VerifiedType      int                         `json:"verified_type"`
+	PreviewLayoutType int                         `json:"preview_layout_type"`
+	XMALayoutType     int                         `json:"xma_layout_type"`
+	PreviewURL        string                      `json:"preview_url"`
+	PreviewWidth      int                         `json:"preview_width"`
+	PreviewHeight     int                         `json:"preview_height"`
+	PreviewURLInfo    *slidetypes.XMAPreviewImage `json:"preview_url_info"`
+	PlayableURLInfo   *slidetypes.XMAPreviewImage `json:"playable_url_info"`
+	ImageVersions2    responses.ImageVersions2    `json:"image_versions2"`
 }
 
 type MentionedEntity struct {
@@ -478,16 +477,16 @@ func (media *Media) attachment() *slidetypes.Attachment {
 	return &slidetypes.Attachment{AttachmentCDNURL: url, PreviewWidth: width, PreviewHeight: height}
 }
 
-var xmaItemTypes = []string{
+var xmaItemTypes = exmaps.NewSetWithItems([]string{
 	"xma_media_share", "xma_clip", "xma_story_share", "xma_reel_share", "xma_reel_mention", "xma_profile", "xma_link",
 	"xma_live_viewer_invite", "xma_product_share", "xma_felix_share", "xma_ar_effect", "generic_xma", "generic_template",
 	"hscroll_share", "ig_rooms_xma", "location_share_xma", "reels_audio_share", "music", "ig_ai_music_clip",
 	"shop_share", "shops_collection_share", "collections_share", "public_collections_share", "appointment_booking",
 	"book_now_link_share", "p2p_payment", "p2b_order", "fbpay_referral", "fundraiser", "info_center", "info_center_fact",
 	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker",
-}
+})
 
-var ignoredItemTypes = []string{
+var ignoredItemTypes = exmaps.NewSetWithItems([]string{
 	"e2ee_notice", "instamadillo_action_log", "opaque_message", "null_state", "generic_fallback", "stack",
 	"permish_transparency_notice", "avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction",
 	"note_reply", "media_mention", "clips_mention", "clips_preview_share",
@@ -497,15 +496,15 @@ var ignoredItemTypes = []string{
 	"collab_post_invite_coauthor", "collab_post_coauthor_accept", "channel_invite_link", "channel_challenge",
 	"channel_screenshot_and_invite_link", "thread_share_link", "daily_prompt", "direct_daily_snapshot",
 	"faceswap_share", "faceswap_share_xma", "interop_permanent_media_list",
-}
+})
 
 func (item *Item) Ignored() bool {
-	return slices.Contains(ignoredItemTypes, item.ItemType)
+	return ignoredItemTypes.Has(item.ItemType)
 }
 
 func (item *Item) UnmarshalJSON(data []byte) error {
 	type plainItem Item
-	if err := json.Unmarshal(data, (*plainItem)(item)); err != nil || !slices.Contains(xmaItemTypes, item.ItemType) {
+	if err := json.Unmarshal(data, (*plainItem)(item)); err != nil || !xmaItemTypes.Has(item.ItemType) {
 		return err
 	}
 	var fields map[string]json.RawMessage
