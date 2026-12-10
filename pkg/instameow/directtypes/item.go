@@ -218,7 +218,9 @@ func ItemsToSlide(
 ) (*slidetypes.SlideMessages, error) {
 	out := &slidetypes.SlideMessages{}
 	for _, item := range items {
-		if _, ok := userFBIDs[item.UserID]; !ok && !item.IsSentByViewer {
+		if item.Ignored() {
+			continue
+		} else if _, ok := userFBIDs[item.UserID]; !ok && !item.IsSentByViewer {
 			return nil, fmt.Errorf("%w (user %d in %s item %s)", ErrUnresolvedSender, item.UserID, item.ItemType, item.MessageID)
 		}
 		msg := item.ToSlide(userFBIDs, viewerFBID)
@@ -484,6 +486,12 @@ var xmaItemTypes = exmaps.NewSetWithItems([]string{
 	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker", "comment_reshare",
 	"repost_reply", "cutout_sticker", "ify_content", "ai_group_activity",
 })
+
+var ignoredItemTypes = exmaps.NewSetWithItems([]string{"avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction"})
+
+func (item *Item) Ignored() bool {
+	return ignoredItemTypes.Has(item.ItemType)
+}
 
 func (item *Item) UnmarshalJSON(data []byte) error {
 	type plainItem Item
