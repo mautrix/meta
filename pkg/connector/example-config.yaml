@@ -36,7 +36,7 @@ log_redacted_login_responses: false
 e2ee_backfill: false
 # Should Messenger Lite logins also receive their mailbox over the native app's stream?
 # Meta's open chat experiment hides new messages from the web stream, which only gets a sequence bump for them.
-# The native stream starts for logins in that experiment, or after the first bare sequence bump.
+# The native stream only starts for logins in that experiment.
 native_mailbox: false
 
 # Thread backfill settings for syncing older conversations
