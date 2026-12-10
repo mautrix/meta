@@ -428,10 +428,12 @@ func (ic *IGClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.M
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Ignoring delete thread error after leaving group")
 		return nil
 	} else if isFieldException(err) {
-		resp, fetchErr := ic.Client.PaginateMessages(ctx, &slidetypes.PaginateMessagesRequest{
-			ThreadID:                meta.IGID,
-			FirstN:                  20,
-			InitialMessagePageCount: 20,
+		resp, fetchErr := retryFieldException(ctx, "delete thread probe", func() (*slidetypes.PaginateMessagesResponse, error) {
+			return ic.Client.PaginateMessages(ctx, &slidetypes.PaginateMessagesRequest{
+				ThreadID:                meta.IGID,
+				FirstN:                  20,
+				InitialMessagePageCount: 20,
+			})
 		})
 		if isFieldException(fetchErr) || (fetchErr == nil && (resp == nil || resp.ThreadInfo.AsIGDirectThread == nil)) {
 			zerolog.Ctx(ctx).Warn().Err(err).AnErr("fetch_error", fetchErr).
