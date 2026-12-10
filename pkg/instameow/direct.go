@@ -35,48 +35,62 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
+func (c *Client) makeNativeRequest(
+	ctx context.Context, method, path, query string, body []byte, contentType types.ContentType,
+) (*http.Response, []byte, error) {
+	reqURL := instagramMobileAPIBase + path
+	if query != "" {
+		reqURL += "?" + query
+	}
+	resp, respBody, err := c.http.MakeRequest(ctx, reqURL, method, c.nativeAPIHeaders(path), body, contentType)
+	if err != nil {
+		c.checkResponseError(err)
+		return resp, respBody, err
+	}
+	c.updateNativeSession(ctx, resp)
+	var status struct {
+		Status string `json:"status"`
+	}
+	if err = json.Unmarshal(respBody, &status); err != nil {
+		return resp, respBody, fmt.Errorf("failed to parse response status: %w", err)
+	} else if status.Status != "ok" {
+		return resp, respBody, fmt.Errorf("unexpected response status %q", status.Status)
+	}
+	return resp, respBody, nil
+}
+
 func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
-	path := "direct_v2/inbox/"
-	query := orderedQuery(
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/inbox/", orderedQuery(
 		"include_old_mrs", "false",
 		"igd_request_log_tracking_id", uuid.NewString(),
 		"thread_message_limit", "5",
 		"limit", "15",
 		"fetch_reason", "initial_snapshot",
-	)
-	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	), nil, types.NONE)
 	if err != nil {
-		c.checkResponseError(err)
 		return nil, fmt.Errorf("failed to fetch inbox: %w", err)
 	}
-	c.updateNativeSession(ctx, resp)
 	var inbox directtypes.InboxResponse
 	if err = json.Unmarshal(body, &inbox); err != nil {
 		return nil, fmt.Errorf("failed to parse inbox response: %w", err)
-	} else if inbox.Status != "ok" {
-		return nil, fmt.Errorf("unexpected inbox response status %q", inbox.Status)
 	}
 	return &inbox, nil
 }
 
 func (c *Client) FetchNativeThread(ctx context.Context, threadID string) (*directtypes.Thread, error) {
-	path := "direct_v2/threads/" + threadID + "/"
-	query := orderedQuery(
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/threads/"+threadID+"/", orderedQuery(
 		"limit", "20",
 		"visual_message_return_type", "unseen",
 		"igd_request_log_tracking_id", uuid.NewString(),
-	)
-	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	), nil, types.NONE)
 	if err != nil {
-		c.checkResponseError(err)
 		return nil, fmt.Errorf("failed to fetch thread: %w", err)
 	}
-	c.updateNativeSession(ctx, resp)
 	var thread directtypes.ThreadResponse
 	if err = json.Unmarshal(body, &thread); err != nil {
 		return nil, fmt.Errorf("failed to parse thread response: %w", err)
-	} else if thread.Status != "ok" || thread.Thread == nil {
-		return nil, fmt.Errorf("unexpected thread response status %q", thread.Status)
+	} else if thread.Thread == nil {
+		return nil, errors.New("thread missing from response")
 	}
 	return thread.Thread, nil
 }
@@ -197,7 +211,7 @@ func (c *Client) FetchNativeInboxPage(
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return list, fmt.Errorf("failed to parse inbox page: %w", err)
 	} else if err = resp.AsError(); err != nil {
-		return list, err
+		return list, fmt.Errorf("inbox page returned an error: %w", err)
 	} else if resp.Data.Inbox == nil {
 		return list, errors.New("inbox missing from response")
 	}
@@ -209,23 +223,19 @@ func (c *Client) FetchNativeInboxPage(
 }
 
 func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes.User, error) {
-	path := "users/" + igid + "/info/"
-	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	resp, body, err := c.makeNativeRequest(ctx, http.MethodGet, "users/"+igid+"/info/", "", nil, types.NONE)
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("%w: %s", ErrNativeUserNotFound, igid)
 	} else if err != nil {
-		c.checkResponseError(err)
 		return nil, fmt.Errorf("failed to fetch user %s: %w", igid, err)
 	}
-	c.updateNativeSession(ctx, resp)
 	var user struct {
-		User   *directtypes.User `json:"user"`
-		Status string            `json:"status"`
+		User *directtypes.User `json:"user"`
 	}
 	if err = json.Unmarshal(body, &user); err != nil {
 		return nil, fmt.Errorf("failed to parse user response: %w", err)
-	} else if user.Status != "ok" || user.User == nil {
-		return nil, fmt.Errorf("unexpected user response status %q", user.Status)
+	} else if user.User == nil {
+		return nil, errors.New("user missing from response")
 	}
 	return user.User, nil
 }
@@ -283,7 +293,7 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID s
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return nil, "", fmt.Errorf("failed to parse thread page: %w", err)
 	} else if err = resp.AsError(); err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("thread page returned an error: %w", err)
 	} else if resp.Data.Thread == nil || resp.Data.Thread.PaginatedMessageList == nil {
 		return nil, "", errors.New("message list missing from thread page")
 	}

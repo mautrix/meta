@@ -327,11 +327,12 @@ func (ic *IGClient) fetchNativeThread(ctx context.Context, meta *metaid.PortalMe
 	if err != nil {
 		return nil, err
 	}
-	thread := nativeThread.ToSlide(ctx, ic.nativeViewer())
+	viewer := ic.nativeViewer()
+	thread := nativeThread.ToSlideInfo(viewer)
 	if err = ic.saveThreadMappings(ctx, thread); err != nil {
 		return nil, err
 	}
-	thread.SlideMessages, err = ic.convertNativeItems(ctx, nativeThread.Items, nativeThread.OlderCursor())
+	thread.SlideMessages, err = ic.convertNativeItems(ctx, nativeThread.Items, nativeThread.OlderCursor(), nativeThread.UserFBIDs(viewer))
 	return thread, err
 }
 
@@ -340,12 +341,13 @@ func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.Port
 	if err != nil {
 		return nil, err
 	}
-	return ic.convertNativeItems(ctx, items, olderCursor)
+	return ic.convertNativeItems(ctx, items, olderCursor, map[int64]int64{})
 }
 
-func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes.Item, olderCursor string) (*slidetypes.SlideMessages, error) {
+func (ic *IGClient) convertNativeItems(
+	ctx context.Context, items []*directtypes.Item, olderCursor string, fbids map[int64]int64,
+) (*slidetypes.SlideMessages, error) {
 	viewer := ic.nativeViewer()
-	fbids := map[int64]int64{}
 	if viewer.PK != 0 {
 		fbids[viewer.PK] = viewer.InteropMessagingUserFBID
 	}
@@ -358,45 +360,44 @@ func (ic *IGClient) convertNativeItems(ctx context.Context, items []*directtypes
 		if err != nil {
 			return nil, fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
 		} else if fbid == 0 {
-			if fbid, err = ic.fetchNativeUserFBID(ctx, igid); err != nil {
+			if fbid, err = ic.fetchNativeUserFBID(ctx, pk); err != nil {
 				return nil, err
 			}
 		}
 		fbids[pk] = fbid
 	}
-	out := &slidetypes.SlideMessages{}
-	for _, item := range items {
-		if item.Ignored() {
-			continue
-		}
-		msg := item.ToSlide(fbids, viewer.InteropMessagingUserFBID)
-		if msg == nil {
-			zerolog.Ctx(ctx).Warn().Str("item_type", item.ItemType).Msg("Skipping native item without a message ID")
-			continue
-		}
-		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
-	}
-	if len(items) > 0 {
-		out.PageInfo.EndCursor = olderCursor
-		out.PageInfo.HasNextPage = olderCursor != ""
-	}
-	return out, nil
+	return directtypes.ItemsToSlide(ctx, items, fbids, viewer.InteropMessagingUserFBID, olderCursor)
 }
 
-func (ic *IGClient) fetchNativeUserFBID(ctx context.Context, igid string) (int64, error) {
-	user, err := ic.Client.FetchNativeUser(ctx, igid)
-	if errors.Is(err, instameow.ErrNativeUserNotFound) {
-		zerolog.Ctx(ctx).Debug().Str("ig_user_id", igid).Msg("Native user doesn't exist")
-		return 0, nil
-	} else if err != nil {
-		return 0, fmt.Errorf("failed to fetch IG user %s: %w", igid, err)
-	} else if user.InteropMessagingUserFBID == 0 {
-		zerolog.Ctx(ctx).Debug().Str("ig_user_id", igid).Msg("Native user has no messaging FBID")
-		return 0, nil
-	} else if err = ic.Main.DB.PutFBIDForIGUser(ctx, igid, user.InteropMessagingUserFBID); err != nil {
+func (ic *IGClient) fetchNativeUserFBID(ctx context.Context, pk int64) (int64, error) {
+	user, err := ic.getNativeUser(ctx, pk)
+	if err != nil || user == nil || user.InteropMessagingUserFBID == 0 {
+		return 0, err
+	}
+	igid := strconv.FormatInt(pk, 10)
+	if err = ic.Main.DB.PutFBIDForIGUser(ctx, igid, user.InteropMessagingUserFBID); err != nil {
 		return 0, fmt.Errorf("failed to save FBID for IG user %s: %w", igid, err)
 	}
 	return user.InteropMessagingUserFBID, nil
+}
+
+func (ic *IGClient) getNativeUser(ctx context.Context, pk int64) (*directtypes.User, error) {
+	if user, ok := ic.nativeUsersWithoutFBID.Get(pk); ok {
+		return user, nil
+	}
+	igid := strconv.FormatInt(pk, 10)
+	user, err := ic.Client.FetchNativeUser(ctx, igid)
+	if errors.Is(err, instameow.ErrNativeUserNotFound) {
+		zerolog.Ctx(ctx).Debug().Str("ig_user_id", igid).Msg("Native user doesn't exist")
+		ic.nativeUsersWithoutFBID.Set(pk, nil)
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("failed to fetch IG user %s: %w", igid, err)
+	} else if user.InteropMessagingUserFBID == 0 {
+		zerolog.Ctx(ctx).Debug().Str("ig_user_id", igid).Msg("Native user has no messaging FBID")
+		ic.nativeUsersWithoutFBID.Set(pk, user)
+	}
+	return user, nil
 }
 
 func (ic *IGClient) nativeViewer() *directtypes.User {

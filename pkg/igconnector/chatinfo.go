@@ -49,11 +49,19 @@ func (ic *IGClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*
 }
 
 func (ic *IGClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
-	if metaid.ParseIGUserID(ghost.ID) != 0 {
-		return &bridgev2.UserInfo{
-			Name:   new(ic.Main.Config.FormatDisplayname(DisplaynameParams{DisplayName: "Instagram user"})),
-			Avatar: &bridgev2.Avatar{Remove: true},
-		}, nil
+	if pk := metaid.ParseIGUserID(ghost.ID); pk != 0 {
+		user, err := ic.getNativeUser(ctx, pk)
+		if err != nil {
+			return nil, err
+		} else if user == nil {
+			return &bridgev2.UserInfo{
+				Name:   new(ic.Main.Config.FormatDisplayname(DisplaynameParams{DisplayName: "Instagram user"})),
+				Avatar: &bridgev2.Avatar{Remove: true},
+			}, nil
+		}
+		info := ic.wrapUserInfo(user.ToSlide())
+		info.ExtraUpdates = nil
+		return info, nil
 	}
 	// We can't get user info by FBID, and if the IGID is known, we should already have the profile.
 	return nil, nil
