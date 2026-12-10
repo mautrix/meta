@@ -55,7 +55,7 @@ func (ic *IGConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (ic *IGConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 23
+	return 1, 24
 }
 
 const MaxTextLength = 1000

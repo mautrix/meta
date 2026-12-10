@@ -206,7 +206,7 @@ func (ic *IGClient) createNativeGroup(ctx context.Context, otid string, particip
 	for i, participant := range participants {
 		userIGID, err := ic.Main.DB.GetIGUserForFBID(ctx, metaid.ParseUserID(participant))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to get IG user ID for %s: %w", participant, err)
 		} else if userIGID == "" {
 			return nil, bridgev2.WrapRespErr(fmt.Errorf("unknown Instagram user ID for %s", participant), mautrix.MNotFound)
 		}

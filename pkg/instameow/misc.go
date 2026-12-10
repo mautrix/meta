@@ -169,7 +169,7 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 }
 
 func (c *Client) fetchNativeMedia(ctx context.Context, mediaID string) (*responses.FetchMediaResponse, error) {
-	body, err := c.makeNativeGetRequest(ctx, "media/"+url.PathEscape(mediaID)+"/info/", "")
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "media/"+url.PathEscape(mediaID)+"/info/", "", nil, types.NONE)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
 	}
@@ -226,15 +226,13 @@ func (c *Client) fetchNativeReel(ctx context.Context, reelIDs []string, mediaID 
 	if session == nil {
 		return nil, ErrNativeSessionMissing
 	}
-	payload := map[string]any{
-		"reason":   "on_tap",
-		"reel_ids": reelIDs,
-		"source":   "reel_direct",
-	}
-	if mediaID != "" {
-		payload["media_id"] = mediaID
-	}
-	body, err := c.makeNativeSignedRequest(ctx, session, "feed/reels_media/", payload)
+	body, err := c.makeNativeSignedRequest(ctx, "feed/reels_media/", &reelsMediaPayload{
+		nativeUserIDs: newNativeUserIDs(session),
+		MediaID:       mediaID,
+		Reason:        "on_tap",
+		ReelIDs:       reelIDs,
+		Source:        "reel_direct",
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch reels by ids %v: %w", reelIDs, err)
 	}
@@ -243,6 +241,14 @@ func (c *Client) fetchNativeReel(ctx context.Context, reelIDs []string, mediaID 
 		return nil, fmt.Errorf("failed to unmarshal response bytes into *responses.ReelInfoResponse: %w", err)
 	}
 	return &reelInfo, nil
+}
+
+type reelsMediaPayload struct {
+	nativeUserIDs
+	MediaID string   `json:"media_id,omitempty"`
+	Reason  string   `json:"reason"`
+	ReelIDs []string `json:"reel_ids"`
+	Source  string   `json:"source"`
 }
 
 func htmlTitle(body []byte) string {

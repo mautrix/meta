@@ -625,10 +625,6 @@ func (c *HTTPClient) MakeRequestOnce(ctx context.Context, url string, method str
 	return c.makeRequestOnce(ctx, c.HTTP, url, method, headers, payload, contentType)
 }
 
-func (c *HTTPClient) MakeUploadRequest(ctx context.Context, url string, headers http.Header, payload []byte) (*http.Response, []byte, error) {
-	return c.makeRequestOnce(ctx, c.uploadClient(), url, http.MethodPost, headers, payload, types.NONE)
-}
-
 // MakeRequestOnceNoRedirect returns the first response so callers can persist
 // cookies before deciding whether a redirect target is safe to follow.
 func (c *HTTPClient) MakeRequestOnceNoRedirect(ctx context.Context, url string, method string, headers http.Header, payload []byte, contentType types.ContentType) (*http.Response, []byte, error) {

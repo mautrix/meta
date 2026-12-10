@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-package instameow
+package weburl
 
 import (
 	"regexp"
@@ -43,7 +43,7 @@ var (
 	postURLRegex = regexp.MustCompile(`(?i)^https?://www\.(?:threads\.(?:com|net)/@[\w\-.]+/post/[\w\-]+/.*|meta\.ai/@[\w\-.]+(?:/post/[\w\-]+)?/?.*|meta\.ai/media-share/[\w\-]+/?.*)$`)
 )
 
-func isLinkText(text string) bool {
+func IsLinkText(text string) bool {
 	if url := webURLRegex.FindString(text); url == "" || strings.ContainsFunc(url, emojirunes.Is) {
 		return false
 	} else if atNameRegex.MatchString(text) && !postURLRegex.MatchString(text) {
@@ -52,7 +52,7 @@ func isLinkText(text string) bool {
 	return !emailRegex.MatchString(text)
 }
 
-func findLinks(text string) []string {
+func FindLinks(text string) []string {
 	var links []string
 	for _, url := range webURLRegex.FindAllString(text, -1) {
 		if !strings.ContainsFunc(url, emojirunes.Is) {

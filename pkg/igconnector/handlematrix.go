@@ -28,6 +28,7 @@ import (
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/ptr"
 	"go.mau.fi/util/variationselector"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -136,7 +137,7 @@ func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameo
 func (ic *IGClient) fetchNativeDM(ctx context.Context, userID int64) (*slidetypes.ThreadInfo, *directtypes.User, error) {
 	userIGID, err := ic.Main.DB.GetIGUserForFBID(ctx, userID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to get IG user ID for %d: %w", userID, err)
 	} else if userIGID == "" {
 		return nil, nil, fmt.Errorf("%w for %d", errNativeUserUnknown, userID)
 	}
@@ -313,11 +314,7 @@ func (ic *IGClient) fillNativeReply(ctx context.Context, msg *bridgev2.MatrixMes
 	if replyTo, err = ic.ensureNativeItem(ctx, msg.Portal, msg.ReplyTo); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to find reply target item, sending without reply")
 		return nil, ""
-	} else if msg.ReplyTo.SenderID == networkid.UserID(ic.UserLogin.ID) {
-		replyToUserID = ic.Client.GetInstagramNativeSession().UserID
-	} else if igid := metaid.ParseIGUserID(msg.ReplyTo.SenderID); igid != 0 {
-		replyToUserID = strconv.FormatInt(igid, 10)
-	} else if replyToUserID, err = ic.Main.DB.GetIGUserForFBID(ctx, metaid.ParseUserID(msg.ReplyTo.SenderID)); err != nil {
+	} else if replyToUserID, err = ic.getNativeUserID(ctx, msg.ReplyTo.SenderID); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get IGID of reply target sender")
 	}
 	return
@@ -326,9 +323,23 @@ func (ic *IGClient) fillNativeReply(ctx context.Context, msg *bridgev2.MatrixMes
 func (ic *IGClient) fillNativeTextRequest(ctx context.Context, msg *bridgev2.MatrixMessage, req *directtypes.SendTextRequest) {
 	req.ReplyTo, req.ReplyToUserID = ic.fillNativeReply(ctx, msg)
 	if len(req.Commands) > 0 {
-		thread, err := ic.Client.FetchNativeThread(ctx, req.ThreadID)
+		members, err := ic.Main.Bridge.Matrix.GetMembers(ctx, msg.Portal.MXID)
 		if err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch thread members, sending @everyone as plain text")
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get room members for @everyone")
+		}
+		for mxid, member := range members {
+			ghostID, ok := ic.Main.Bridge.Matrix.ParseGhostMXID(mxid)
+			if !ok || member.Membership != event.MembershipJoin || ghostID == networkid.UserID(ic.UserLogin.ID) {
+				continue
+			} else if igid, err := ic.getNativeUserID(ctx, ghostID); err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).Stringer("user_id", mxid).Msg("Failed to get IGID of room member")
+			} else if igid != "" {
+				req.MentionedUserIDs = append(req.MentionedUserIDs, igid)
+			}
+		}
+		slices.Sort(req.MentionedUserIDs)
+		if len(req.MentionedUserIDs) == 0 {
+			zerolog.Ctx(ctx).Warn().Msg("No IGIDs of room members found, sending @everyone as plain text")
 			offset := req.Commands[0].Offset
 			utf16Text := textfmt.NewUTF16String(req.Text)
 			req.Text = slices.Concat(utf16Text[:offset+1], utf16Text[offset+2:]).String()
@@ -338,12 +349,17 @@ func (ic *IGClient) fillNativeTextRequest(ctx context.Context, msg *bridgev2.Mat
 				}
 			}
 			req.Commands = nil
-			return
-		}
-		for _, user := range thread.Users {
-			req.MentionedUserIDs = append(req.MentionedUserIDs, strconv.FormatInt(user.PK, 10))
 		}
 	}
+}
+
+func (ic *IGClient) getNativeUserID(ctx context.Context, userID networkid.UserID) (string, error) {
+	if userID == networkid.UserID(ic.UserLogin.ID) {
+		return ic.Client.GetInstagramNativeSession().UserID, nil
+	} else if igid := metaid.ParseIGUserID(userID); igid != 0 {
+		return strconv.FormatInt(igid, 10), nil
+	}
+	return ic.Main.DB.GetIGUserForFBID(ctx, metaid.ParseUserID(userID))
 }
 
 const errCodeFieldException = 1675030
@@ -441,7 +457,7 @@ func (ic *IGClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev
 		if err != nil {
 			return fmt.Errorf("failed to get reaction target: %w", err)
 		} else if targetMsg == nil {
-			return fmt.Errorf("reaction target not found")
+			return bridgev2.ErrTargetMessageNotFound
 		}
 		target, err := ic.ensureNativeItem(ctx, msg.Portal, targetMsg)
 		if err != nil {
@@ -481,11 +497,8 @@ func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixE
 		target, err := ic.ensureNativeItem(ctx, edit.Portal, edit.EditTarget)
 		if err != nil {
 			return err
-		} else if err = ic.Client.EditNativeItem(ctx, meta.IGThreadID, target, text); err != nil {
-			return wrapInstagramError(err)
 		}
-		edit.EditTarget.EditCount++
-		return nil
+		return wrapInstagramError(ic.Client.EditNativeItem(ctx, meta.IGThreadID, target, text))
 	}
 	otid := getOTID(edit.InputTransactionID)
 	messageID, ok := metaid.ParseMessageID(edit.EditTarget.ID).(metaid.ParsedFBMessageID)
@@ -604,14 +617,19 @@ func (ic *IGClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridge
 
 func (ic *IGClient) HandleMatrixViewLimitedMedia(ctx context.Context, msg *bridgev2.MatrixViewLimitedMedia) error {
 	msgMeta, ok := msg.Message.Metadata.(*metaid.MessageMetadata)
-	if !ok || msgMeta.IGItemID == "" || msg.Content.Type != "count" || msg.Content.Count < 1 || msg.Content.Count > msgMeta.ViewLimit {
-		return bridgev2.ErrUnsupportedViewLimitedType
+	if !ok || msgMeta.IGItemID == "" || msgMeta.ViewLimit == 0 {
+		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Message isn't view-limited media"))
+	} else if msg.Content.Type != "count" || msg.Content.Count < 1 || msg.Content.Count > msgMeta.ViewLimit {
+		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("View count must be between 1 and %d", msgMeta.ViewLimit))
 	}
 	meta, err := ic.ensureIGID(ctx, msg.Portal)
-	if err != nil {
-		return err
+	if err == nil {
+		err = ic.Client.MarkVisualItemSeen(ctx, meta.IGThreadID, msgMeta.IGItemID, msg.Content.Count < msgMeta.ViewLimit)
 	}
-	return wrapInstagramError(ic.Client.MarkVisualItemSeen(ctx, meta.IGThreadID, msgMeta.IGItemID, msg.Content.Count < msgMeta.ViewLimit))
+	if err != nil {
+		return wrapInstagramRespError(err)
+	}
+	return nil
 }
 
 func (ic *IGClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.MatrixDeleteChat) error {
@@ -807,14 +825,13 @@ func (ic *IGClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) er
 	} else {
 		muteSeconds = int(dur.Seconds())
 	}
-	otid := strconv.FormatInt(getOTID(msg.InputTransactionID), 10)
 	if ic.Client.HasNativeSession() {
-		return ic.Client.MuteNativeThread(ctx, meta.IGThreadID, otid, muteSeconds)
+		return wrapInstagramError(ic.Client.MuteNativeThread(ctx, meta.IGThreadID, strconv.FormatInt(getOTID(msg.InputTransactionID), 10), muteSeconds))
 	}
 	_, err = ic.Client.MuteThread(ctx, &slidetypes.MuteThreadRequest{
 		ThreadID:           meta.IGID,
 		MuteSeconds:        muteSeconds,
-		OfflineThreadingID: otid,
+		OfflineThreadingID: strconv.FormatInt(getOTID(msg.InputTransactionID), 10),
 	})
 	return err
 }
@@ -826,7 +843,7 @@ func (ic *IGClient) HandleRoomTag(ctx context.Context, msg *bridgev2.MatrixRoomT
 	}
 	_, pinned := msg.Content.Tags[event.RoomTagFavourite]
 	if ic.Client.HasNativeSession() {
-		return ic.Client.PinNativeThread(ctx, meta.IGThreadID, pinned)
+		return wrapInstagramError(ic.Client.PinNativeThread(ctx, meta.IGThreadID, pinned))
 	}
 	_, err = ic.Client.PinThread(ctx, &slidetypes.PinThreadRequest{
 		ThreadID: meta.IGID,

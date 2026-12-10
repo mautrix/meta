@@ -22,11 +22,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/rs/zerolog"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/thrift"
 	"go.mau.fi/mautrix-meta/pkg/instameow/thrift/requeststream"
@@ -176,8 +176,6 @@ func (c *Client) streamControllerNativeHeaders() (http.Header, error) {
 	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", newStreamGroupTraceID(), ""), nil
 }
 
-var typingPathRegex = regexp.MustCompile(`^/direct_v2/threads/(\d+)/activity_indicator_id/.+$`)
-
 func (c *Client) handleStreamControllerFrame(ctx context.Context, frame []byte) error {
 	var payload requeststream.Payload
 	err := thrift.Unmarshal(frame, &payload)
@@ -226,15 +224,15 @@ func (c *Client) handleStreamControllerFrame(ctx context.Context, frame []byte) 
 				var realEvt slidetypes.TypingNotification
 				if p.Op != "add" {
 					unexpectedData = true
-				} else if match := typingPathRegex.FindStringSubmatch(p.Path); len(match) != 2 {
+				} else if target := directtypes.ParsePatchPath(p.Path); target.Kind != directtypes.PatchTargetTyping {
 					unexpectedData = true
-				} else if err = json.Unmarshal([]byte(p.Value), &realEvt); err != nil {
+				} else if err = json.Unmarshal(p.Value, &realEvt); err != nil {
 					zerolog.Ctx(ctx).Err(err).
 						Str("path", p.Path).
-						Str("value", p.Value).
+						RawJSON("value", p.Value).
 						Msg("Failed to unmarshal typing notification event")
 				} else {
-					realEvt.ThreadID = match[1]
+					realEvt.ThreadID = target.ThreadID
 					err = c.eventHandler(ctx, &realEvt)
 					if err != nil {
 						return fmt.Errorf("failed to handle typing notification event: %w", err)

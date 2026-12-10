@@ -158,7 +158,7 @@ func (c *Client) GetStickerTray(ctx context.Context) (*slidetypes.StickerTrayRes
 }
 
 func (c *Client) getNativeStickerTray(ctx context.Context) (*slidetypes.StickerTrayResponse, error) {
-	body, err := c.makeIGraphQLRequest(ctx, "IGStickerConsolidatedQuery", "xig_igd_stickers_query", &slidetypes.NativeStickerTrayRequest{
+	resp, err := makeNativeGraphQLRequest[*slidetypes.StickerTrayResponse](ctx, c, "IGStickerConsolidatedQuery", "xig_igd_stickers_query", &slidetypes.NativeStickerTrayRequest{
 		Data: slidetypes.NativeStickerTrayQuery{
 			StickerTypes:        []string{"FIRST_PARTY_STICKER"},
 			PreferredSizeConfig: slidetypes.StickerSizeConfig{Full: nativeStickerTraySize},
@@ -166,17 +166,11 @@ func (c *Client) getNativeStickerTray(ctx context.Context) (*slidetypes.StickerT
 		},
 	})
 	if err != nil {
-		return nil, err
-	}
-	var resp graphql.Response[*slidetypes.StickerTrayResponse]
-	if err = json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("failed to parse sticker tray: %w", err)
-	} else if err = resp.AsError(); err != nil {
-		return nil, err
-	} else if resp.Data == nil {
+		return nil, fmt.Errorf("failed to fetch sticker tray: %w", err)
+	} else if resp == nil {
 		return nil, errors.New("sticker tray missing from response")
 	}
-	return resp.Data, nil
+	return resp, nil
 }
 
 func (c *Client) CreateGroup(ctx context.Context, req *slidetypes.CreateGroupRequest) (*slidetypes.CreateGroupResponse, error) {

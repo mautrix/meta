@@ -18,6 +18,7 @@ package instameow
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,7 +31,6 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
-	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
@@ -51,38 +51,17 @@ func (c *Client) EditGroupAvatar(ctx context.Context, threadID string, avatar []
 		detectedType = "image/jpeg"
 	}
 
-	entityID := fmt.Sprintf("%d_0_%d", c.cookies.GetUserID(), methods.GenerateEpochID())
-	reqUrl := c.GetEndpoint("rupload_ig") + entityID
-
 	h := c.buildAndroidHeaders()
-	h.Set("content-type", "application/octet-stream")
-	h.Set("image_type", "FILE_ATTACHMENT")
-	h.Set("x-entity-name", entityID)
-	h.Set("x-entity-length", strconv.Itoa(len(avatar)))
-	h.Set("x-entity-type", detectedType)
-	h.Set("offset", "0")
 	h.Set("priority", "u=6, i")
-
-	resp, respBody, err := c.http.MakeRequest(ctx, reqUrl, http.MethodPost, h, avatar, types.NONE)
+	mediaID, err := c.uploadNativeMedia(ctx, strconv.FormatInt(c.cookies.GetUserID(), 10), "messenger_image", avatar, detectedType, h)
 	if err != nil {
-		c.checkResponseError(err)
 		return fmt.Errorf("failed to upload group avatar: %w", err)
-	}
-	c.updateNativeSession(ctx, resp)
-
-	var uploadResp httpclient.RUploadResponse
-	err = json.Unmarshal(respBody, &uploadResp)
-	if err != nil {
-		return fmt.Errorf("failed to unmarshal upload response: %w", err)
-	}
-	if uploadResp.MediaID == 0 {
-		return fmt.Errorf("failed to upload group avatar: no media id received. response: %s", string(respBody))
 	}
 
 	igVariables := &graphql.IGEditGroupAvatarGraphQLRequestPayload{
 		ThreadID:           threadID,
 		OfflineThreadingID: strconv.FormatInt(methods.GenerateEpochID(), 10),
-		AttachmentFBID:     strconv.FormatInt(uploadResp.MediaID, 10),
+		AttachmentFBID:     strconv.FormatInt(mediaID, 10),
 	}
 
 	_, err = c.makeIGraphQLRequest(ctx, "IGDirectUpdateThreadImageMutation", "xig_direct_update_thread_image", igVariables)
@@ -91,6 +70,23 @@ func (c *Client) EditGroupAvatar(ctx context.Context, threadID string, avatar []
 	}
 
 	return nil
+}
+
+func (c *Client) uploadNativeMedia(ctx context.Context, entityPrefix, namespace string, data []byte, mimeType string, h http.Header) (int64, error) {
+	entityName := fmt.Sprintf("%s_0_%d", entityPrefix, methods.GenerateEpochID())
+	h.Set("content-type", "application/octet-stream")
+	h.Set(strings.TrimPrefix(namespace, "messenger_")+"_type", "FILE_ATTACHMENT")
+	h.Set("x-entity-name", cmp.Or(h.Get("x-entity-name"), entityName))
+	h.Set("x-entity-length", strconv.Itoa(len(data)))
+	h.Set("x-entity-type", mimeType)
+	h.Set("offset", "0")
+	resp, mediaID, err := c.http.SendInstagramAppRUploadRequest(ctx, c.GetEndpoint("rupload_ig")+namespace+"/"+entityName, h, data)
+	if err != nil {
+		c.checkResponseError(err)
+		return 0, err
+	}
+	c.updateNativeSession(ctx, resp)
+	return mediaID, nil
 }
 
 func (c *Client) RemoveGroupAvatar(ctx context.Context, threadID string) error {

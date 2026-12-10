@@ -1,6 +1,10 @@
 package responses
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+)
 
 type FetchMediaResponse struct {
 	Items               []*Items `json:"items,omitempty"`
@@ -35,7 +39,7 @@ type FanConsiderationPageRevampEligiblity struct {
 	ShouldShowContentPreview bool `json:"should_show_content_preview,omitempty"`
 }
 type FanClubInfo struct {
-	FanClubID                            any                                  `json:"fan_club_id,omitempty"`
+	FanClubID                            types.StringOrNumber                 `json:"fan_club_id,omitempty"`
 	FanClubName                          string                               `json:"fan_club_name,omitempty"`
 	IsFanClubReferralEligible            bool                                 `json:"is_fan_club_referral_eligible,omitempty"`
 	FanConsiderationPageRevampEligiblity FanConsiderationPageRevampEligiblity `json:"fan_consideration_page_revamp_eligiblity,omitempty"`
@@ -57,7 +61,7 @@ type HdProfilePicVersions struct {
 	URL    string `json:"url,omitempty"`
 }
 type User struct {
-	FbidV2                         any                    `json:"fbid_v2,omitempty"`
+	FbidV2                         types.StringOrNumber   `json:"fbid_v2,omitempty"`
 	FeedPostReshareDisabled        bool                   `json:"feed_post_reshare_disabled,omitempty"`
 	FullName                       string                 `json:"full_name,omitempty"`
 	ID                             string                 `json:"id,omitempty"`
@@ -84,22 +88,22 @@ type User struct {
 	InteropMessagingUserFbid       any                    `json:"interop_messaging_user_fbid,omitempty"` // int or string
 }
 type Caption struct {
-	Pk                 string `json:"pk,omitempty"`
-	UserID             any    `json:"user_id,omitempty"`
-	User               User   `json:"user,omitempty"`
-	Type               int    `json:"type,omitempty"`
-	Text               string `json:"text,omitempty"`
-	DidReportAsSpam    bool   `json:"did_report_as_spam,omitempty"`
-	CreatedAt          int    `json:"created_at,omitempty"`
-	CreatedAtUtc       int    `json:"created_at_utc,omitempty"`
-	ContentType        string `json:"content_type,omitempty"`
-	Status             string `json:"status,omitempty"`
-	BitFlags           int    `json:"bit_flags,omitempty"`
-	ShareEnabled       bool   `json:"share_enabled,omitempty"`
-	IsRankedComment    bool   `json:"is_ranked_comment,omitempty"`
-	IsCovered          bool   `json:"is_covered,omitempty"`
-	PrivateReplyStatus int    `json:"private_reply_status,omitempty"`
-	MediaID            any    `json:"media_id,omitempty"`
+	Pk                 string               `json:"pk,omitempty"`
+	UserID             types.StringOrNumber `json:"user_id,omitempty"`
+	User               User                 `json:"user,omitempty"`
+	Type               int                  `json:"type,omitempty"`
+	Text               string               `json:"text,omitempty"`
+	DidReportAsSpam    bool                 `json:"did_report_as_spam,omitempty"`
+	CreatedAt          int                  `json:"created_at,omitempty"`
+	CreatedAtUtc       int                  `json:"created_at_utc,omitempty"`
+	ContentType        string               `json:"content_type,omitempty"`
+	Status             string               `json:"status,omitempty"`
+	BitFlags           int                  `json:"bit_flags,omitempty"`
+	ShareEnabled       bool                 `json:"share_enabled,omitempty"`
+	IsRankedComment    bool                 `json:"is_ranked_comment,omitempty"`
+	IsCovered          bool                 `json:"is_covered,omitempty"`
+	PrivateReplyStatus int                  `json:"private_reply_status,omitempty"`
+	MediaID            types.StringOrNumber `json:"media_id,omitempty"`
 }
 type CommentInformTreatment struct {
 	ShouldHaveInformTreatment bool   `json:"should_have_inform_treatment,omitempty"`
@@ -126,9 +130,13 @@ type MediaCroppingInfo struct {
 	SquareCrop SquareCrop `json:"square_crop,omitempty"`
 }
 type Candidates struct {
-	Width  int    `json:"width,omitempty"`
-	Height int    `json:"height,omitempty"`
-	URL    string `json:"url,omitempty"`
+	Width    int            `json:"width,omitempty"`
+	Height   int            `json:"height,omitempty"`
+	URL      string         `json:"url,omitempty"`
+	Fallback *MediaFallback `json:"fallback,omitempty"`
+}
+type MediaFallback struct {
+	URL string `json:"url,omitempty"`
 }
 type IgtvFirstFrame struct {
 	Width  int    `json:"width,omitempty"`
@@ -168,16 +176,37 @@ type ImageVersions2 struct {
 	SmartThumbnailEnabled             bool                              `json:"smart_thumbnail_enabled,omitempty"`
 	ScrubberSpritesheetInfoCandidates ScrubberSpritesheetInfoCandidates `json:"scrubber_spritesheet_info_candidates,omitempty"`
 }
+
+func BestURL(videos []VideoVersions, images ImageVersions2) (url string, width, height int, fallbackURL string) {
+	var fallback *MediaFallback
+	for _, ver := range videos {
+		if ver.URL != "" && (url == "" || ver.Width*ver.Height > width*height) {
+			url, width, height, fallback = ver.URL, ver.Width, ver.Height, ver.Fallback
+		}
+	}
+	if url == "" {
+		for _, ver := range images.Candidates {
+			if ver.URL != "" && (url == "" || ver.Width*ver.Height > width*height) {
+				url, width, height, fallback = ver.URL, ver.Width, ver.Height, ver.Fallback
+			}
+		}
+	}
+	if fallback != nil {
+		fallbackURL = fallback.URL
+	}
+	return
+}
+
 type IgArtist struct {
-	Pk            any    `json:"pk,omitempty"`
-	PkID          string `json:"pk_id,omitempty"`
-	FullName      string `json:"full_name,omitempty"`
-	IsPrivate     bool   `json:"is_private,omitempty"`
-	StrongID      string `json:"strong_id__,omitempty"`
-	Username      string `json:"username,omitempty"`
-	IsVerified    bool   `json:"is_verified,omitempty"`
-	ProfilePicID  string `json:"profile_pic_id,omitempty"`
-	ProfilePicURL string `json:"profile_pic_url,omitempty"`
+	Pk            types.StringOrNumber `json:"pk,omitempty"`
+	PkID          string               `json:"pk_id,omitempty"`
+	FullName      string               `json:"full_name,omitempty"`
+	IsPrivate     bool                 `json:"is_private,omitempty"`
+	StrongID      string               `json:"strong_id__,omitempty"`
+	Username      string               `json:"username,omitempty"`
+	IsVerified    bool                 `json:"is_verified,omitempty"`
+	ProfilePicID  string               `json:"profile_pic_id,omitempty"`
+	ProfilePicURL string               `json:"profile_pic_url,omitempty"`
 }
 type ConsumptionInfo struct {
 	IsBookmarked              bool   `json:"is_bookmarked,omitempty"`
@@ -187,32 +216,32 @@ type ConsumptionInfo struct {
 	DisplayMediaID            any    `json:"display_media_id,omitempty"`
 }
 type OriginalSoundInfo struct {
-	AudioAssetID                    any             `json:"audio_asset_id,omitempty"`
-	MusicCanonicalID                any             `json:"music_canonical_id,omitempty"`
-	ProgressiveDownloadURL          string          `json:"progressive_download_url,omitempty"`
-	DurationInMs                    int             `json:"duration_in_ms,omitempty"`
-	DashManifest                    string          `json:"dash_manifest,omitempty"`
-	IgArtist                        IgArtist        `json:"ig_artist,omitempty"`
-	ShouldMuteAudio                 bool            `json:"should_mute_audio,omitempty"`
-	HideRemixing                    bool            `json:"hide_remixing,omitempty"`
-	OriginalMediaID                 any             `json:"original_media_id,omitempty"`
-	TimeCreated                     int             `json:"time_created,omitempty"`
-	OriginalAudioTitle              string          `json:"original_audio_title,omitempty"`
-	ConsumptionInfo                 ConsumptionInfo `json:"consumption_info,omitempty"`
-	CanRemixBeSharedToFb            bool            `json:"can_remix_be_shared_to_fb,omitempty"`
-	FormattedClipsMediaCount        any             `json:"formatted_clips_media_count,omitempty"`
-	AllowCreatorToRename            bool            `json:"allow_creator_to_rename,omitempty"`
-	AudioParts                      []any           `json:"audio_parts,omitempty"`
-	IsExplicit                      bool            `json:"is_explicit,omitempty"`
-	OriginalAudioSubtype            string          `json:"original_audio_subtype,omitempty"`
-	IsAudioAutomaticallyAttributed  bool            `json:"is_audio_automatically_attributed,omitempty"`
-	IsReuseDisabled                 bool            `json:"is_reuse_disabled,omitempty"`
-	IsXpostFromFb                   bool            `json:"is_xpost_from_fb,omitempty"`
-	XpostFbCreatorInfo              any             `json:"xpost_fb_creator_info,omitempty"`
-	IsOriginalAudioDownloadEligible bool            `json:"is_original_audio_download_eligible,omitempty"`
-	TrendRank                       any             `json:"trend_rank,omitempty"`
-	AudioFilterInfos                []any           `json:"audio_filter_infos,omitempty"`
-	OaOwnerIsMusicArtist            bool            `json:"oa_owner_is_music_artist,omitempty"`
+	AudioAssetID                    types.StringOrNumber `json:"audio_asset_id,omitempty"`
+	MusicCanonicalID                any                  `json:"music_canonical_id,omitempty"`
+	ProgressiveDownloadURL          string               `json:"progressive_download_url,omitempty"`
+	DurationInMs                    int                  `json:"duration_in_ms,omitempty"`
+	DashManifest                    string               `json:"dash_manifest,omitempty"`
+	IgArtist                        IgArtist             `json:"ig_artist,omitempty"`
+	ShouldMuteAudio                 bool                 `json:"should_mute_audio,omitempty"`
+	HideRemixing                    bool                 `json:"hide_remixing,omitempty"`
+	OriginalMediaID                 types.StringOrNumber `json:"original_media_id,omitempty"`
+	TimeCreated                     int                  `json:"time_created,omitempty"`
+	OriginalAudioTitle              string               `json:"original_audio_title,omitempty"`
+	ConsumptionInfo                 ConsumptionInfo      `json:"consumption_info,omitempty"`
+	CanRemixBeSharedToFb            bool                 `json:"can_remix_be_shared_to_fb,omitempty"`
+	FormattedClipsMediaCount        any                  `json:"formatted_clips_media_count,omitempty"`
+	AllowCreatorToRename            bool                 `json:"allow_creator_to_rename,omitempty"`
+	AudioParts                      []any                `json:"audio_parts,omitempty"`
+	IsExplicit                      bool                 `json:"is_explicit,omitempty"`
+	OriginalAudioSubtype            string               `json:"original_audio_subtype,omitempty"`
+	IsAudioAutomaticallyAttributed  bool                 `json:"is_audio_automatically_attributed,omitempty"`
+	IsReuseDisabled                 bool                 `json:"is_reuse_disabled,omitempty"`
+	IsXpostFromFb                   bool                 `json:"is_xpost_from_fb,omitempty"`
+	XpostFbCreatorInfo              any                  `json:"xpost_fb_creator_info,omitempty"`
+	IsOriginalAudioDownloadEligible bool                 `json:"is_original_audio_download_eligible,omitempty"`
+	TrendRank                       any                  `json:"trend_rank,omitempty"`
+	AudioFilterInfos                []any                `json:"audio_filter_infos,omitempty"`
+	OaOwnerIsMusicArtist            bool                 `json:"oa_owner_is_music_artist,omitempty"`
 }
 type MashupInfo struct {
 	MashupsAllowed                      bool `json:"mashups_allowed,omitempty"`
@@ -285,11 +314,12 @@ type ClipsMetadata struct {
 	ExternalMediaInfo            any                     `json:"external_media_info,omitempty"`
 }
 type VideoVersions struct {
-	Type   int    `json:"type,omitempty"`
-	Width  int    `json:"width,omitempty"`
-	Height int    `json:"height,omitempty"`
-	URL    string `json:"url,omitempty"`
-	ID     string `json:"id,omitempty"`
+	Type     int            `json:"type,omitempty"`
+	Width    int            `json:"width,omitempty"`
+	Height   int            `json:"height,omitempty"`
+	URL      string         `json:"url,omitempty"`
+	ID       string         `json:"id,omitempty"`
+	Fallback *MediaFallback `json:"fallback,omitempty"`
 }
 type Items struct {
 	TakenAt                             int                       `json:"taken_at,omitempty"`
@@ -352,7 +382,7 @@ type Items struct {
 	CommerceIntegrityReviewDecision     string                    `json:"commerce_integrity_review_decision,omitempty"`
 	IgMediaSharingDisabled              bool                      `json:"ig_media_sharing_disabled,omitempty"`
 	IsOpenToPublicSubmission            bool                      `json:"is_open_to_public_submission,omitempty"`
-	CarouselMediaIDs                    []any                     `json:"carousel_media_ids,omitempty"`
+	CarouselMediaIDs                    []types.StringOrNumber    `json:"carousel_media_ids,omitempty"`
 	CarouselMedia                       []*Items                  `json:"carousel_media,omitempty"`
 	CommentingDisabledForViewer         bool                      `json:"commenting_disabled_for_viewer,omitempty"`
 	CommentThreadingEnabled             bool                      `json:"comment_threading_enabled,omitempty"`
