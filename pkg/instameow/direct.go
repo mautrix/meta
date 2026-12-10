@@ -337,22 +337,9 @@ func (c *Client) makeNativeSignedRequest(ctx context.Context, path string, paylo
 	if err != nil {
 		return nil, err
 	}
-	endpoint, _, _ := strings.Cut(path, "?")
-	resp, respBody, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodPost, c.nativeAPIHeaders(endpoint), body, types.FORM)
-	if err != nil {
-		c.checkResponseError(err)
-		return nil, err
-	}
-	c.updateNativeSession(ctx, resp)
-	var status struct {
-		Status string `json:"status"`
-	}
-	if err = json.Unmarshal(respBody, &status); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	} else if status.Status != "ok" {
-		return nil, fmt.Errorf("unexpected response status %q", status.Status)
-	}
-	return respBody, nil
+	path, query, _ := strings.Cut(path, "?")
+	_, respBody, err := c.makeNativeRequest(ctx, http.MethodPost, path, query, body, types.FORM)
+	return respBody, err
 }
 
 func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenRequest) (*slidetypes.SendMediaResponse, error) {
