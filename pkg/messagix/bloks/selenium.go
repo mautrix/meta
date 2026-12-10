@@ -361,8 +361,8 @@ type Browser struct {
 	AFADInterval     time.Duration
 	AFADCallback     func(context.Context) error
 	MFACanGoBack     bool
-	MFAMethod        string
-	MFAMethods       []string
+
+	AuthCodeEntryChosen bool
 
 	LoginData    string
 	DisplayedURL string
@@ -374,7 +374,6 @@ type Browser struct {
 	SubmittedPassword      string
 
 	LastError           l10n.Message
-	NextPageError       l10n.Message
 	PageTransitionCount uint64
 	ActionRPCCount      uint64
 }
@@ -891,8 +890,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			case "com.bloks.www.two_step_verification.entrypoint":
 				newState = b.profile.twoStepEntrypointState(page)
 				b.profile.logTwoStepEntrypoint(log, page, newState)
-				b.MFACanGoBack = tryAnotherWayButton(page) != nil
-				b.MFAMethod, b.MFAMethods = "", nil
+				b.MFACanGoBack = hasTryAnotherWay(page)
 			case "com.bloks.www.two_step_verification.enter_text_captcha_code",
 				"com.bloks.www.caa.ar.sms_captcha",
 				"com.bloks.www.ap.anti_scripting.text_captcha":
@@ -972,6 +970,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			b.CurrentPage = page
 			b.State = newState
 			b.PageTransitionCount += 1
+			b.AuthCodeEntryChosen = false
 			return nil
 		},
 		HandleLoginResponse: func(ctx context.Context, data string) error {
@@ -1616,20 +1615,12 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 	case StateCodeEntryPage, StateAuthenticationCodePage:
 		codeState := b.State
-		var codeActionField *bridgev2.LoginInputDataField
 		if codeState == StateAuthenticationCodePage && b.profile.isInstagram {
 			var handled bool
-			codeActionField, handled, err = b.handleAuthenticationCodeOptions(ctx, userInput)
+			step, handled, err = b.handleAuthenticationCodeOptions(ctx, userInput)
 			if err != nil {
 				return nil, err
 			} else if handled {
-				break
-			}
-		}
-		if codeActionField == nil {
-			if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-				return nil, err
-			} else if switched {
 				break
 			}
 		}
@@ -1642,21 +1633,20 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			if remoteInstructions == "" {
 				remoteInstructions = b.getCodeInstructions()
 			}
-			codeField := bridgev2.LoginInputDataField{
-				ID:   "otp_code",
-				Name: b.profile.codeFieldName.Message(),
-				Type: bridgev2.LoginInputFieldType2FACode,
-			}
-			fields := b.codeStepFields(codeField)
-			if codeActionField != nil {
-				codeField.Optional = true
-				fields = []bridgev2.LoginInputDataField{codeField, *codeActionField}
-			}
 			step = &bridgev2.LoginStep{
-				Type:            bridgev2.LoginStepTypeUserInput,
-				StepID:          b.stepID("otp_code"),
-				Instructions:    b.stepInstructions(remoteInstructions, b.profile.codeInstruction),
-				UserInputParams: &bridgev2.LoginUserInputParams{Fields: fields},
+				Type:         bridgev2.LoginStepTypeUserInput,
+				StepID:       b.stepID("otp_code"),
+				Instructions: b.stepInstructions(remoteInstructions, b.profile.codeInstruction),
+				UserInputParams: &bridgev2.LoginUserInputParams{
+					CanCancel: b.MFACanGoBack || (codeState == StateAuthenticationCodePage && b.AuthCodeEntryChosen),
+					Fields: []bridgev2.LoginInputDataField{
+						{
+							ID:   "otp_code",
+							Name: b.profile.codeFieldName.Message(),
+							Type: bridgev2.LoginInputFieldType2FACode,
+						},
+					},
+				},
 			}
 			break
 		}
@@ -1698,26 +1688,19 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			if resetErr := b.passwordResetRequiredError(); resetErr != nil {
 				return nil, resetErr
 			}
-			if isInvalidCredentialsError(err) {
+			if strings.Contains(err.Error(), "Please re-enter") {
+				// retry
+			} else if isInvalidCredentialsError(err) {
 				return nil, b.uninformativeLoginError("otp submit invalid username/password")
 			} else if strings.Contains(err.Error(), "An unexpected error occurred") {
 				return nil, b.uninformativeLoginError("otp submit unexpected error")
-			} else if !strings.Contains(err.Error(), "Please re-enter") {
-				if err = b.codeSubmitError(err); err != nil {
-					return nil, err
-				}
-			} else if remoteErr, ok := userFacingError(err); ok {
-				b.LastError = remoteErr
+			} else {
+				return nil, fmt.Errorf("tapping continue: %w", err)
 			}
 		}
 		b.profile.finishCodeSubmission(b, codeState, actionRPCCountBefore)
 
 	case StateBackupCodePage:
-		if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-			return nil, err
-		} else if switched {
-			break
-		}
 		backupCode := userInput["backup_code"]
 		if backupCode == "" {
 			step = &bridgev2.LoginStep{
@@ -1727,9 +1710,10 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 					msgStepBackupCodeInstructions, msgStepBackupCodeErrorInstructions,
 				}),
 				UserInputParams: &bridgev2.LoginUserInputParams{
-					Fields: b.codeStepFields(bridgev2.LoginInputDataField{
-						ID: "backup_code", Name: msgFieldBackupCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode,
-					}),
+					CanCancel: b.MFACanGoBack,
+					Fields: []bridgev2.LoginInputDataField{
+						{ID: "backup_code", Name: msgFieldBackupCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode},
+					},
 				},
 			}
 			break
@@ -1760,8 +1744,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Continue")).
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
-		if err = b.codeSubmitError(err); err != nil {
-			return nil, err
+		if err != nil {
+			return nil, fmt.Errorf("tapping continue: %w", err)
 		}
 
 	case StateCaptchaPage:
@@ -2041,7 +2025,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, b.profile.mfaMethodTapError(chosenMethod, err)
 		}
 		b.MFACanGoBack = len(foundMethods) > 1
-		b.MFAMethod, b.MFAMethods = chosenMethod, methodNames
 		if !b.profile.shouldContinueAfterMFAMethod(b.State) {
 			break
 		}
@@ -2051,23 +2034,14 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		var checkpointErr CheckpointError
-		remoteErr, isRemoteErr := userFacingError(err)
-		if err != nil && (errors.As(err, &checkpointErr) || !isRemoteErr && !strings.HasSuffix(err.Error(), ": Please try again.")) {
+		if err != nil && (errors.As(err, &checkpointErr) || !strings.HasSuffix(err.Error(), ": Please try again.")) {
 			return nil, fmt.Errorf("tapping continue button: %w", err)
 		}
 		if b.PageTransitionCount == prevPageTransitionCount {
 			b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
-			if isRemoteErr {
-				b.LastError = remoteErr
-			}
 		}
 
 	case StateTOTPPage:
-		if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-			return nil, err
-		} else if switched {
-			break
-		}
 		totpCode := userInput["totp_code"]
 		if totpCode == "" {
 			step = &bridgev2.LoginStep{
@@ -2077,9 +2051,10 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 					msgStepTOTPInstructions, msgStepTOTPErrorInstructions,
 				}),
 				UserInputParams: &bridgev2.LoginUserInputParams{
-					Fields: b.codeStepFields(bridgev2.LoginInputDataField{
-						ID: "totp_code", Name: msgFieldTOTPCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode, AutofillDomain: b.profile.autofillDomain,
-					}),
+					CanCancel: b.MFACanGoBack,
+					Fields: []bridgev2.LoginInputDataField{
+						{ID: "totp_code", Name: msgFieldTOTPCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode, AutofillDomain: b.profile.autofillDomain},
+					},
 				},
 			}
 			break
@@ -2122,8 +2097,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 		actionRPCCountBefore := b.ActionRPCCount
 		err = continueButton.TapButton(ctx, b.CurrentPage.Interpreter)
-		if err = b.codeSubmitError(err); err != nil {
-			return nil, err
+		if err != nil {
+			return nil, fmt.Errorf("tapping continue: %w", err)
 		}
 		b.profile.finishCodeSubmission(b, StateTOTPPage, actionRPCCountBefore)
 
@@ -2297,20 +2272,22 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				continue
 			}
 			_, err := b.CurrentPage.Interpreter.Evaluate(InterpBindThis(ctx, mount), &script.AST)
-			if err != nil {
-				if _, ok := userFacingError(err); !ok && !strings.Contains(err.Error(), "We can't send a code right now") {
-					return nil, fmt.Errorf("sms on_mount script: %w", err)
-				}
-				if err = b.codeNotSentFallback(ctx, err, msgErrSMSNotSent, b.profile.errors.NoSMSAvailable); err != nil {
-					return nil, err
-				}
+			if toast, ok := errors.AsType[ToastError](err); ok && b.MFACanGoBack {
+				log.Warn().Err(err).Msg("Meta couldn't send an SMS code")
+				b.LastError = l10n.Unlocalized(strings.TrimSuffix(toast.Error(), "."))
 				break
+			} else if err != nil {
+				if strings.Contains(err.Error(), "We can't send a code right now") {
+					return nil, b.profile.errors.NoSMSAvailable
+				}
+				return nil, fmt.Errorf("sms on_mount script: %w", err)
 			}
 		}
 
 		// Running the on_mount handlers should have triggered a code to be sent.
-		if b.State == StateSMSPage {
-			b.State = StateSMSPageAfterSend
+		b.State = StateSMSPageAfterSend
+		if !b.LastError.IsZero() {
+			step = b.smsCodeStep()
 		}
 
 	case StateSilentCaptchaPage:
@@ -2349,23 +2326,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 	case StateSMSPageAfterSend:
-		if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-			return nil, err
-		} else if switched {
-			break
-		}
 		smsCode := userInput["sms_code"]
 		if smsCode == "" {
-			step = &bridgev2.LoginStep{
-				Type:         bridgev2.LoginStepTypeUserInput,
-				StepID:       b.stepID("sms"),
-				Instructions: b.stepInstructions(b.getCodeInstructions(), b.profile.smsInstruction),
-				UserInputParams: &bridgev2.LoginUserInputParams{
-					Fields: b.codeStepFields(bridgev2.LoginInputDataField{
-						ID: "sms_code", Name: msgFieldSMSCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode,
-					}),
-				},
-			}
+			step = b.smsCodeStep()
 			break
 		}
 
@@ -2402,8 +2365,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Continue")).
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
-		if err = b.codeSubmitError(err); err != nil {
-			return nil, err
+		if err != nil {
+			return nil, fmt.Errorf("tapping continue: %w", err)
 		}
 
 	case StateChooseContactPointPage:
@@ -2477,27 +2440,15 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				continue
 			}
 			_, err := b.CurrentPage.Interpreter.Evaluate(InterpBindThis(ctx, mount), &script.AST)
-			if _, ok := userFacingError(err); ok {
-				if err = b.codeNotSentFallback(ctx, err, msgErrWhatsAppNotSent, fmt.Errorf("whatsapp on_mount script: %w", err)); err != nil {
-					return nil, err
-				}
-				break
-			} else if err != nil {
+			if err != nil {
 				return nil, fmt.Errorf("whatsapp on_mount script: %w", err)
 			}
 		}
 
 		// Running the on_mount handlers should have triggered a code to be sent.
-		if b.State == StateWhatsAppPage {
-			b.State = StateWhatsAppPageAfterSend
-		}
+		b.State = StateWhatsAppPageAfterSend
 
 	case StateWhatsAppPageAfterSend:
-		if switched, err := b.switchMFAMethod(ctx, userInput); err != nil {
-			return nil, err
-		} else if switched {
-			break
-		}
 		whatsAppCode := userInput["whatsapp_code"]
 		if whatsAppCode == "" {
 			step = &bridgev2.LoginStep{
@@ -2505,9 +2456,10 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				StepID:       b.stepID("whatsapp"),
 				Instructions: b.stepInstructions(b.getCodeInstructions(), b.profile.whatsAppInstruction),
 				UserInputParams: &bridgev2.LoginUserInputParams{
-					Fields: b.codeStepFields(bridgev2.LoginInputDataField{
-						ID: "whatsapp_code", Name: msgFieldWhatsAppCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode,
-					}),
+					CanCancel: b.MFACanGoBack,
+					Fields: []bridgev2.LoginInputDataField{
+						{ID: "whatsapp_code", Name: msgFieldWhatsAppCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode},
+					},
 				},
 			}
 			break
@@ -2546,8 +2498,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Continue")).
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
-		if err = b.codeSubmitError(err); err != nil {
-			return nil, err
+		if err != nil {
+			return nil, fmt.Errorf("tapping continue: %w", err)
 		}
 
 	case StatePasskeyPage:
@@ -2630,16 +2582,42 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 		// Ignore LastError, which is only used for signaling an error within the current
 		// page and can be ignored once we move to a new page.
-		b.LastError, b.NextPageError = b.NextPageError, l10n.Message{}
+		b.LastError = l10n.Message{}
 	}
 	return step, nil
 }
 
+func (b *Browser) smsCodeStep() *bridgev2.LoginStep {
+	return &bridgev2.LoginStep{
+		Type:         bridgev2.LoginStepTypeUserInput,
+		StepID:       b.stepID("sms"),
+		Instructions: b.stepInstructions(b.getCodeInstructions(), b.profile.smsInstruction),
+		UserInputParams: &bridgev2.LoginUserInputParams{
+			CanCancel: b.MFACanGoBack,
+			Fields: []bridgev2.LoginInputDataField{
+				{ID: "sms_code", Name: msgFieldSMSCodeName.Message(), Type: bridgev2.LoginInputFieldType2FACode},
+			},
+		},
+	}
+}
+
 func (b *Browser) CancelLoginStep(ctx context.Context) error {
-	if !b.MFACanGoBack || b.State != StateAFADPageWaiting {
+	if b.State == StateAuthenticationCodePage && b.AuthCodeEntryChosen {
+		b.AuthCodeEntryChosen = false
+		return nil
+	}
+	if !b.MFACanGoBack {
 		return fmt.Errorf("current login step cannot be cancelled")
 	}
-	btn := tryAnotherWayButton(b.CurrentPage)
+	switch b.State {
+	case StateCodeEntryPage, StateAuthenticationCodePage, StateBackupCodePage, StateTOTPPage,
+		StateSMSPageAfterSend, StateWhatsAppPageAfterSend, StateAFADPageWaiting, StateOAuthPage:
+	default:
+		return fmt.Errorf("current login step cannot be cancelled")
+	}
+	btn := b.CurrentPage.
+		FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).
+		FindContainingButton()
 	if btn == nil {
 		return fmt.Errorf("couldn't find try another way button")
 	}
@@ -2648,57 +2626,6 @@ func (b *Browser) CancelLoginStep(ctx context.Context) error {
 	}
 	b.MFACanGoBack = false
 	return nil
-}
-
-func (b *Browser) codeStepFields(codeField bridgev2.LoginInputDataField) []bridgev2.LoginInputDataField {
-	if !b.MFACanGoBack || tryAnotherWayButton(b.CurrentPage) == nil {
-		return []bridgev2.LoginInputDataField{codeField}
-	}
-	methodField := bridgev2.LoginInputDataField{
-		ID:           "mfatype",
-		Name:         msgFieldMFATypeName.Message(),
-		Type:         bridgev2.LoginInputFieldTypeSelect,
-		DefaultValue: authCodeActionEnter,
-		Options: []bridgev2.LoginInputOption{
-			{Value: authCodeActionEnter, Label: msgFieldCodeActionOptionEnter.Message()},
-			{Value: authCodeActionAnother, Label: msgFieldCodeActionOptionAnother.Message()},
-		},
-	}
-	if b.MFAMethod != "" {
-		others := slices.DeleteFunc(slices.Clone(b.MFAMethods), func(method string) bool { return method == b.MFAMethod })
-		methodField.DefaultValue = b.MFAMethod
-		methodField.Options = bridgev2.UnlocalizedOptions(append([]string{b.MFAMethod}, others...)...)
-	}
-	codeField.Optional = true
-	return []bridgev2.LoginInputDataField{codeField, methodField}
-}
-
-func (b *Browser) switchMFAMethod(ctx context.Context, userInput map[string]string) (bool, error) {
-	method := userInput["mfatype"]
-	delete(userInput, "mfatype")
-	btn := tryAnotherWayButton(b.CurrentPage)
-	if method == "" || method == authCodeActionEnter || method == b.MFAMethod || !b.MFACanGoBack || btn == nil {
-		return false, nil
-	}
-	clear(userInput)
-	log := zerolog.Ctx(ctx)
-	log.Info().Str("mfatype", method).Msg("Switching MFA method from code page")
-	b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
-	if err := btn.TapButton(ctx, b.CurrentPage.Interpreter); err != nil {
-		remoteErr, ok := userFacingError(err)
-		if !ok {
-			return true, fmt.Errorf("tapping try another way button: %w", err)
-		}
-		b.LastError = remoteErr
-		return true, nil
-	}
-	b.MFACanGoBack = false
-	if b.State == StateChooseMFAPage && method != authCodeActionAnother {
-		if foundMethods, _, _ := b.profile.findMFAMethods(b.CurrentPage, log); foundMethods[method] != nil {
-			userInput["mfatype"] = method
-		}
-	}
-	return true, nil
 }
 
 const (
@@ -2711,7 +2638,10 @@ const (
 func (b *Browser) handleAuthenticationCodeOptions(
 	ctx context.Context,
 	userInput map[string]string,
-) (field *bridgev2.LoginInputDataField, handled bool, err error) {
+) (step *bridgev2.LoginStep, handled bool, err error) {
+	if b.AuthCodeEntryChosen {
+		return nil, false, nil
+	}
 	findButton := func(label string) *BloksTreeComponent {
 		return b.CurrentPage.FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", label)).FindContainingButton()
 	}
@@ -2719,44 +2649,54 @@ func (b *Browser) handleAuthenticationCodeOptions(
 	if resend == nil && another == nil {
 		return nil, false, nil
 	}
-	options := []bridgev2.LoginInputOption{{Value: authCodeActionEnter, Label: msgFieldCodeActionOptionEnter.Message()}}
-	if resend != nil {
-		options = append(options, bridgev2.LoginInputOption{Value: authCodeActionResend, Label: msgFieldCodeActionOptionResend.Message()})
-	}
-	if another != nil {
-		options = append(options, bridgev2.LoginInputOption{Value: authCodeActionAnother, Label: msgFieldCodeActionOptionAnother.Message()})
-	}
-	field = &bridgev2.LoginInputDataField{
-		ID:           authCodeActionFieldID,
-		Name:         msgFieldCodeActionName.Message(),
-		Type:         bridgev2.LoginInputFieldTypeSelect,
-		DefaultValue: authCodeActionEnter,
-		Options:      options,
-	}
 	log := zerolog.Ctx(ctx)
-	choice := userInput[authCodeActionFieldID]
-	delete(userInput, authCodeActionFieldID)
-	switch {
-	case choice == "" || choice == authCodeActionEnter:
-		return field, false, nil
+	switch choice := userInput[authCodeActionFieldID]; {
+	case choice == "":
+		options := []bridgev2.LoginInputOption{{Value: authCodeActionEnter, Label: msgFieldCodeActionOptionEnter.Message()}}
+		if resend != nil {
+			options = append(options, bridgev2.LoginInputOption{Value: authCodeActionResend, Label: msgFieldCodeActionOptionResend.Message()})
+		}
+		if another != nil {
+			options = append(options, bridgev2.LoginInputOption{Value: authCodeActionAnother, Label: msgFieldCodeActionOptionAnother.Message()})
+		}
+		return &bridgev2.LoginStep{
+			Type:         bridgev2.LoginStepTypeUserInput,
+			StepID:       b.stepID(authCodeActionFieldID),
+			Instructions: b.stepInstructions(authenticationCodeInstructions(b.CurrentPage), b.profile.codeInstruction),
+			UserInputParams: &bridgev2.LoginUserInputParams{
+				Fields: []bridgev2.LoginInputDataField{{
+					ID:           authCodeActionFieldID,
+					Name:         msgFieldCodeActionName.Message(),
+					Type:         bridgev2.LoginInputFieldTypeSelect,
+					DefaultValue: authCodeActionEnter,
+					Options:      options,
+				}},
+			},
+		}, true, nil
+	case choice == authCodeActionEnter:
+		delete(userInput, authCodeActionFieldID)
+		b.AuthCodeEntryChosen = true
+		return nil, false, nil
 	case choice == authCodeActionResend && resend != nil:
-		delete(userInput, "otp_code")
+		delete(userInput, authCodeActionFieldID)
 		actionRPCCountBefore := b.ActionRPCCount
 		tapErr := resend.TapButton(ctx, b.CurrentPage.Interpreter)
-		if b.State != StateAuthenticationCodePage {
+		if b.State == StateDialog {
+			b.AuthCodeEntryChosen = true
+			return nil, true, nil
+		} else if b.State != StateAuthenticationCodePage {
 			return nil, true, nil
 		}
-		if remoteErr, ok := userFacingError(tapErr); ok {
-			b.LastError = remoteErr
-		} else if tapErr != nil || b.ActionRPCCount == actionRPCCountBefore {
+		if tapErr != nil || b.ActionRPCCount == actionRPCCountBefore {
 			log.Warn().Err(tapErr).Msg("Instagram resend code request did not complete")
 			b.LastError = msgErrCodeResendFailed.Message()
 		} else {
 			b.LastError = msgErrCodeResendAccepted.Message()
 		}
-		return field, false, nil
+		b.AuthCodeEntryChosen = true
+		return nil, false, nil
 	case choice == authCodeActionAnother && another != nil:
-		clear(userInput)
+		delete(userInput, authCodeActionFieldID)
 		b.LastError = msgErrCodeAnotherFailed.Message()
 		if err = another.TapButton(ctx, b.CurrentPage.Interpreter); err != nil {
 			return nil, true, fmt.Errorf("tapping try another way button: %w", err)
@@ -3017,52 +2957,11 @@ func (profile browserPlatformProfile) twoStepEntrypointState(page *BloksBundle) 
 	return StateMFALandingPage
 }
 
-func tryAnotherWayButton(page *BloksBundle) *BloksTreeComponent {
+func hasTryAnotherWay(page *BloksBundle) bool {
 	if page == nil {
-		return nil
+		return false
 	}
-	return page.FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).FindContainingButton()
-}
-
-func userFacingError(err error) (l10n.Message, bool) {
-	userErr, ok := errors.AsType[UserFacingError](err)
-	if !ok {
-		return l10n.Message{}, false
-	}
-	return l10n.Unlocalized(strings.TrimSuffix(userErr.Error(), ".")), true
-}
-
-func (b *Browser) codeSubmitError(err error) error {
-	if remoteErr, ok := userFacingError(err); ok {
-		b.LastError = remoteErr
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("tapping continue: %w", err)
-	}
-	return nil
-}
-
-func (b *Browser) codeNotSentFallback(ctx context.Context, sendErr error, fallback *l10n.Template, noAlternative error) error {
-	remoteErr, ok := userFacingError(sendErr)
-	var respErr bridgev2.RespError
-	if ok && errors.As(noAlternative, &respErr) {
-		noAlternative = loginerrors.WithMessage(respErr, remoteErr.Text)
-	} else if !ok {
-		remoteErr = fallback.Render(l10n.Params{"service": b.profile.serviceName})
-	}
-	btn := tryAnotherWayButton(b.CurrentPage)
-	if !b.MFACanGoBack || btn == nil {
-		return noAlternative
-	}
-	zerolog.Ctx(ctx).Warn().Err(sendErr).Str("state", string(b.State)).Msg("Code couldn't be sent, opening the other two-factor methods")
-	state := b.State
-	if err := btn.TapButton(ctx, b.CurrentPage.Interpreter); err != nil {
-		return fmt.Errorf("tapping try another way button: %w", err)
-	} else if b.State == state {
-		return noAlternative
-	}
-	b.NextPageError = remoteErr
-	return nil
+	return page.FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).FindContainingButton() != nil
 }
 
 func isPasskeyPrompt(page *BloksBundle) bool {

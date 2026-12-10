@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/base64"
@@ -240,7 +239,7 @@ func mainE() error {
 			}
 			if step != nil && step.UserInputParams != nil {
 				for _, input := range step.UserInputParams.Fields {
-					if provided := cmp.Or(userInput[input.ID], input.DefaultValue); provided != "" {
+					if provided := userInput[input.ID]; provided != "" {
 						availableUserInput[input.ID] = provided
 					} else {
 						return fmt.Errorf("missing user input: %s", input.ID)
