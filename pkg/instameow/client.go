@@ -33,6 +33,7 @@ import (
 	"go.mau.fi/util/exhttp"
 	"go.mau.fi/util/exsync"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
@@ -232,7 +233,7 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 	c.loadIndexLock.Lock()
 	defer c.loadIndexLock.Unlock()
 	if c.HasNativeSession() {
-		if _, _, _, err := c.fetchNativeMailbox(ctx); err != nil {
+		if _, _, err := c.fetchNativeMailbox(ctx); err != nil {
 			return false, err
 		} else if c.socket.Load() == nil {
 			c.makeNewSocket()
@@ -304,22 +305,31 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 
 func (c *Client) loadNativeInbox(ctx context.Context) (*types.PolarisViewer, *slidetypes.Mailbox, error) {
 	c.makeNewSocket()
-	mailbox, viewer, snapshotAt, err := c.fetchNativeMailbox(ctx)
+	mailbox, snapshotAt, err := c.fetchNativeMailbox(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	c.seqID.Store(mailbox.UQSeqID)
 	c.seqIDTS = cmp.Or(snapshotAt, time.Now())
 	c.saveNativeReload(ctx)
-	return &types.PolarisViewer{
-		ID: strconv.FormatInt(viewer.PK, 10),
+	return &c.configs.BrowserConfigTable.PolarisViewer, mailbox, nil
+}
+
+func (c *Client) setNativeViewer(viewer *directtypes.User) {
+	pk := strconv.FormatInt(viewer.PK, 10)
+	cfg := c.configs.BrowserConfigTable
+	cfg.CurrentUserInitialData.IGUserEIMU = strconv.FormatInt(viewer.InteropMessagingUserFBID, 10)
+	cfg.CurrentUserInitialData.NonFacebookUserID = string(viewer.FBIDV2)
+	cfg.PolarisViewer = types.PolarisViewer{
+		ID: pk,
 		Data: types.ViewerData{
-			Fbid:          strconv.FormatInt(viewer.InteropMessagingUserFBID, 10),
+			ID:            pk,
+			Fbid:          string(viewer.FBIDV2),
 			FullName:      viewer.FullName,
 			Username:      viewer.Username,
 			ProfilePicURL: viewer.ProfilePicURL,
 		},
-	}, mailbox, nil
+	}
 }
 
 func (c *Client) saveNativeReload(ctx context.Context) {
