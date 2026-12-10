@@ -223,6 +223,9 @@ func (c *Client) FetchNativeInboxPage(
 }
 
 func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes.User, error) {
+	if !c.HasNativeSession() {
+		return nil, ErrNativeSessionMissing
+	}
 	resp, body, err := c.makeNativeRequest(ctx, http.MethodGet, "users/"+igid+"/info/", "", nil, types.NONE)
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("%w: %s", ErrNativeUserNotFound, igid)

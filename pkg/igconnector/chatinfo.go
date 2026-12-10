@@ -49,7 +49,7 @@ func (ic *IGClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*
 }
 
 func (ic *IGClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
-	if pk := metaid.ParseIGUserID(ghost.ID); pk != 0 {
+	if pk := metaid.ParseIGUserID(ghost.ID); pk != 0 && ic.Client != nil && ic.Client.HasNativeSession() {
 		user, err := ic.getNativeUser(ctx, pk)
 		if err != nil {
 			return nil, err
