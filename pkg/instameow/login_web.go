@@ -81,12 +81,13 @@ const (
 )
 
 type InstagramWebTwoFactorChallenge struct {
-	AuthPlatform  bool
-	Method        TwoFactorMethod
-	Methods       []TwoFactorMethod
-	SMSOrWhatsApp bool
-	ChallengeURL  string
-	SendError     error
+	AuthPlatform      bool
+	Method            TwoFactorMethod
+	Methods           []TwoFactorMethod
+	SMSOrWhatsApp     bool
+	MaskedPhoneNumber string
+	ChallengeURL      string
+	SendError         error
 }
 
 type instagramWebTwoFactorInfo struct {
@@ -122,9 +123,10 @@ func (state *instagramWebTwoFactorState) maskedContactPoint() string {
 
 func (state *instagramWebTwoFactorState) challenge() *InstagramWebTwoFactorChallenge {
 	return &InstagramWebTwoFactorChallenge{
-		Method:        state.method,
-		Methods:       state.methods,
-		SMSOrWhatsApp: state.method == TwoFactorMethodSMS && state.smsOrWhatsApp,
+		Method:            state.method,
+		Methods:           state.methods,
+		SMSOrWhatsApp:     state.method == TwoFactorMethodSMS && state.smsOrWhatsApp,
+		MaskedPhoneNumber: state.maskedPhoneNumber,
 	}
 }
 
@@ -433,6 +435,12 @@ func (c *Client) captureInstagramWebTwoFactor(
 	if info.EncryptedContext != "" && method == "" {
 		return nil, errors.New("instagram web two-factor response uses an unsupported verification method")
 	}
+	if i := slices.Index(methods, method); i > 0 {
+		methods = slices.Insert(slices.Delete(methods, i, i+1), 0, method)
+	}
+	if len(methods) > 1 {
+		method = ""
+	}
 	responseCSRFToken := c.cookies.Get(cookies.IGCookieCSRFToken)
 	csrfToken := responseCSRFToken
 	retainedCSRFToken := false
@@ -464,7 +472,7 @@ func (c *Client) captureInstagramWebTwoFactor(
 	if err := c.sendInstagramWebTwoFactorMethodCode(ctx, c.webTwoFactor); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
-		} else if info.EncryptedContext != "" && len(methods) < 2 {
+		} else if info.EncryptedContext != "" {
 			return nil, err
 		}
 		c.log.Warn().Err(err).Str("challenge_type", string(method)).Msg("Failed to send Instagram web two-factor code")
@@ -498,6 +506,14 @@ func (c *Client) SelectInstagramWebTwoFactorMethod(ctx context.Context, method T
 		return nil, err
 	}
 	return state.challenge(), nil
+}
+
+func (c *Client) ResetInstagramWebTwoFactorMethod() *InstagramWebTwoFactorChallenge {
+	if c == nil || c.webTwoFactor == nil {
+		return nil
+	}
+	c.webTwoFactor.method = ""
+	return c.webTwoFactor.challenge()
 }
 
 // CreateInstagramWebSession creates a session that can be used by Instagram's
