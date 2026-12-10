@@ -207,6 +207,14 @@ func ItemIDAt(ts time.Time) string {
 	return new(big.Int).Lsh(big.NewInt(ts.UnixMilli()*1000), 64).String()
 }
 
+func ItemIDTime(id string) (time.Time, bool) {
+	parsed, ok := new(big.Int).SetString(id, 10)
+	if !ok {
+		return time.Time{}, false
+	}
+	return time.UnixMicro(parsed.Rsh(parsed, 64).Int64()), true
+}
+
 func ItemUserPKs(items []*Item) []int64 {
 	var pks []int64
 	for _, item := range items {
