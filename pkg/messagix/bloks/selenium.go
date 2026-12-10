@@ -2539,15 +2539,13 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if err != nil {
 			return nil, fmt.Errorf("tapping continue: %w", err)
 		}
-		if b.State == StateSuggestedAccountPage {
+		if b.PageTransitionCount > prevPageTransitionCount && b.State == StateSuggestedAccountPage {
 			if returnState != StateEmailPasswordPage {
 				return nil, b.uninformativeLoginError("suggested_account")
 			}
 			b.PreviousPage, b.PreviousPageState = b.CurrentPage, b.State
 			b.CurrentPage, b.State = returnPage, returnState
-			if b.LastError.IsZero() {
-				b.LastError = b.notConnectedMessage(b.SubmittedUsername)
-			}
+			b.LastError = b.notConnectedMessage(b.SubmittedUsername)
 			step = b.credentialsStep()
 		}
 
