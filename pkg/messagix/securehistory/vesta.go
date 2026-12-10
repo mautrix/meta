@@ -25,6 +25,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
+var ErrNoBackup = errors.New("no Messenger encrypted history backup found")
 var ErrNoPINBackup = errors.New("no Messenger PIN backup found")
 var ErrRecoveryUnavailable = errors.New("recovery is unavailable for this Messenger session")
 
@@ -102,7 +103,7 @@ func (c *Client) GetBackup(ctx context.Context) (*Backup, error) {
 	if err != nil {
 		return nil, err
 	} else if backup == nil || backup.ID == "" {
-		return nil, ErrNoPINBackup
+		return nil, ErrNoBackup
 	}
 	return backup, nil
 }

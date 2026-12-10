@@ -35,8 +35,8 @@ const historyPINStepID = "fi.mau.meta.history_pin"
 const historyRecoveryCodeStepID = "fi.mau.meta.history_recovery_code"
 
 var historyPINPattern = regexp.MustCompile(`^[0-9]{6}$`)
-var historyRecoveryCodePattern = regexp.MustCompile(`^[0-9A-Za-z \-]{40,60}$`)
-var historyRecoveryCodeValuePattern = regexp.MustCompile(`^[0-9A-Za-z]{40}$`)
+var historyRecoveryCodePattern = regexp.MustCompile(fmt.Sprintf(`^[0-9A-Za-z \-]{%d,60}$`, securehistory.RecoveryCodeLength))
+var historyRecoveryCodeValuePattern = regexp.MustCompile(fmt.Sprintf(`^[0-9A-Za-z]{%d}$`, securehistory.RecoveryCodeLength))
 var historyRecoveryCodeCleaner = strings.NewReplacer(" ", "", "-", "")
 
 var errHistoryRestoreBusy = errors.New("encrypted history is already being restored")
@@ -92,7 +92,7 @@ func historyRecoveryCodeStep(instructions l10n.Message) *bridgev2.LoginStep {
 				Name:      msgFieldRecoveryCodeName.Message(),
 				Optional:  true,
 				Pattern:   historyRecoveryCodePattern.String(),
-				MinLength: 40,
+				MinLength: securehistory.RecoveryCodeLength,
 			}},
 		},
 	}
@@ -146,7 +146,7 @@ func (m *MessengerHistoryLogin) lookupHistory(ctx context.Context, client *MetaC
 	if err == nil {
 		m.historyBackup, err = cli.GetSecureHistoryClient().GetBackup(ctx)
 	}
-	if errors.Is(err, securehistory.ErrNoPINBackup) {
+	if errors.Is(err, securehistory.ErrNoBackup) {
 		client.UserLogin.Log.Info().Msg("Messenger account has no encrypted history backup")
 		return m.skipHistory(ctx, client)
 	} else if err != nil {
@@ -305,7 +305,7 @@ func (m *MessengerHistoryLogin) finishHistory(ctx context.Context) (*bridgev2.Lo
 
 func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *MetaClient, secret string, recoveryCode bool) error {
 	if m.historyBackup == nil {
-		return securehistory.ErrNoPINBackup
+		return securehistory.ErrNoBackup
 	} else if !client.restoringHistory.CompareAndSwap(false, true) {
 		return errHistoryRestoreBusy
 	}
