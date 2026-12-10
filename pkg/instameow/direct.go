@@ -275,6 +275,21 @@ func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes
 	return user.User, nil
 }
 
+func (c *Client) FetchNativeGroupPoll(ctx context.Context, pollID int64) (*directtypes.GroupPoll, error) {
+	if !c.HasNativeSession() {
+		return nil, ErrNativeSessionMissing
+	}
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/group_poll/"+strconv.FormatInt(pollID, 10)+"/", "", nil, types.NONE)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch group poll %d: %w", pollID, err)
+	}
+	var details directtypes.GroupPollDetails
+	if err = json.Unmarshal(body, &details); err != nil {
+		return nil, fmt.Errorf("failed to parse group poll response: %w", err)
+	}
+	return details.GroupPoll(), nil
+}
+
 type threadPageVariables struct {
 	MinUQSeqID       int64  `json:"min_uq_seq_id"`
 	MessageLimit     int    `json:"message_limit"`
@@ -832,17 +847,18 @@ func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string
 	if session == nil {
 		return ErrNativeSessionMissing
 	}
-	action := "item_seen"
+	action, targetItemType := "item_seen", "raven_media"
 	if replay {
-		action = "item_replayed"
+		action, targetItemType = "item_replayed", ""
 	}
 	itemIDs, err := json.Marshal([]json.Number{json.Number(itemID)})
 	if err != nil {
 		return fmt.Errorf("failed to marshal item IDs: %w", err)
 	}
 	_, err = c.makeNativeSignedRequest(ctx, "direct_v2/visual_threads/"+threadID+"/"+action+"/", &visualItemSeenPayload{
-		nativeUserIDs: newNativeUserIDs(session),
-		ItemIDs:       string(itemIDs),
+		nativeUserIDs:  newNativeUserIDs(session),
+		ItemIDs:        string(itemIDs),
+		TargetItemType: targetItemType,
 	})
 	return err
 }
@@ -1050,7 +1066,8 @@ func (c *Client) FetchNativeThreadByParticipant(ctx context.Context, userID stri
 
 type visualItemSeenPayload struct {
 	nativeUserIDs
-	ItemIDs string `json:"item_ids"`
+	ItemIDs        string `json:"item_ids"`
+	TargetItemType string `json:"target_item_type,omitempty"`
 }
 
 type ravenConfigurePayload struct {

@@ -169,11 +169,12 @@ func (ic *IGClient) fetchForwardBackfillFrom(
 	}
 	wrapped, complete := ic.wrapBackfillMessages(ctx, params.Portal, messages)
 	return &bridgev2.FetchMessagesResponse{
-		Messages:         wrapped,
-		Forward:          true,
-		MarkRead:         markRead,
-		ReadUpTo:         readUpTo,
-		CompleteCallback: complete,
+		Messages:                wrapped,
+		Forward:                 true,
+		MarkRead:                markRead,
+		ReadUpTo:                readUpTo,
+		CompleteCallback:        complete,
+		AggressiveDeduplication: native,
 	}, ctx.Err()
 }
 

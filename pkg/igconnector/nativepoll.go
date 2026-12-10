@@ -29,7 +29,6 @@ import (
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
-	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/igconv"
@@ -45,7 +44,11 @@ func (ic *IGClient) handleNativePoll(
 		targetID, _ = ic.recentNativePolls.Get(poll.PollID)
 	}
 	if targetID != "" {
-		return ic.UserLogin.QueueRemoteEvent(ic.wrapNativePollSnapshot(portalKey, targetID, msg)), nil
+		res := ic.UserLogin.QueueRemoteEvent(ic.wrapNativePollSnapshot(portalKey, targetID, msg, msg.TimestampMS.UnixMilli()))
+		if res.Success {
+			ic.fetchNativePoll(ctx, portalKey, targetID, msg)
+		}
+		return res, nil
 	}
 	evt := ic.wrapMessage(portalKey, msg)
 	ic.recentNativePolls.Push(poll.PollID, evt.ID)
@@ -54,13 +57,42 @@ func (ic *IGClient) handleNativePoll(
 	}
 	res := ic.UserLogin.QueueRemoteEvent(evt)
 	if res.Success && slices.ContainsFunc(poll.Options, func(option slidetypes.PollOption) bool { return len(option.VoterFBIDs) > 0 }) {
-		res = ic.UserLogin.QueueRemoteEvent(ic.wrapNativePollSnapshot(portalKey, evt.ID, msg))
+		res = ic.UserLogin.QueueRemoteEvent(ic.wrapNativePollSnapshot(portalKey, evt.ID, msg, msg.TimestampMS.UnixMilli()))
+	}
+	if res.Success {
+		ic.fetchNativePoll(ctx, portalKey, evt.ID, msg)
 	}
 	return res, nil
 }
 
+func (ic *IGClient) fetchNativePoll(ctx context.Context, portalKey networkid.PortalKey, targetID networkid.MessageID, msg *slidetypes.Message) {
+	poll := msg.Content.Content.(*slidetypes.MessageContentPoll)
+	if len(poll.Options) < 3 && !slices.ContainsFunc(poll.Options, func(option slidetypes.PollOption) bool { return option.Truncated }) {
+		return
+	}
+	ctx = zerolog.Ctx(ctx).WithContext(ic.Main.Bridge.BackgroundCtx)
+	go func() {
+		requestedMS := time.Now().UnixMilli()
+		groupPoll, err := ic.Client.FetchNativeGroupPoll(ctx, poll.PollID)
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Int64("poll_id", poll.PollID).Msg("Failed to fetch poll details")
+			return
+		}
+		fbids := map[int64]int64{}
+		if err = ic.resolveNativeUsers(ctx, fbids, nil, groupPoll.VoterPKs()); err != nil {
+			zerolog.Ctx(ctx).Err(err).Int64("poll_id", poll.PollID).Msg("Failed to resolve poll voters")
+			return
+		}
+		fetched := *msg
+		if content := groupPoll.ToSlide(fbids); content != nil {
+			fetched.Content.Content = content
+			ic.UserLogin.QueueRemoteEvent(ic.wrapNativePollSnapshot(portalKey, targetID, &fetched, requestedMS))
+		}
+	}()
+}
+
 func (ic *IGClient) wrapNativePollSnapshot(
-	portalKey networkid.PortalKey, targetID networkid.MessageID, msg *slidetypes.Message,
+	portalKey networkid.PortalKey, targetID networkid.MessageID, msg *slidetypes.Message, requestedMS int64,
 ) *simplevent.Message[*slidetypes.Message] {
 	return &simplevent.Message[*slidetypes.Message]{
 		EventMeta: ic.makeMessageEventMeta(portalKey, msg, bridgev2.RemoteEventMessageUpsert),
@@ -72,7 +104,7 @@ func (ic *IGClient) wrapNativePollSnapshot(
 		HandleExistingFunc: func(
 			ctx context.Context, portal *bridgev2.Portal, _ bridgev2.MatrixAPI, existing []*database.Message, msg *slidetypes.Message,
 		) (bridgev2.UpsertResult, error) {
-			return ic.reconcileNativePoll(ctx, portal, existing, msg.Content.Content.(*slidetypes.MessageContentPoll), msg.TimestampMS.UnixMilli())
+			return ic.reconcileNativePoll(ctx, portal, existing, msg.Content.Content.(*slidetypes.MessageContentPoll), msg.TimestampMS.UnixMilli(), requestedMS)
 		},
 	}
 }
@@ -84,7 +116,7 @@ func (ic *IGClient) saveNativePoll(ctx context.Context, portal *bridgev2.Portal,
 }
 
 func (ic *IGClient) reconcileNativePoll(
-	ctx context.Context, portal *bridgev2.Portal, existing []*database.Message, poll *slidetypes.MessageContentPoll, timestampMS int64,
+	ctx context.Context, portal *bridgev2.Portal, existing []*database.Message, poll *slidetypes.MessageContentPoll, timestampMS, requestedMS int64,
 ) (bridgev2.UpsertResult, error) {
 	parent := msgconv.PollRoot(existing)
 	if parent == nil {
@@ -95,11 +127,10 @@ func (ic *IGClient) reconcileNativePoll(
 		return bridgev2.UpsertResult{}, nil
 	}
 	data := igconv.PollSnapshot(poll, timestampMS)
-	data.Options = stablePollOptions(stored.PollAnswers, data.Options)
 	for actor, previous := range stored.PollVotes {
 		selection := slices.Clone(data.Votes[actor])
 		for _, optionID := range previous.OptionIDs {
-			if slices.ContainsFunc(poll.Options, func(option slidetypes.PollOption) bool { return option.ID == optionID && option.Truncated }) {
+			if !slices.ContainsFunc(poll.Options, func(option slidetypes.PollOption) bool { return option.ID == optionID && !option.Truncated }) {
 				selection = append(selection, optionID)
 			}
 		}
@@ -109,24 +140,9 @@ func (ic *IGClient) reconcileNativePoll(
 		}
 	}
 	result, _, _, err := msgconv.ApplyPollSnapshot(
-		ctx, ic.Main.Bridge, portal.PortalKey, existing, data, timestampMS, timestampMS, false, time.UnixMilli(timestampMS), ic.makeEventSender,
+		ctx, ic.Main.Bridge, portal.PortalKey, existing, data, timestampMS, requestedMS, false, time.UnixMilli(timestampMS), ic.makeEventSender,
 	)
 	return result, err
-}
-
-func stablePollOptions(stored, current []table.PollOption) []table.PollOption {
-	out := make([]table.PollOption, 0, len(current))
-	for _, option := range stored {
-		if i := slices.IndexFunc(current, func(o table.PollOption) bool { return o.OptionID == option.OptionID }); i >= 0 {
-			out = append(out, current[i])
-		}
-	}
-	for _, option := range current {
-		if !slices.ContainsFunc(stored, func(o table.PollOption) bool { return o.OptionID == option.OptionID }) {
-			out = append(out, option)
-		}
-	}
-	return out
 }
 
 func (ic *IGClient) splitBackfilledPolls(
@@ -168,13 +184,19 @@ func (ic *IGClient) completeBackfilledPolls(ctx context.Context, portal *bridgev
 			}
 		}
 		go func() {
+			latest := make(map[int64]*slidetypes.Message)
+			targets := make(map[int64]networkid.MessageID)
 			for _, msg := range slices.Concat(starts, deferred) {
 				pollID := msg.Content.Content.(*slidetypes.MessageContentPoll).PollID
 				if targetID, err := ic.Main.DB.GetPollMessageID(ctx, portal.PortalKey, pollID); err != nil {
 					zerolog.Ctx(ctx).Err(err).Int64("poll_id", pollID).Msg("Failed to find poll")
 				} else if targetID != "" {
-					ic.UserLogin.QueueRemoteEvent(ic.wrapNativePollSnapshot(portal.PortalKey, targetID, msg))
+					ic.UserLogin.QueueRemoteEvent(ic.wrapNativePollSnapshot(portal.PortalKey, targetID, msg, msg.TimestampMS.UnixMilli()))
+					latest[pollID], targets[pollID] = msg, targetID
 				}
+			}
+			for pollID, msg := range latest {
+				ic.fetchNativePoll(ctx, portal.PortalKey, targets[pollID], msg)
 			}
 		}()
 	}

@@ -95,7 +95,7 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 
 		pendingGroupCreations: exsync.NewSet[string](),
 		recentNativeItems:     exsync.NewRingBuffer[string, string](128),
-		recentNativePolls:     exsync.NewRingBuffer[int64, networkid.MessageID](16),
+		recentNativePolls:     exsync.NewRingBuffer[int64, networkid.MessageID](128),
 		missingThreads:        exsync.NewSet[string](),
 		webPushCandidates:     exsync.NewSet[networkid.PortalID](),
 		stickerPacks:          exsync.NewMap[string, cachedStickerPack](),
