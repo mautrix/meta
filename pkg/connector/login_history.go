@@ -234,40 +234,24 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 	return m.finishHistory(ctx)
 }
 
-type historyAccountError struct {
-	err   error
-	state status.BridgeStateErrorCode
-	resp  bridgev2.RespError
-}
-
-var historyAccountErrors = []historyAccountError{
-	{httpclient.ErrCheckpointRequired, FBCheckpointRequired, loginerrors.Checkpoint},
-	{httpclient.ErrConsentRequired, FBConsentRequired, loginerrors.Consent},
-	{httpclient.ErrChallengeRequired, FBChallengeRequired, loginerrors.Challenge},
+var historyAccountLoginErrors = map[status.BridgeStateErrorCode]bridgev2.RespError{
+	FBChallengeRequired:  loginerrors.Challenge,
+	FBCheckpointRequired: loginerrors.Checkpoint,
+	FBConsentRequired:    loginerrors.Consent,
 }
 
 func (m *MessengerHistoryLogin) abortLogin(ctx context.Context, client *MetaClient, err error) error {
 	state := status.BridgeState{StateEvent: status.StateBadCredentials, Error: MetaCookieRemoved}
 	if prev := client.UserLogin.BridgeState.GetPrevUnsent(); client.permanentErrored.Load() && prev.StateEvent == status.StateBadCredentials {
 		state = prev
-	} else {
-		for _, accountErr := range historyAccountErrors {
-			if errors.Is(err, accountErr.err) {
-				state.Error = accountErr.state
-				state.UserAction = status.UserActionRestart
-				state.Info = map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)}
-				break
-			}
-		}
-		if state.Error == MetaCookieRemoved && !errors.Is(err, types.ErrPleaseLogIn) && !errors.Is(err, httpclient.ErrTokenInvalidated) {
-			return nil
-		}
+	} else if accountState, ok := metaAccountErrorState(err); ok && accountState.Error != FBAccountSuspended {
+		state = accountState
+	} else if !errors.Is(err, types.ErrPleaseLogIn) && !errors.Is(err, httpclient.ErrTokenInvalidated) {
+		return nil
 	}
-	respErr := loginerrors.TokenInvalidated
-	for _, accountErr := range historyAccountErrors {
-		if state.Error == accountErr.state {
-			respErr = accountErr.resp
-		}
+	respErr, ok := historyAccountLoginErrors[state.Error]
+	if !ok {
+		respErr = loginerrors.TokenInvalidated
 	}
 	if !m.historyRelogin {
 		client.UserLogin.Delete(ctx, state, bridgev2.DeleteOpts{})
