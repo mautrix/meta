@@ -30,6 +30,7 @@ import (
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
 )
 
 type InboxResponse struct {
@@ -41,7 +42,6 @@ type InboxResponse struct {
 	Viewer       *User              `json:"viewer"`
 	SeqID        int64              `json:"seq_id"`
 	SnapshotAtMS jsontime.UnixMilli `json:"snapshot_at_ms"`
-	Status       string             `json:"status"`
 }
 
 type ThreadResponse struct {
@@ -66,11 +66,7 @@ type Thread struct {
 	MarkedAsUnread     bool                  `json:"marked_as_unread"`
 	Nicknames          []slidetypes.Nickname `json:"nicknames"`
 	ThreadImage        *struct {
-		ImageVersions2 struct {
-			Candidates []struct {
-				URL string `json:"url"`
-			} `json:"candidates"`
-		} `json:"image_versions2"`
+		ImageVersions2 responses.ImageVersions2 `json:"image_versions2"`
 	} `json:"thread_image"`
 	LastSeenAt map[string]*struct {
 		CreatedAt jsontime.UnixMicroString `json:"created_at"`
