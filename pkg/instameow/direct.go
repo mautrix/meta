@@ -427,24 +427,26 @@ func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string
 	if session == nil {
 		return ErrNativeSessionMissing
 	}
-	action := "item_seen"
+	action, targetItemType := "item_seen", "raven_media"
 	if replay {
-		action = "item_replayed"
+		action, targetItemType = "item_replayed", ""
 	}
 	itemIDs, err := json.Marshal([]json.Number{json.Number(itemID)})
 	if err != nil {
 		return fmt.Errorf("failed to marshal item IDs: %w", err)
 	}
 	_, err = c.makeNativeSignedRequest(ctx, "direct_v2/visual_threads/"+threadID+"/"+action+"/", &visualItemSeenPayload{
-		nativeUserIDs: newNativeUserIDs(session),
-		ItemIDs:       string(itemIDs),
+		nativeUserIDs:  newNativeUserIDs(session),
+		ItemIDs:        string(itemIDs),
+		TargetItemType: targetItemType,
 	})
 	return err
 }
 
 type visualItemSeenPayload struct {
 	nativeUserIDs
-	ItemIDs string `json:"item_ids"`
+	ItemIDs        string `json:"item_ids"`
+	TargetItemType string `json:"target_item_type,omitempty"`
 }
 
 type ravenConfigurePayload struct {
