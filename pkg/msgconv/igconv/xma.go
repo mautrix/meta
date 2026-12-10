@@ -373,6 +373,8 @@ func (mc *MessageConverter) fetchXMAStory(
 
 var mediaShortcodeRegex = regexp.MustCompile(`/(?:reel|p)/([a-zA-Z0-9_-]+)/?`)
 
+var ErrPostUnavailable = mautrix.MNotFound.WithMessage("Post isn't available")
+
 func (mc *MessageConverter) fetchXMAMedia(
 	ctx context.Context,
 	targetURL *url.URL,
@@ -388,7 +390,7 @@ func (mc *MessageConverter) fetchXMAMedia(
 	}
 	resp, err := cli.FetchMedia(ctx, strconv.FormatInt(targetID, 10), mediaShortcode)
 	if errors.Is(err, instameow.ErrMediaNotFound) {
-		return nil, "not found", mautrix.MNotFound.WithMessage("Post isn't available")
+		return nil, "not found", ErrPostUnavailable
 	} else if err != nil {
 		return nil, "fetch fail", err
 	} else if len(resp.Items) == 0 {
