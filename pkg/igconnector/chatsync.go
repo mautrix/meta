@@ -31,6 +31,8 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
+const messageRequestSyncLimit = 20
+
 var (
 	chatBackfillSlotsOnce sync.Once
 	chatBackfillSlots     chan struct{}
@@ -199,6 +201,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 	}
 	hasMore := true
 	folder := "INBOX"
+	threadCount := 0
 	processThreads := func(threads slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]) bool {
 		cursor = threads.PageInfo.EndCursor
 		hasMore = threads.PageInfo.HasNextPage
@@ -219,10 +222,11 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 				log.Err(err).Str("thread_igid", edge.Node.AsIGDirectThread.ID).Msg("Failed to process thread")
 				return false
 			}
+			threadCount++
 		}
 		if ctx.Err() != nil {
 			return false
-		} else if since.IsZero() {
+		} else if since.IsZero() && folder == "INBOX" {
 			ic.LoginMeta.ThreadBackfillCursor = cursor
 			if err := ic.UserLogin.Save(ctx); err != nil {
 				log.Err(err).Msg("Failed to save chat backfill cursor")
@@ -253,11 +257,8 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 
 	batchCount := 0
 	maxBatches := ic.Main.Config.ThreadBackfill.BatchCount
-	pendingCursor := ""
-	if since.IsZero() && ic.LoginMeta.BackfillCompleted {
-		pendingCursor = cursor
-	} else if since.IsZero() || cursor != "" {
-		if cursor == "" {
+	if !since.IsZero() || !ic.LoginMeta.BackfillCompleted {
+		if cursor == "" && since.IsZero() {
 			log.Info().Msg("No start cursor, loading from scratch")
 			resp, err := ic.Client.GetMailbox(ctx)
 			if err != nil {
@@ -280,7 +281,6 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 			batchCount++
 		}
 		if since.IsZero() {
-			log.Info().Int("total_batch_count", batchCount).Msg("Completed inbox chat backfill, syncing message requests")
 			ic.LoginMeta.BackfillCompleted = true
 			ic.LoginMeta.ThreadBackfillCursor = ""
 			if err := ic.UserLogin.Save(ctx); err != nil {
@@ -288,13 +288,14 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 			}
 		}
 	}
-	folder, cursor, hasMore = "PENDING", pendingCursor, true
-	for pendingBatches := 0; hasMore && (!since.IsZero() || maxBatches < 0 || pendingBatches < maxBatches); pendingBatches++ {
+	folder, cursor, threadCount = "PENDING", "", 0
+	for {
+		prevCount := threadCount
 		if !fetchPage() {
 			return
 		}
 		batchCount++
-		if cursor == "" {
+		if !hasMore || cursor == "" || threadCount == prevCount || threadCount >= messageRequestSyncLimit {
 			break
 		}
 	}
@@ -304,7 +305,6 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 	}
 	log.Info().Int("total_batch_count", batchCount).Msg("Completed chat backfill successfully")
 	ic.LoginMeta.PendingBackfillCompleted = true
-	ic.LoginMeta.ThreadBackfillCursor = ""
 	err := ic.UserLogin.Save(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to save user login after chat backfill")
