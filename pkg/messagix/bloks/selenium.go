@@ -371,6 +371,7 @@ type Browser struct {
 	DialogPreviousState BrowserState
 
 	PasswordResetRequested bool
+	SubmittedUsername      string
 	SubmittedPassword      string
 
 	LastError           l10n.Message
@@ -466,6 +467,13 @@ func (b *Browser) credentialsStep() *bridgev2.LoginStep {
 
 func (b *Browser) stepID(name string) string {
 	return b.profile.stepIDPrefix + "." + name
+}
+
+func (b *Browser) notConnectedMessage(username string) l10n.Message {
+	if strings.Contains(username, "@") {
+		return msgErrEmailNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
+	}
+	return msgErrUsernameNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
 }
 
 func (b *Browser) rejectedCodeMessage() l10n.Message {
@@ -1426,6 +1434,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		// Set up in case we don't navigate to a new page successfully
 		delete(userInput, "username")
 		delete(userInput, "password")
+		b.SubmittedUsername = username
 		b.SubmittedPassword = password
 		b.LastError = b.profile.loginRejected
 
@@ -1456,11 +1465,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				b.LastError = msgErrInvalidCredentials.Message()
 			} else if strings.Contains(err.Error(), "isn’t connected to an account") || strings.Contains(err.Error(), "isn't connected to an account") {
 				// Note matching both unicode + ASCII apostrophe - unicode appears to be what Meta uses
-				if strings.Contains(username, "@") {
-					b.LastError = msgErrEmailNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
-				} else {
-					b.LastError = msgErrUsernameNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
-				}
+				b.LastError = b.notConnectedMessage(username)
 			} else if strings.Contains(err.Error(), "com.bloks.www.caa.assistive_login_confirmation") {
 				// Facebook tries to send us to this screen when they think we are
 				// demonstrating substantial incompetence at entering an email
@@ -2518,9 +2523,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 	case StateSuggestedAccountPage:
-		if b.PreviousPageState == StateSuggestedAccountPage {
-			return nil, loginerrors.NoAccountMatch
-		}
+		returnPage, returnState := b.PreviousPage, b.PreviousPageState
 		// "We couldn't find an account matching the login info you entered, but found an
 		// account that closely matches based on your login history". Identifying details of
 		// the account are shown on screen.
@@ -2535,6 +2538,17 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
 			return nil, fmt.Errorf("tapping continue: %w", err)
+		}
+		if b.State == StateSuggestedAccountPage {
+			if returnState != StateEmailPasswordPage {
+				return nil, b.uninformativeLoginError("suggested_account")
+			}
+			b.PreviousPage, b.PreviousPageState = b.CurrentPage, b.State
+			b.CurrentPage, b.State = returnPage, returnState
+			if b.LastError.IsZero() {
+				b.LastError = b.notConnectedMessage(b.SubmittedUsername)
+			}
+			step = b.credentialsStep()
 		}
 
 	default:
