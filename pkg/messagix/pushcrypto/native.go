@@ -66,15 +66,15 @@ func (keys *NativePushKeys) Decrypt(ctx context.Context, push *NativePushData) (
 	}
 	kem, err := hpke.NewKEM(uint16(suite >> 32))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unsupported push kem: %w", err)
 	}
 	kdf, err := hpke.NewKDF(uint16(suite >> 48))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unsupported push kdf: %w", err)
 	}
 	aead, err := hpke.NewAEAD(uint16(suite >> 16))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unsupported push aead: %w", err)
 	}
 	private, err := kem.NewPrivateKey(keys.HPKEPrivateKey)
 	if err != nil {
