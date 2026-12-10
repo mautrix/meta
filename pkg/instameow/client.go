@@ -205,11 +205,6 @@ func (c *Client) loadIndex(ctx context.Context) error {
 	c.configs.Setup(authenticated)
 	c.lastReload = time.Now()
 	c.viewerlessBackoff = 0
-	zerolog.Ctx(ctx).Debug().
-		Bool("post_query", c.configs.PostQueryEnabled).
-		Bool("direct_thread_chain", c.configs.DirectThreadChainEnabled).
-		Bool("native_session", c.GetInstagramNativeSession() != nil).
-		Msg("Loaded index")
 
 	state, err := c.DumpState()
 	if err != nil {
