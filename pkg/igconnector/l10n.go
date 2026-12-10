@@ -55,8 +55,6 @@ var (
 	msgFieldTwoFactorMethodOptionTOTP         = L.Define("login.field.instagram.verification_method.option.totp", "Authentication app")
 	msgFieldTwoFactorMethodOptionSMS          = L.Define("login.field.instagram.verification_method.option.sms", "Text message")
 	msgFieldTwoFactorMethodOptionWhatsApp     = L.Define("login.field.instagram.verification_method.option.whatsapp", "WhatsApp")
-	msgFieldTwoFactorMethodOptionSMSTo        = L.Define("login.field.instagram.verification_method.option.sms_to", "Text message to {phone}", l10n.WithComment("phone is the masked phone number Instagram shows"))
-	msgFieldTwoFactorMethodOptionWhatsAppTo   = L.Define("login.field.instagram.verification_method.option.whatsapp_to", "WhatsApp to {phone}", l10n.WithComment("phone is the masked phone number Instagram shows"))
 	msgFieldVerificationCodeName              = L.Define("login.field.instagram.verification_code.name", "Verification code")
 	msgFieldVerificationCodeDescription       = L.Define("login.field.instagram.verification_code.description", "The verification code for your Instagram account.")
 )

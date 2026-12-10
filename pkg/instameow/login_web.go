@@ -35,7 +35,6 @@ import (
 	"github.com/tidwall/gjson"
 	"golang.org/x/net/html"
 
-	"go.mau.fi/util/exslices"
 	"go.mau.fi/util/shape"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
@@ -59,19 +58,6 @@ var errInstagramWebTwoFactorSMSRejected = fmt.Errorf("%w: SMS code validation fa
 var errInstagramWebTwoFactorSMSNotSent = errors.New("instagram could not send a replacement SMS code")
 var errInstagramWebTwoFactorMissingCSRF = errors.New("instagram web two-factor challenge is missing a CSRF token")
 
-type InstagramWebTwoFactorError struct {
-	Err     error
-	Message string
-}
-
-func (e *InstagramWebTwoFactorError) Error() string {
-	return fmt.Sprintf("%v: %s", e.Err, e.Message)
-}
-
-func (e *InstagramWebTwoFactorError) Unwrap() error {
-	return e.Err
-}
-
 type TwoFactorMethod string
 
 const (
@@ -82,12 +68,11 @@ const (
 )
 
 type InstagramWebTwoFactorChallenge struct {
-	AuthPlatform      bool
-	ChallengeURL      string
-	Method            TwoFactorMethod
-	Methods           []TwoFactorMethod
-	SMSOrWhatsApp     bool
-	MaskedPhoneNumber string
+	AuthPlatform  bool
+	Method        TwoFactorMethod
+	Methods       []TwoFactorMethod
+	SMSOrWhatsApp bool
+	ChallengeURL  string
 }
 
 type instagramWebTwoFactorInfo struct {
@@ -123,10 +108,9 @@ func (state *instagramWebTwoFactorState) maskedContactPoint() string {
 
 func (state *instagramWebTwoFactorState) challenge() *InstagramWebTwoFactorChallenge {
 	return &InstagramWebTwoFactorChallenge{
-		Method:            state.method,
-		Methods:           state.methods,
-		SMSOrWhatsApp:     state.method == TwoFactorMethodSMS && state.smsOrWhatsApp,
-		MaskedPhoneNumber: state.maskedPhoneNumber,
+		Method:        state.method,
+		Methods:       state.methods,
+		SMSOrWhatsApp: state.method == TwoFactorMethodSMS && state.smsOrWhatsApp,
 	}
 }
 
@@ -433,9 +417,6 @@ func (c *Client) captureInstagramWebTwoFactor(
 	if info.WhatsApp && info.EncryptedContext != "" {
 		methods = append(methods, TwoFactorMethodWhatsApp)
 	}
-	if len(methods) > 1 {
-		method = ""
-	}
 	responseCSRFToken := c.cookies.Get(cookies.IGCookieCSRFToken)
 	csrfToken := responseCSRFToken
 	retainedCSRFToken := false
@@ -459,13 +440,14 @@ func (c *Client) captureInstagramWebTwoFactor(
 	c.log.Debug().
 		Int("status_code", statusCode).
 		Str("challenge_type", string(method)).
-		Strs("challenge_types", exslices.CastToString[string](methods)).
 		Bool("csrf_pre_response_present", preResponseCSRFToken != "").
 		Bool("csrf_rotated", responseCSRFToken != "" && responseCSRFToken != preResponseCSRFToken).
 		Bool("csrf_retained", retainedCSRFToken).
 		Msg("Captured Instagram web two-factor challenge")
 	if err := c.sendInstagramWebTwoFactorMethodCode(ctx, c.webTwoFactor); err != nil {
-		if ctx.Err() != nil || info.EncryptedContext != "" {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		} else if info.EncryptedContext != "" {
 			return nil, err
 		}
 		c.log.Warn().Err(err).Msg("Failed to request Instagram web two-factor SMS")
@@ -486,16 +468,13 @@ func (c *Client) sendInstagramWebTwoFactorMethodCode(ctx context.Context, state 
 func (c *Client) SelectInstagramWebTwoFactorMethod(ctx context.Context, method TwoFactorMethod) (*InstagramWebTwoFactorChallenge, error) {
 	if c == nil {
 		return nil, ErrClientIsNil
-	} else if c.webTwoFactor == nil {
-		return nil, errors.New("instagram web two-factor challenge is not active")
 	}
 	state := c.webTwoFactor
-	if !slices.Contains(state.methods, method) {
+	if state == nil || !slices.Contains(state.methods, method) {
 		return nil, fmt.Errorf("instagram web two-factor challenge doesn't offer %q", method)
 	}
 	previousMethod := state.method
 	state.method = method
-	c.log.Debug().Str("challenge_type", string(method)).Msg("Switching Instagram web two-factor method")
 	if err := c.sendInstagramWebTwoFactorMethodCode(ctx, state); err != nil {
 		state.method = previousMethod
 		return nil, err
@@ -712,9 +691,8 @@ type instagramWebTwoFactorGraphQLVariables struct {
 type instagramWebTwoFactorGraphQLResponse struct {
 	Data *struct {
 		ValidateCode *struct {
-			IsCodeValid  bool   `json:"is_code_valid"`
-			Next         string `json:"next"`
-			ErrorMessage string `json:"error_message"`
+			IsCodeValid bool   `json:"is_code_valid"`
+			Next        string `json:"next"`
 		} `json:"xfb_two_factor_login_validate_code"`
 	} `json:"data"`
 }
@@ -827,19 +805,12 @@ func (c *Client) requestInstagramWebTwoFactorSMS(ctx context.Context, state *ins
 			form,
 			instagramWebLoginResponseClass(result),
 		)
-		err = fmt.Errorf("instagram web two-factor SMS request failed: %w", requestErr)
-		if message := result.errorMessage(); parseErr == nil && message != "" {
-			return &InstagramWebTwoFactorError{Err: err, Message: message}
-		}
-		return err
+		return fmt.Errorf("instagram web two-factor SMS request failed: %w", requestErr)
 	} else if response == nil {
 		return errors.New("instagram web two-factor SMS request returned no response")
 	} else if parseErr != nil {
 		return fmt.Errorf("failed to parse Instagram web two-factor SMS response: %w", parseErr)
 	} else if !strings.EqualFold(result.Status, "ok") || result.TwoFactorInfo.Identifier == "" {
-		if message := result.errorMessage(); message != "" {
-			return &InstagramWebTwoFactorError{Err: errInstagramWebTwoFactorSMSNotSent, Message: message}
-		}
 		return errInstagramWebTwoFactorSMSNotSent
 	}
 	state.identifier = result.TwoFactorInfo.Identifier
@@ -851,16 +822,12 @@ func instagramWebTwoFactorSMSWasRejected(result instagramWebLoginResponse) bool 
 }
 
 func (c *Client) rejectedInstagramWebTwoFactor(ctx context.Context, result instagramWebLoginResponse) (*InstagramWebTwoFactorChallenge, error) {
-	err := ErrInstagramWebTwoFactorCodeRejected
 	if instagramWebTwoFactorSMSWasRejected(result) {
-		err = errInstagramWebTwoFactorSMSRejected
+		return nil, errInstagramWebTwoFactorSMSRejected
 	} else if instagramWebChallengeRequired(result) {
 		return c.startInstagramWebCheckpoint(ctx, result)
 	}
-	if message := result.errorMessage(); message != "" {
-		return nil, &InstagramWebTwoFactorError{Err: err, Message: message}
-	}
-	return nil, err
+	return nil, ErrInstagramWebTwoFactorCodeRejected
 }
 
 func (c *Client) completeInstagramWebTwoFactorLegacy(
@@ -922,40 +889,11 @@ func (c *Client) completeInstagramWebTwoFactorLegacy(
 	return nil, nil
 }
 
-type instagramWebTwoFactorSendCodeVariables struct {
-	Challenge          TwoFactorMethod `json:"challenge"`
-	EncryptedContext   string          `json:"encryptedContext"`
-	MaskedContactPoint string          `json:"maskedContactPoint"`
-}
-
-type instagramWebTwoFactorSendCodeResponse struct {
-	Data struct {
-		SendNotification struct {
-			IsSuccess    bool   `json:"is_success"`
-			ErrorMessage string `json:"error_message"`
-		} `json:"xfb_two_step_verification_send_notification"`
-	} `json:"data"`
-}
-
-func parseInstagramWebTwoFactorSendCodeResponse(body []byte) error {
-	var result instagramWebTwoFactorSendCodeResponse
-	if err := json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(body), httpclient.AntiJSPrefix), &result); err != nil {
-		return fmt.Errorf("failed to parse Instagram web verification response: %w", err)
-	} else if sent := result.Data.SendNotification; !sent.IsSuccess {
-		err = errors.New("instagram could not send a web verification code")
-		if sent.ErrorMessage != "" {
-			return &InstagramWebTwoFactorError{Err: err, Message: sent.ErrorMessage}
-		}
-		return err
-	}
-	return nil
-}
-
 func (c *Client) sendInstagramWebTwoFactorCode(ctx context.Context, state *instagramWebTwoFactorState) error {
-	variables, err := json.Marshal(instagramWebTwoFactorSendCodeVariables{
-		Challenge:          state.method,
-		EncryptedContext:   state.encryptedContext,
-		MaskedContactPoint: state.maskedContactPoint(),
+	variables, err := json.Marshal(map[string]string{
+		"challenge":          string(state.method),
+		"encryptedContext":   state.encryptedContext,
+		"maskedContactPoint": state.maskedContactPoint(),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to marshal Instagram web verification request: %w", err)
@@ -972,7 +910,15 @@ func (c *Client) sendInstagramWebTwoFactorCode(ctx context.Context, state *insta
 	if err != nil {
 		return fmt.Errorf("failed to request an Instagram web verification code: %w", err)
 	}
-	return parseInstagramWebTwoFactorSendCodeResponse(body)
+	body = bytes.TrimPrefix(bytes.TrimSpace(body), httpclient.AntiJSPrefix)
+	result := gjson.GetBytes(body, "data.xfb_two_step_verification_send_notification")
+	if result.Get("is_success").Type != gjson.True {
+		if message := result.Get("error_message").String(); message != "" {
+			return fmt.Errorf("instagram could not send a web verification code: %s", message)
+		}
+		return errors.New("instagram could not send a web verification code")
+	}
+	return nil
 }
 
 func (c *Client) completeInstagramWebTwoFactorEncrypted(
@@ -1033,10 +979,7 @@ func (c *Client) completeInstagramWebTwoFactorEncrypted(
 	} else if result.Data == nil || result.Data.ValidateCode == nil {
 		return nil, ErrInstagramWebTwoFactorCodeRejected
 	} else if !result.Data.ValidateCode.IsCodeValid {
-		return c.rejectedInstagramWebTwoFactor(ctx, instagramWebLoginResponse{
-			RedirectURL: result.Data.ValidateCode.Next,
-			Message:     result.Data.ValidateCode.ErrorMessage,
-		})
+		return c.rejectedInstagramWebTwoFactor(ctx, instagramWebLoginResponse{RedirectURL: result.Data.ValidateCode.Next})
 	}
 	return nil, nil
 }
