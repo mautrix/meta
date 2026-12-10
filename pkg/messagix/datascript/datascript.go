@@ -21,9 +21,13 @@ const (
 	cursorRegister = 2
 )
 
+// procedure is a native stored procedure. params has one letter per parameter from its signature
+// in the APK: i and l are the native app's two integer types (i holds flags, enums and counters, l
+// holds IDs and timestamps), d is a double and s is a string. Upper case means the parameter is
+// declared non-null.
 type procedure struct {
-	table string
-	args  int
+	table  string
+	params string
 }
 
 type call struct {
@@ -162,13 +166,13 @@ func (p *Program) call(args, frame, stack []any) {
 		p.Procedures = append(p.Procedures, id)
 	}
 	if id == upsertSequenceID {
-		if resolved := resolve(acceptsSequence, frame, stack, args[1:]); resolved != nil {
+		if resolved := sequenceProcedure.resolve(frame, stack, args[1:]); resolved != nil {
 			p.SequenceIDs = append(p.SequenceIDs, resolved[0].(int64))
 		} else {
 			p.Unresolved = append(p.Unresolved, id)
 		}
 	} else if proc, ok := procedures[id]; ok {
-		if resolved := resolve(proc.accepts, frame, stack, args[1:]); resolved != nil {
+		if resolved := proc.resolve(frame, stack, args[1:]); resolved != nil {
 			p.calls = append(p.calls, call{procedure: proc, args: resolved})
 		} else {
 			p.Unresolved = append(p.Unresolved, id)
@@ -179,8 +183,9 @@ func (p *Program) call(args, frame, stack []any) {
 }
 
 // resolve finds a call's arguments: its literals, optionally after the pushed arguments, or the
-// register-aware stack for calls whose arguments the client computes.
-func resolve(accepts func([]any) bool, frame, stack, literals []any) []any {
+// register-aware stack for calls whose arguments the client computes. The first layout that
+// matches the procedure's signature wins.
+func (p procedure) resolve(frame, stack, literals []any) []any {
 	reversed := slices.Clone(literals)
 	slices.Reverse(reversed)
 	candidates := [][]any{reversed}
@@ -196,28 +201,11 @@ func resolve(accepts func([]any) bool, frame, stack, literals []any) []any {
 		candidates = append(candidates, slices.Concat(stack, reversed))
 	}
 	for _, args := range candidates {
-		if accepts(args) {
+		if p.accepts(args) {
 			return args
 		}
 	}
 	return nil
-}
-
-func acceptsSequence(args []any) bool {
-	if len(args) != 3 {
-		return false
-	}
-	_, ok := args[0].(int64)
-	return ok && !slices.ContainsFunc(args, isPlaceholder)
-}
-
-func isPlaceholder(arg any) bool {
-	switch arg.(type) {
-	case Register, computed:
-		return true
-	default:
-		return false
-	}
 }
 
 func nthArgument(args []*dsthrift.Value, n int) *dsthrift.Value {

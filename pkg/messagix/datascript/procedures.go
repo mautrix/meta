@@ -1,38 +1,41 @@
 package datascript
 
-// procedures maps the native app's stored procedure IDs to the LS table each one fills. Arguments
-// go to fields by their dsindex tag. The IDs and argument counts come from the procedure
-// definitions bundled in the Messenger Android APK (assets/dsp/p<ID>.p).
+// procedures maps the native app's stored procedure IDs to the LS table each one fills and the
+// procedure's parameter signature. Arguments go to fields by their dsindex tag. The IDs and
+// signatures come from the procedure definitions bundled in the Messenger Android APK
+// (assets/dsp/p<ID>.p).
 var procedures = map[int64]procedure{
-	3023504024173126418: {"LSAddParticipantIdToGroupThread", 15},
-	3956355437963515130: {"LSAddPollForThread", 6},
-	2783075892626142474: {"LSAddPollOption", 6},
-	4857479583405294769: {"LSAddPollVoteV2", 8},
-	1461194400516639864: {"LSDeleteReaction", 4},
-	3069495610480938632: {"LSDeleteThenInsertMessage", 114},
-	2275647257772559518: {"LSDeleteThenInsertThread", 155},
-	3359666221412214536: {"LSEditMessage", 4},
-	4147255676518826227: {"LSInsertAttachmentCta", 17},
-	2917688784008883606: {"LSInsertBlobAttachment", 71},
-	6463377555038233225: {"LSInsertMessage", 114},
-	7082282369694001792: {"LSInsertNewMessageRange", 10},
-	5653738655297979203: {"LSInsertStickerAttachment", 32},
-	916629532986275010:  {"LSInsertXmaAttachment", 185},
-	6453022648990516789: {"LSMarkThreadRead", 2},
-	5090402288599111008: {"LSRemovePollVoteV2", 8},
-	6481229864284224212: {"LSSyncUpdateThreadName", 3},
-	6102960217929134773: {"LSUpdateOrInsertEditMessageHistory", 5},
-	1280134780369209123: {"LSUpdatePollAdminMessageSummary", 6},
-	5361594616878292729: {"LSUpdateReadReceipt", 4},
-	1480049142559881569: {"LSUpdateThreadMuteSetting", 2},
-	7013937780402676578: {"LSUpsertMessage", 114},
-	4772419172153834837: {"LSUpsertReaction", 11},
-	6194368960597285075: {"LSVerifyThreadExists", 8},
+	3023504024173126418: {"LSAddParticipantIdToGroupThread", "LLLLLsisLIsIIiL"},
+	3956355437963515130: {"LSAddPollForThread", "LLSLIi"},
+	2783075892626142474: {"LSAddPollOption", "LLSLLl"},
+	4857479583405294769: {"LSAddPollVoteV2", "LLLLILSI"},
+	1461194400516639864: {"LSDeleteReaction", "LSLs"},
+	3069495610480938632: {"LSDeleteThenInsertMessage", "ssILILLlSSLlsIIIsILIIIIlsssssiiisslslsliissssilssiiiIissiILLssIisssIsslillliiIlililIlIssiiIIsssIslIssssIslllissiii"},
+	2275647257772559518: {"LSDeleteThenInsertThread", "LLsssiILIISslLlLLLIIiIlssslsslllliLIsssllssssilsLsisisisIIIisslLilIssslIlIsislllsLsisilliLLdiiIsilllIIssiiliillillllislilllsIIillssssssiilsLllIliiiLLlLliii"},
+	3359666221412214536: {"LSEditMessage", "SISI"},
+	4147255676518826227: {"LSInsertAttachmentCta", "ISLLISSSsssisiill"},
+	2917688784008883606: {"LSInsertBlobAttachment", "slIsslsssslslsiilssslslIsisiILIIsLSsSIiisssslLiissslississsssliisissidI"},
+	6463377555038233225: {"LSInsertMessage", "ssILILLlSSLlsIIIsILIIIIlsssssiiisslslsliissssilssiiiIissiILLssIisssIsslillliiIlililIlIssiiIIsssIslIssssIslllissiii"},
+	7082282369694001792: {"LSInsertNewMessageRange", "LLLSSLLIIs"},
+	5653738655297979203: {"LSInsertStickerAttachment", "sslssslsliisIsLIsLSSssllLilllssI"},
+	916629532986275010:  {"LSInsertXmaAttachment", "islIsslssslsliilssslIsisiLIIsLSsSiillisssisissisissisisisslsssiiisssslissssLlsssilssisssllssisssllssisssliiiissssssslssslssslliiiilsssssisssllisssiisiisssssilsssssssillisssiIiiisssssslI"},
+	6453022648990516789: {"LSMarkThreadRead", "LL"},
+	5090402288599111008: {"LSRemovePollVoteV2", "LLLLILSI"},
+	6481229864284224212: {"LSSyncUpdateThreadName", "SLs"},
+	6102960217929134773: {"LSUpdateOrInsertEditMessageHistory", "SLLsI"},
+	1280134780369209123: {"LSUpdatePollAdminMessageSummary", "LLSLIS"},
+	5361594616878292729: {"LSUpdateReadReceipt", "LLLL"},
+	1480049142559881569: {"LSUpdateThreadMuteSetting", "LL"},
+	7013937780402676578: {"LSUpsertMessage", "ssILILLlSSLlsIIIsILIIIIlsssssiiisslslsliissssilssiiiIissiILLssIisssIsslillliiIlililIlIssiiIIsssIslIssssIslllissiii"},
+	4772419172153834837: {"LSUpsertReaction", "LLSLSIilisl"},
+	6194368960597285075: {"LSVerifyThreadExists", "LISLIIIi"},
 }
 
 // upsertSequenceID is upsertSequenceId(last_applied_mailbox_sequence_id, ...), the native
 // counterpart of web's LSUpsertSequenceId. Its first argument is the shared mailbox sequence ID.
 const upsertSequenceID = 6334942944517215230
+
+var sequenceProcedure = procedure{params: "Lli"}
 
 // ignoredProcedures are calls that only update client bookkeeping the bridge never reads. A push
 // with any other unmapped procedure isn't complete.

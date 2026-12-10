@@ -9,30 +9,20 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 )
 
-type fieldInfo struct {
-	index int
-	kind  reflect.Kind
-}
-
 var argumentFields sync.Map
 
-// fieldsByArgument maps a native argument position to the struct field with that dsindex tag.
-func fieldsByArgument(typ reflect.Type) map[int]fieldInfo {
+// fieldsByArgument maps a native argument position to the index of the struct field with that
+// dsindex tag.
+func fieldsByArgument(typ reflect.Type) map[int]int {
 	if cached, ok := argumentFields.Load(typ); ok {
-		return cached.(map[int]fieldInfo)
+		return cached.(map[int]int)
 	}
-	fields := make(map[int]fieldInfo)
+	fields := make(map[int]int)
 	for i := range typ.NumField() {
-		field := typ.Field(i)
-		pos, err := strconv.Atoi(field.Tag.Get("dsindex"))
-		if err != nil {
-			continue
+		pos, err := strconv.Atoi(typ.Field(i).Tag.Get("dsindex"))
+		if err == nil {
+			fields[pos] = i
 		}
-		kind := field.Type.Kind()
-		if kind == reflect.Pointer {
-			kind = field.Type.Elem().Kind()
-		}
-		fields[pos] = fieldInfo{index: i, kind: kind}
 	}
 	argumentFields.Store(typ, fields)
 	return fields
@@ -48,35 +38,45 @@ func rowType(tableName string) reflect.Type {
 	return field.Type.Elem().Elem()
 }
 
-// accepts checks that args has the procedure's argument count and that every argument a table
-// field reads has a type that field can hold.
+// accepts checks args against the procedure's signature. A register never fills a parameter, and
+// a computed value only fills one that no table field reads.
 func (p procedure) accepts(args []any) bool {
-	if len(args) != p.args {
+	if len(args) != len(p.params) {
 		return false
 	}
-	typ := rowType(p.table)
-	if typ == nil {
-		return false
+	var fields map[int]int
+	if typ := rowType(p.table); typ != nil {
+		fields = fieldsByArgument(typ)
 	}
-	fields := fieldsByArgument(typ)
 	for i, arg := range args {
-		field, mapped := fields[i]
-		switch arg.(type) {
-		case Register:
+		if _, ok := arg.(computed); ok {
+			if _, mapped := fields[i]; mapped || fields == nil {
+				return false
+			}
+		} else if !paramAccepts(p.params[i], arg) {
 			return false
-		case computed:
-			if mapped {
-				return false
-			}
-		default:
-			if mapped && !kindAccepts(field.kind, arg) {
-				return false
-			}
 		}
 	}
 	return true
 }
 
+func paramAccepts(param byte, arg any) bool {
+	switch arg.(type) {
+	case nil:
+		return param >= 'a'
+	case int64:
+		return param|0x20 == 'i' || param|0x20 == 'l'
+	case float64:
+		return param|0x20 == 'd'
+	case string:
+		return param|0x20 == 's'
+	default:
+		return false
+	}
+}
+
+// kindAccepts reports whether a field of the given kind can hold arg. Some native string
+// parameters land on fields web sends as integers; setField skips those values.
 func kindAccepts(kind reflect.Kind, arg any) bool {
 	switch arg.(type) {
 	case nil:
@@ -102,6 +102,9 @@ func setField(field reflect.Value, val any) {
 		ptr := reflect.New(field.Type().Elem())
 		setField(ptr.Elem(), val)
 		field.Set(ptr)
+		return
+	}
+	if !kindAccepts(field.Kind(), val) {
 		return
 	}
 	switch typed := val.(type) {
@@ -146,7 +149,7 @@ func (p *Program) Table() (tbl *table.LSTable, rows int) {
 		row := reflect.New(list.Type().Elem().Elem())
 		for pos, field := range fieldsByArgument(row.Elem().Type()) {
 			if pos < len(call.args) && call.args[pos] != nil {
-				setField(row.Elem().Field(field.index), call.args[pos])
+				setField(row.Elem().Field(field), call.args[pos])
 			}
 		}
 		list.Set(reflect.Append(list, row))
