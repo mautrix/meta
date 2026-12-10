@@ -156,6 +156,12 @@ func (c *HTTPClient) SendInstagramRUploadRequest(ctx context.Context, media *Mer
 	return parseRUploadResponse(body, err)
 }
 
+func (c *HTTPClient) SendInstagramAppRUploadRequest(ctx context.Context, reqURL string, h http.Header, data []byte) (*http.Response, int64, error) {
+	resp, body, err := c.makeRequestOnce(ctx, c.uploadClient(), reqURL, http.MethodPost, h, data, types.NONE)
+	mediaID, err := parseRUploadResponse(body, err)
+	return resp, mediaID, err
+}
+
 func parseRUploadResponse(body []byte, err error) (int64, error) {
 	if err != nil {
 		var errResp struct {

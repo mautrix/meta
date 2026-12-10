@@ -21,9 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +33,6 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
-	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
@@ -327,14 +324,21 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID s
 	return items, olderCursor, nil
 }
 
-func (c *Client) makeNativeSignedRequest(ctx context.Context, session *types.InstagramNativeSession, path string, payload map[string]any) ([]byte, error) {
-	payload["_uid"] = session.UserID
-	payload["_uuid"] = session.Device.DeviceID
-	payloadJSON, err := json.Marshal(payload)
+type nativeUserIDs struct {
+	UID  string `json:"_uid"`
+	UUID string `json:"_uuid"`
+}
+
+func newNativeUserIDs(session *types.InstagramNativeSession) nativeUserIDs {
+	return nativeUserIDs{UID: session.UserID, UUID: session.Device.DeviceID}
+}
+
+func (c *Client) makeNativeSignedRequest(ctx context.Context, path string, payload any) ([]byte, error) {
+	body, err := signedBody(payload)
 	if err != nil {
 		return nil, err
 	}
-	return c.makeNativePostRequest(ctx, path, "signed_body=SIGNATURE."+url.QueryEscape(string(payloadJSON)))
+	return c.makeNativePostRequest(ctx, path, string(body))
 }
 
 func (c *Client) makeNativePostRequest(ctx context.Context, path, body string) ([]byte, error) {
@@ -643,43 +647,39 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 		return nil, ErrNativeSessionMissing
 	}
 	path := "direct_v2/threads/broadcast/raven_attachment/"
-	kind := "image"
 	if req.Video {
 		path += "?video=1"
-		kind = "video"
 	}
 	viewMode := "once"
-	uploadViewMode := "0"
 	if req.Replayable {
 		viewMode = "replayable"
-		uploadViewMode = "1"
 	}
-	attachmentFBID, err := c.uploadNativeMedia(ctx, req.ClientContext, "messenger_"+kind, req.Data, req.MimeType, map[string]string{
-		kind + "_type":              "FILE_ATTACHMENT",
-		"ig_raven_metadata":         "{}",
-		"ephemeral_media_view_mode": uploadViewMode,
-	})
+	attachmentFBID, err := c.uploadRavenMedia(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	threadIDs, _ := json.Marshal([]string{req.ThreadID})
-	body, err := c.makeNativeSignedRequest(ctx, session, path, map[string]any{
-		"upload_id":       req.ClientContext,
-		"device_id":       session.Device.AndroidDeviceID,
-		"client_context":  req.ClientContext,
-		"mutation_token":  req.ClientContext,
-		"thread_ids":      string(threadIDs),
-		"view_mode":       viewMode,
-		"attachment_fbid": attachmentFBID,
-		"configure_mode":  "2",
-		"source_type":     "4",
-		"device": map[string]any{
-			"manufacturer":    "Google",
-			"model":           "Pixel 8 Pro",
-			"android_version": 34,
-			"android_release": useragent.IGAndroidOSVersion,
+	threadIDs, err := json.Marshal([]string{req.ThreadID})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal raven thread IDs: %w", err)
+	}
+	body, err := c.makeNativeSignedRequest(ctx, path, &ravenConfigurePayload{
+		nativeUserIDs:  newNativeUserIDs(session),
+		AttachmentFBID: attachmentFBID,
+		ClientContext:  req.ClientContext,
+		ConfigureMode:  "2",
+		Device: nativeDeviceInfo{
+			AndroidRelease: useragent.IGAndroidOSVersion,
+			AndroidVersion: useragent.IGAndroidSDKVersion,
+			Manufacturer:   useragent.IGAndroidManufacturer,
+			Model:          useragent.IGAndroidModel,
 		},
-		"extra": map[string]any{"source_width": req.Width, "source_height": req.Height},
+		DeviceID:      session.Device.AndroidDeviceID,
+		Extra:         ravenExtra{SourceHeight: req.Height, SourceWidth: req.Width},
+		MutationToken: req.ClientContext,
+		SourceType:    "4",
+		ThreadIDs:     string(threadIDs),
+		UploadID:      req.ClientContext,
+		ViewMode:      viewMode,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to send raven media: %w", err)
@@ -698,35 +698,33 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 	}
 	uploadID := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	var namespace, path, itemType string
-	headers := map[string]string{}
+	h := c.instagramAccountManagerHeaders()
+	h.Set("x-fb-friendly-name", "undefined:media-upload")
 	switch {
 	case req.IsVoice:
 		namespace, path, itemType = "messenger_audio", "voice_attachment/", "voice_media"
-		headers["audio_type"] = "FILE_ATTACHMENT"
 	case !req.IsFile && strings.HasPrefix(req.MimeType, "video/"):
 		namespace, path, itemType = "messenger_video", "video_attachment/", "media"
-		headers["video_type"] = "FILE_ATTACHMENT"
 	case !req.IsFile && strings.HasPrefix(req.MimeType, "image/"):
 		namespace, path, itemType = "messenger_image", "photo_attachment/", "media"
-		headers["image_type"] = "FILE_ATTACHMENT"
-		headers["X-Instagram-Rupload-Params"] = `{"is_optimistic_upload":"true"}`
+		h.Set("X-Instagram-Rupload-Params", `{"is_optimistic_upload":"true"}`)
 		if req.MimeType == "image/gif" {
 			itemType = "animated_media"
 		}
 	default:
 		namespace, path, itemType = "messenger_file", "file_attachment/", "media"
-		headers["file_type"] = "FILE_ATTACHMENT"
-		headers["x-entity-name"] = strings.Map(func(r rune) rune {
+		h.Set("x-entity-name", strings.Map(func(r rune) rune {
 			if r < ' ' || r == 0x7f {
 				return -1
 			}
 			return r
-		}, req.FileName)
+		}, req.FileName))
 	}
-	attachmentFBID, err := c.uploadNativeMedia(ctx, uploadID, namespace, req.Data, req.MimeType, headers)
+	mediaID, err := c.uploadNativeMedia(ctx, uploadID, namespace, req.Data, req.MimeType, h)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to upload media: %w", err)
 	}
+	attachmentFBID := strconv.FormatInt(mediaID, 10)
 	var replyCC, replyAction, replyItemID, replyType string
 	if req.ReplyTo != nil {
 		replyCC, replyAction, replyItemID, replyType = req.ReplyTo.ClientContext, "long_press", req.ReplyTo.ItemID, req.ReplyTo.ItemType
@@ -815,31 +813,24 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 	return &slidetypes.SendMediaResponse{Message: msg}, nil
 }
 
-func (c *Client) uploadNativeMedia(ctx context.Context, uploadID, namespace string, data []byte, mimeType string, extraHeaders map[string]string) (string, error) {
-	entityName := fmt.Sprintf("%s_0_%d", uploadID, int32(rand.Uint32()))
-	headers := c.instagramAccountManagerHeaders()
-	headers.Set("content-type", "application/octet-stream")
-	headers.Set("x-fb-friendly-name", "undefined:media-upload")
-	headers.Set("x-entity-name", entityName)
-	headers.Set("x-entity-length", strconv.Itoa(len(data)))
-	headers.Set("x-entity-type", mimeType)
-	headers.Set("offset", "0")
-	for key, value := range extraHeaders {
-		headers.Set(key, value)
+func (c *Client) uploadRavenMedia(ctx context.Context, req *directtypes.SendRavenRequest) (string, error) {
+	namespace := "messenger_image"
+	if req.Video {
+		namespace = "messenger_video"
 	}
-	resp, body, err := c.http.MakeUploadRequest(ctx, "https://rupload.facebook.com/"+namespace+"/"+entityName, headers, data)
+	viewMode := "0"
+	if req.Replayable {
+		viewMode = "1"
+	}
+	h := c.instagramAccountManagerHeaders()
+	h.Set("x-fb-friendly-name", "undefined:media-upload")
+	h.Set("ig_raven_metadata", "{}")
+	h.Set("ephemeral_media_view_mode", viewMode)
+	mediaID, err := c.uploadNativeMedia(ctx, req.ClientContext, namespace, req.Data, req.MimeType, h)
 	if err != nil {
-		c.checkResponseError(err)
-		return "", fmt.Errorf("failed to upload media: %w", err)
+		return "", fmt.Errorf("failed to upload raven media: %w", err)
 	}
-	c.updateNativeSession(ctx, resp)
-	var result httpclient.RUploadResponse
-	if err = json.Unmarshal(body, &result); err != nil {
-		return "", fmt.Errorf("failed to parse upload response: %w", err)
-	} else if result.MediaID == 0 {
-		return "", errors.New("upload response has no media ID")
-	}
-	return strconv.FormatInt(result.MediaID, 10), nil
+	return strconv.FormatInt(mediaID, 10), nil
 }
 
 func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string, replay bool) error {
@@ -851,10 +842,47 @@ func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string
 	if replay {
 		action = "item_replayed"
 	}
-	_, err := c.makeNativeSignedRequest(ctx, session, "direct_v2/visual_threads/"+threadID+"/"+action+"/", map[string]any{
-		"item_ids": "[" + itemID + "]",
+	itemIDs, err := json.Marshal([]json.Number{json.Number(itemID)})
+	if err != nil {
+		return fmt.Errorf("failed to marshal item IDs: %w", err)
+	}
+	_, err = c.makeNativeSignedRequest(ctx, "direct_v2/visual_threads/"+threadID+"/"+action+"/", &visualItemSeenPayload{
+		nativeUserIDs: newNativeUserIDs(session),
+		ItemIDs:       string(itemIDs),
 	})
 	return err
+}
+
+type visualItemSeenPayload struct {
+	nativeUserIDs
+	ItemIDs string `json:"item_ids"`
+}
+
+type ravenConfigurePayload struct {
+	nativeUserIDs
+	AttachmentFBID string           `json:"attachment_fbid"`
+	ClientContext  string           `json:"client_context"`
+	ConfigureMode  string           `json:"configure_mode"`
+	Device         nativeDeviceInfo `json:"device"`
+	DeviceID       string           `json:"device_id"`
+	Extra          ravenExtra       `json:"extra"`
+	MutationToken  string           `json:"mutation_token"`
+	SourceType     string           `json:"source_type"`
+	ThreadIDs      string           `json:"thread_ids"`
+	UploadID       string           `json:"upload_id"`
+	ViewMode       string           `json:"view_mode"`
+}
+
+type nativeDeviceInfo struct {
+	AndroidRelease string      `json:"android_release"`
+	AndroidVersion json.Number `json:"android_version"`
+	Manufacturer   string      `json:"manufacturer"`
+	Model          string      `json:"model"`
+}
+
+type ravenExtra struct {
+	SourceHeight int `json:"source_height"`
+	SourceWidth  int `json:"source_width"`
 }
 
 func (c *Client) makeNativeMutation(ctx context.Context, docName, rootFieldName string, variables any) error {
@@ -949,12 +977,13 @@ func (c *Client) CreateNativeGroupThread(ctx context.Context, clientContext stri
 	if err != nil {
 		return nil, err
 	}
-	body, err := c.makeNativeSignedRequest(ctx, session, "direct_v2/create_group_thread/", map[string]any{
-		"recipient_users":       string(userIDsJSON),
-		"client_context":        clientContext,
-		"is_partnership_folder": "false",
-		"entry_point":           "unknown",
-		"creation_method":       "unknown",
+	body, err := c.makeNativeSignedRequest(ctx, "direct_v2/create_group_thread/", &createGroupThreadPayload{
+		nativeUserIDs:       newNativeUserIDs(session),
+		ClientContext:       clientContext,
+		CreationMethod:      "unknown",
+		EntryPoint:          "unknown",
+		IsPartnershipFolder: "false",
+		RecipientUsers:      string(userIDsJSON),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create group thread: %w", err)
@@ -974,18 +1003,37 @@ func (c *Client) SetNativeUserBlocked(ctx context.Context, userID string, blocke
 		return ErrNativeSessionMissing
 	}
 	path := "friendships/unblock/" + userID + "/"
-	payload := map[string]any{
-		"user_id":           userID,
-		"container_module":  "ThreadDetailsPrivacyAndSafetyFragment",
-		"client_request_id": uuid.NewString(),
+	payload := &blockUserPayload{
+		nativeUserIDs:   newNativeUserIDs(session),
+		ClientRequestID: uuid.NewString(),
+		ContainerModule: "ThreadDetailsPrivacyAndSafetyFragment",
+		UserID:          userID,
 	}
 	if blocked {
 		path = "friendships/block/" + userID + "/"
-		payload["surface"] = payload["container_module"]
-		payload["is_auto_block_enabled"] = "false"
+		payload.IsAutoBlockEnabled = "false"
+		payload.Surface = payload.ContainerModule
 	}
-	_, err := c.makeNativeSignedRequest(ctx, session, path, payload)
+	_, err := c.makeNativeSignedRequest(ctx, path, payload)
 	return err
+}
+
+type createGroupThreadPayload struct {
+	nativeUserIDs
+	ClientContext       string `json:"client_context"`
+	CreationMethod      string `json:"creation_method"`
+	EntryPoint          string `json:"entry_point"`
+	IsPartnershipFolder string `json:"is_partnership_folder"`
+	RecipientUsers      string `json:"recipient_users"`
+}
+
+type blockUserPayload struct {
+	nativeUserIDs
+	ClientRequestID    string `json:"client_request_id"`
+	ContainerModule    string `json:"container_module"`
+	IsAutoBlockEnabled string `json:"is_auto_block_enabled,omitempty"`
+	Surface            string `json:"surface,omitempty"`
+	UserID             string `json:"user_id"`
 }
 
 func (c *Client) SearchNativeRecipients(ctx context.Context, query string) (*slidetypes.SearchResponse, error) {

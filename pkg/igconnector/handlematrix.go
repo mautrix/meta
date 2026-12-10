@@ -28,6 +28,7 @@ import (
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/ptr"
 	"go.mau.fi/util/variationselector"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -604,14 +605,19 @@ func (ic *IGClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridge
 
 func (ic *IGClient) HandleMatrixViewLimitedMedia(ctx context.Context, msg *bridgev2.MatrixViewLimitedMedia) error {
 	msgMeta, ok := msg.Message.Metadata.(*metaid.MessageMetadata)
-	if !ok || msgMeta.IGItemID == "" || msg.Content.Type != "count" || msg.Content.Count < 1 || msg.Content.Count > msgMeta.ViewLimit {
-		return bridgev2.ErrUnsupportedViewLimitedType
+	if !ok || msgMeta.IGItemID == "" || msgMeta.ViewLimit == 0 {
+		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Message isn't view-limited media"))
+	} else if msg.Content.Type != "count" || msg.Content.Count < 1 || msg.Content.Count > msgMeta.ViewLimit {
+		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("View count must be between 1 and %d", msgMeta.ViewLimit))
 	}
 	meta, err := ic.ensureIGID(ctx, msg.Portal)
-	if err != nil {
-		return err
+	if err == nil {
+		err = ic.Client.MarkVisualItemSeen(ctx, meta.IGThreadID, msgMeta.IGItemID, msg.Content.Count < msgMeta.ViewLimit)
 	}
-	return wrapInstagramError(ic.Client.MarkVisualItemSeen(ctx, meta.IGThreadID, msgMeta.IGItemID, msg.Content.Count < msgMeta.ViewLimit))
+	if err != nil {
+		return wrapInstagramRespError(err)
+	}
+	return nil
 }
 
 func (ic *IGClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.MatrixDeleteChat) error {
