@@ -1,11 +1,11 @@
 package connector
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
 
-	"go.mau.fi/util/l10n"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -84,7 +84,7 @@ var cmdResetHistory = &commands.FullHandler{
 func getHistoryClient(ce *commands.Event) *MetaClient {
 	logins := ce.User.GetUserLogins()
 	slices.SortFunc(logins, func(a, b *bridgev2.UserLogin) int {
-		return strings.Compare(string(a.ID), string(b.ID))
+		return cmp.Compare(a.ID, b.ID)
 	})
 	if defaultLogin := ce.User.GetDefaultLogin(); defaultLogin != nil {
 		logins = append([]*bridgev2.UserLogin{defaultLogin}, logins...)
@@ -143,16 +143,16 @@ func fnRestoreHistory(ce *commands.Event) {
 		ce.Reply("No encrypted chat history backup found")
 	case step.StepID == historyRecoveryCodeStepID && option == historyOptionRestore:
 		ce.Reply("Your encrypted chat history is protected with a recovery code. Use `$cmdprefix restore-history <recovery code>` instead.")
-	case step.Instructions.Key == msgStepHistoryRestoreBusyInstructions.Message().Key:
+	case step.Instructions.Key == msgStepHistoryRestoreBusyInstructions.Key():
 		ce.Reply("Encrypted chat history is already being restored")
-	case step.Instructions.Key == msgStepHistoryUnconfirmedInstructions.Message().Key:
+	case step.Instructions.Key == msgStepHistoryUnconfirmedInstructions.Key():
 		ce.Reply("Messenger hasn't confirmed the history setup yet. Try again later, or use `$cmdprefix reset-history` to start over.")
-	case step.Instructions.Key == msgStepHistoryPINWrongInstructions.Render(l10n.Params{"attempts": 1}).Key:
+	case step.Instructions.Key == msgStepHistoryPINWrongInstructions.Key():
 		message, _, _ := strings.Cut(step.Instructions.String(), "\n\n")
 		ce.Reply("%s", message)
-	case step.Instructions.Key == msgStepHistoryRecoveryCodeInvalidInstructions.Message().Key:
+	case step.Instructions.Key == msgStepHistoryRecoveryCodeInvalidInstructions.Key():
 		ce.Reply("Enter your six-digit PIN or 40-character recovery code")
-	case step.Instructions.Key == msgStepHistoryRecoveryCodeFailedInstructions.Message().Key:
+	case step.Instructions.Key == msgStepHistoryRecoveryCodeFailedInstructions.Key():
 		ce.Reply("Couldn't restore encrypted chat history with that recovery code. Check the code and try again.")
 	default:
 		ce.Reply("Failed to restore encrypted chat history, try again later")
