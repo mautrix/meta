@@ -514,11 +514,27 @@ type editItemVariables struct {
 	Body               slidetypes.SensitiveString `json:"body"`
 }
 
-func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *directtypes.ItemRef, text string) error {
+func makeNativeMutation[T any](ctx context.Context, c *Client, docName, rootFieldName string, variables any) (resp T, err error) {
 	if !c.HasNativeSession() {
-		return ErrNativeSessionMissing
+		err = ErrNativeSessionMissing
+		return
 	}
-	body, err := c.makeIGraphQLRequest(ctx, "IGDirectEditMessageMutationPando", "direct_edit_message", &editItemVariables{
+	body, err := c.makeIGraphQLRequest(ctx, docName, rootFieldName, variables)
+	if err != nil {
+		return
+	}
+	var wrappedResp graphql.Response[T]
+	if err = json.Unmarshal(body, &wrappedResp); err != nil {
+		err = fmt.Errorf("failed to unmarshal %T: %w", resp, err)
+		return
+	}
+	return wrappedResp.Data, wrappedResp.AsError()
+}
+
+func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *directtypes.ItemRef, text string) error {
+	resp, err := makeNativeMutation[struct {
+		Edited bool `json:"direct_edit_message"`
+	}](ctx, c, "IGDirectEditMessageMutationPando", "direct_edit_message", &editItemVariables{
 		OfflineThreadingID: target.ClientContext,
 		IGThreadIGID:       threadID,
 		TargetItemID:       target.ItemID,
@@ -526,15 +542,7 @@ func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *di
 	})
 	if err != nil {
 		return fmt.Errorf("failed to edit message: %w", err)
-	}
-	var resp graphql.Response[struct {
-		Edited bool `json:"direct_edit_message"`
-	}]
-	if err = json.Unmarshal(body, &resp); err != nil {
-		return fmt.Errorf("failed to parse edit response: %w", err)
-	} else if err = resp.AsError(); err != nil {
-		return err
-	} else if !resp.Data.Edited {
+	} else if !resp.Edited {
 		return errors.New("edit response wasn't true")
 	}
 	return nil
@@ -556,25 +564,16 @@ type itemSeenVariables struct {
 }
 
 func (c *Client) MarkNativeItemSeen(ctx context.Context, threadID, itemID string) error {
-	if !c.HasNativeSession() {
-		return ErrNativeSessionMissing
-	}
 	var vars itemSeenVariables
 	vars.Metadata.OfflineThreadingID = strconv.FormatInt(methods.GenerateEpochID(), 10)
 	vars.Metadata.IGThreadIGID = threadID
 	vars.Data.ItemID = itemID
-	body, err := c.makeIGraphQLRequest(ctx, "IGDirectItemSeenMutation", "xig_direct_item_seen", &vars)
+	resp, err := makeNativeMutation[struct {
+		Seen bool `json:"xig_direct_item_seen"`
+	}](ctx, c, "IGDirectItemSeenMutation", "xig_direct_item_seen", &vars)
 	if err != nil {
 		return fmt.Errorf("failed to mark item seen: %w", err)
-	}
-	var resp graphql.Response[struct {
-		Seen bool `json:"xig_direct_item_seen"`
-	}]
-	if err = json.Unmarshal(body, &resp); err != nil {
-		return fmt.Errorf("failed to parse item seen response: %w", err)
-	} else if err = resp.AsError(); err != nil {
-		return err
-	} else if !resp.Data.Seen {
+	} else if !resp.Seen {
 		return errors.New("item seen response wasn't true")
 	}
 	return nil
