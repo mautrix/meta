@@ -41,12 +41,10 @@ type InboxResponse struct {
 	Viewer       *User              `json:"viewer"`
 	SeqID        int64              `json:"seq_id"`
 	SnapshotAtMS jsontime.UnixMilli `json:"snapshot_at_ms"`
-	Status       string             `json:"status"`
 }
 
 type ThreadResponse struct {
 	Thread *Thread `json:"thread"`
-	Status string  `json:"status"`
 }
 
 type Thread struct {
@@ -65,14 +63,8 @@ type Thread struct {
 	Spam               bool                  `json:"spam"`
 	MarkedAsUnread     bool                  `json:"marked_as_unread"`
 	Nicknames          []slidetypes.Nickname `json:"nicknames"`
-	ThreadImage        *struct {
-		ImageVersions2 struct {
-			Candidates []struct {
-				URL string `json:"url"`
-			} `json:"candidates"`
-		} `json:"image_versions2"`
-	} `json:"thread_image"`
-	LastSeenAt map[string]*struct {
+	ThreadImage        *Media                `json:"thread_image"`
+	LastSeenAt         map[string]*struct {
 		CreatedAt jsontime.UnixMicroString `json:"created_at"`
 	} `json:"last_seen_at"`
 	Items        []*Item `json:"items"`
@@ -93,6 +85,30 @@ type User struct {
 }
 
 func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.ThreadInfo {
+	info := thread.ToSlideInfo(viewer)
+	if len(thread.Items) == 0 {
+		return info
+	}
+	messages, err := ItemsToSlide(ctx, thread.Items, thread.UserFBIDs(viewer), viewer.InteropMessagingUserFBID, thread.OlderCursor())
+	if err != nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Str("thread_id", thread.ThreadID).Msg("Leaving native thread preview messages to backfill")
+		return info
+	}
+	info.SlideMessages = messages
+	return info
+}
+
+func (thread *Thread) UserFBIDs(viewer *User) map[int64]int64 {
+	fbids := map[int64]int64{viewer.PK: viewer.InteropMessagingUserFBID}
+	for _, user := range slices.Concat(thread.Users, thread.LeftUsers) {
+		if user != nil {
+			fbids[user.PK] = user.InteropMessagingUserFBID
+		}
+	}
+	return fbids
+}
+
+func (thread *Thread) ToSlideInfo(viewer *User) *slidetypes.ThreadInfo {
 	info := &slidetypes.ThreadInfo{
 		ID:             thread.ThreadV2ID,
 		ThreadFBID:     thread.ThreadV2ID,
@@ -100,7 +116,7 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 		ThreadKey:      thread.MessagingThreadKey,
 		IsGroup:        thread.IsGroup,
 		ThreadTitle:    thread.ThreadTitle,
-		Viewer:         viewer.toSlide(),
+		Viewer:         viewer.ToSlide(),
 		IsMuted:        thread.Muted,
 		IsPin:          thread.IsPin,
 		MarkedAsUnread: thread.MarkedAsUnread,
@@ -116,23 +132,21 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 	} else if thread.Pending {
 		info.SystemFolder = "PENDING"
 	}
-	fbids := map[int64]int64{viewer.PK: viewer.InteropMessagingUserFBID}
 	info.Users = make([]*slidetypes.User, 0, len(thread.Users))
 	for _, user := range thread.Users {
 		if user != nil {
-			info.Users = append(info.Users, user.toSlide())
-			fbids[user.PK] = user.InteropMessagingUserFBID
+			info.Users = append(info.Users, user.ToSlide())
 		}
 	}
 	for _, user := range thread.LeftUsers {
 		if user != nil {
-			info.LeftUsers = append(info.LeftUsers, user.toSlide())
-			fbids[user.PK] = user.InteropMessagingUserFBID
+			info.LeftUsers = append(info.LeftUsers, user.ToSlide())
 		}
 	}
 	if thread.IsGroup && thread.AdminUserIDs != nil {
 		info.AdminUserIDs = exslices.CastFunc(thread.AdminUserIDs, json.Number.String)
 	}
+	fbids := thread.UserFBIDs(viewer)
 	for pk, seen := range thread.LastSeenAt {
 		userPK, _ := strconv.ParseInt(pk, 10, 64)
 		if fbid := fbids[userPK]; fbid != 0 && seen != nil {
@@ -142,31 +156,6 @@ func (thread *Thread) ToSlide(ctx context.Context, viewer *User) *slidetypes.Thr
 			})
 		}
 	}
-	if len(thread.Items) == 0 {
-		return info
-	}
-	messages := &slidetypes.SlideMessages{}
-	for _, item := range thread.Items {
-		if item.Ignored() {
-			continue
-		}
-		msg := item.ToSlide(fbids, viewer.InteropMessagingUserFBID)
-		if msg == nil || msg.SenderFBID == 0 {
-			zerolog.Ctx(ctx).Warn().
-				Str("thread_id", thread.ThreadID).
-				Str("item_type", item.ItemType).
-				Str("message_id", item.MessageID).
-				Int64("ig_user_id", item.UserID).
-				Msg("Native thread preview has an item without a message ID or a known sender, leaving its messages to backfill")
-			return info
-		}
-		messages.Edges = append(messages.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
-	}
-	if cursor := thread.OlderCursor(); cursor != "" {
-		messages.PageInfo.EndCursor = cursor
-		messages.PageInfo.HasNextPage = true
-	}
-	info.SlideMessages = messages
 	return info
 }
 
@@ -220,7 +209,7 @@ func (pi *PandoInbox) Parse() (threads []*Thread, olderCursor string, err error)
 	return threads, olderCursor, nil
 }
 
-func (user *User) toSlide() *slidetypes.User {
+func (user *User) ToSlide() *slidetypes.User {
 	pk := strconv.FormatInt(user.PK, 10)
 	slideUser := &slidetypes.User{
 		ID:                       pk,

@@ -210,23 +210,41 @@ const (
 	NativeDeltaThreadMute       = "deltaThreadMuteSettings"
 	NativeDeltaNonPersisted     = "deltaNonPersistedPayload"
 	NativeDeltaNoOp             = "deltaNoOp"
-	NativePatchDeltaNewMessage  = "deltaNewMessage"
 )
 
 type NativePatchEvent struct {
 	DeltaType      string
 	PatchDeltaType string
 	Event          string
-	Ops            []NativePatchOp
+	Ops            []PatchOp
 }
 
-type NativePatchOp struct {
+type PatchOp struct {
 	Op    string          `json:"op"`
 	Path  string          `json:"path"`
 	Value json.RawMessage `json:"value"`
 }
 
+func (op *PatchOp) UnmarshalJSON(data []byte) error {
+	type rawPatchOp PatchOp
+	if err := json.Unmarshal(data, (*rawPatchOp)(op)); err != nil {
+		return err
+	}
+	op.Value = unwrapJSONString(op.Value)
+	return nil
+}
+
 func (*NativePatchEvent) isDeltaEvent() {}
+
+func (evt *NativePatchEvent) AddsItem() bool {
+	switch evt.PatchDeltaType {
+	case "deltaNewMessage", "deltaNewRavenMessage", "deltaGenieMessage", "deltaAdminTextMessage",
+		"deltaThreadName", "deltaParticipantsAddedToGroupThread", "deltaParticipantLeftGroupThread":
+		return true
+	default:
+		return false
+	}
+}
 
 func unwrapJSONString(data json.RawMessage) json.RawMessage {
 	var str string
@@ -258,9 +276,6 @@ func parseNativePatch(deltaType string, data []byte) (DeltaEvent, error) {
 		return evt, nil
 	} else if err := json.Unmarshal(patch.Data, &evt.Ops); err != nil {
 		return nil, err
-	}
-	for i := range evt.Ops {
-		evt.Ops[i].Value = unwrapJSONString(evt.Ops[i].Value)
 	}
 	return evt, nil
 }
