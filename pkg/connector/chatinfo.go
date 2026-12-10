@@ -140,6 +140,11 @@ func (m *MetaClient) makeMinimalChatInfo(threadID int64, threadType table.Thread
 			event.EventUnstablePollResponse: powerDefault,
 		}}
 	}
+	if threadType == table.ENCRYPTED_OVER_WA_ONE_TO_ONE {
+		members.PowerLevels = &bridgev2.PowerLevelOverrides{Events: map[event.Type]int{
+			event.StateBeeperDisappearingTimer: powerDefault,
+		}}
+	}
 
 	roomType := database.RoomTypeDefault
 	if threadType == table.FOLDER {

@@ -26,7 +26,6 @@ var (
 	msgFieldRetryOptionRetry        = L.Define("login.field.instagram.retry.option.retry_loading_inbox", "Retry loading inbox")
 
 	msgStepCredentialsInstructions              = L.Define("login.step.instagram.credentials.instructions", "Enter your Instagram email or username and password.")
-	msgStepCredentialsExpiredInstructions       = L.Define("login.step.instagram.credentials_expired.instructions", "This Instagram login session expired. Start the login again.")
 	msgStepCredentialsMissingInstructions       = L.Define("login.step.instagram.credentials_missing.instructions", "Enter both your Instagram email or username and password.")
 	msgStepCredentialsRetryInstructions         = L.Define("login.step.instagram.credentials_retry.instructions", "The request did not complete on this device. Please try again.")
 	msgStepCredentialsLoginRejectedInstructions = L.Define("login.step.instagram.credentials_login_rejected.instructions", "Instagram couldn't sign you in. Check your account in Instagram before trying again.")

@@ -445,6 +445,25 @@ func instagramLoginSubmissionErrorDiagnostic(err error) (kind, detail string) {
 	return "other", ""
 }
 
+func CredentialsStep(platform types.Platform) *bridgev2.LoginStep {
+	b := Browser{profile: browserProfile(platform)}
+	return b.credentialsStep()
+}
+
+func (b *Browser) credentialsStep() *bridgev2.LoginStep {
+	return &bridgev2.LoginStep{
+		Type:         bridgev2.LoginStepTypeUserInput,
+		StepID:       b.stepID("email_password"),
+		Instructions: b.stepInstructions("", b.profile.credentialsInstruction),
+		UserInputParams: &bridgev2.LoginUserInputParams{
+			Fields: []bridgev2.LoginInputDataField{
+				{ID: "username", Name: msgFieldUsernameName.Message(), Type: bridgev2.LoginInputFieldTypeUsername, AutofillDomain: b.profile.autofillDomain},
+				{ID: "password", Name: msgFieldPasswordName.Message(), Type: bridgev2.LoginInputFieldTypePassword, AutofillDomain: b.profile.autofillDomain},
+			},
+		},
+	}
+}
+
 func (b *Browser) stepID(name string) string {
 	return b.profile.stepIDPrefix + "." + name
 }
@@ -1393,17 +1412,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		username := userInput["username"]
 		password := userInput["password"]
 		if username == "" || password == "" {
-			step = &bridgev2.LoginStep{
-				Type:         bridgev2.LoginStepTypeUserInput,
-				StepID:       b.stepID("email_password"),
-				Instructions: b.stepInstructions("", b.profile.credentialsInstruction),
-				UserInputParams: &bridgev2.LoginUserInputParams{
-					Fields: []bridgev2.LoginInputDataField{
-						{ID: "username", Name: msgFieldUsernameName.Message(), Type: bridgev2.LoginInputFieldTypeUsername, AutofillDomain: b.profile.autofillDomain},
-						{ID: "password", Name: msgFieldPasswordName.Message(), Type: bridgev2.LoginInputFieldTypePassword, AutofillDomain: b.profile.autofillDomain},
-					},
-				},
-			}
+			step = b.credentialsStep()
 			break
 		}
 

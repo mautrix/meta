@@ -378,7 +378,7 @@ func (conn *nativeMailboxConn) open(ctx context.Context, s *dgw.Socket, step *na
 		InitPayload:  dgw.MarshalLightspeedRequest(requestID, conn.userID, "", payload),
 		LogName:      "native mailbox " + step.name,
 		FrameHandler: handler,
-		OnClose: func() {
+		OnClose: func(dgw.EndOfDataReason) {
 			close(step.closed)
 			if step.onClose != nil {
 				step.onClose()

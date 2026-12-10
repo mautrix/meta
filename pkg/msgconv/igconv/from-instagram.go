@@ -303,8 +303,13 @@ func (mc *MessageConverter) wrapMedia(
 	index int,
 	params mediadl.ReuploadParams,
 ) *bridgev2.ConvertedMessagePart {
+	partID := networkid.PartID(fmt.Sprintf("%s-%d", strings.ReplaceAll(typeName, " ", ""), index))
+	if index == 0 {
+		partID = ""
+	}
 	if params.URL == "" {
 		return &bridgev2.ConvertedMessagePart{
+			ID:   partID,
 			Type: event.EventMessage,
 			Content: &event.MessageEventContent{
 				MsgType: event.MsgNotice,
@@ -318,17 +323,14 @@ func (mc *MessageConverter) wrapMedia(
 		params.RefreshMeta = &mediadl.MediaRefreshMeta{}
 	}
 	params.RefreshMeta.PartIndex = index
-
-	partID := networkid.PartID(fmt.Sprintf("%s-%d", strings.ReplaceAll(typeName, " ", ""), index))
-	if index == 0 {
-		partID = ""
-	}
 	ctx = context.WithValue(ctx, mediadl.ContextKeyPartID, partID)
 
 	res, err := mediadl.ReuploadFileToMatrix(ctx, params)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to reupload attachment")
-		return errorToNotice(err, typeName, params)
+		notice := errorToNotice(err, typeName, params)
+		notice.ID = partID
+		return notice
 	}
 	res.ID = partID
 	return res
