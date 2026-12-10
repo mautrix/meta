@@ -449,7 +449,7 @@ func (m *MetaNativeLogin) selectWebTwoFactorMethod(ctx context.Context, method i
 			return nil, loginerrors.AccountSuspended
 		}
 		m.User.Log.Warn().Err(err).Str("challenge_type", string(method)).Msg("Failed to switch Instagram web two-factor method")
-		return instagramWebTwoFactorStep(m.webTwoFactor, instagramWebTwoFactorSendFailedInstructions(err)), nil
+		return instagramWebTwoFactorStep(m.webTwoFactor, instagramWebTwoFactorSendFailedInstructions(m.webTwoFactor, err)), nil
 	}
 	m.webTwoFactor = challenge
 	return instagramWebTwoFactorStep(challenge, l10n.Message{}), nil
@@ -464,14 +464,16 @@ func (m *MetaNativeLogin) startWebChallenge(ctx context.Context, challenge *inst
 		return m.continueWebAuthPlatform(ctx, nil)
 	}
 	if challenge.SendError != nil {
-		return instagramWebTwoFactorStep(challenge, instagramWebTwoFactorSendFailedInstructions(challenge.SendError)), nil
+		return instagramWebTwoFactorStep(challenge, instagramWebTwoFactorSendFailedInstructions(challenge, challenge.SendError)), nil
 	}
 	return instagramWebTwoFactorStep(challenge, l10n.Message{}), nil
 }
 
-func instagramWebTwoFactorSendFailedInstructions(err error) l10n.Message {
+func instagramWebTwoFactorSendFailedInstructions(challenge *instameow.InstagramWebTwoFactorChallenge, err error) l10n.Message {
 	if igErr, ok := errors.AsType[*instameow.InstagramWebTwoFactorError](err); ok {
 		return l10n.Unlocalized(igErr.Message)
+	} else if len(challenge.Methods) < 2 {
+		return l10n.Message{}
 	}
 	return msgStepTwoFactorSendFailedInstructions.Message()
 }
