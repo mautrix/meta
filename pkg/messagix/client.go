@@ -88,7 +88,6 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 		canSendMessages:       exsync.NewEvent(),
 		socketSyncWaiters:     exsync.NewMap[int64, chan *PublishResponseData](),
 		nativeMailboxEnabled:  cfg.NativeMailbox,
-		nativeMailbox:         nativeMailboxState{bump: make(chan struct{}, 1)},
 	}
 	cli.configs = httpclient.NewConfigs(cli)
 	cli.http = httpclient.NewHTTPClient(cli, cli.configs, cfg.ClientSettings)

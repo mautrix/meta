@@ -62,18 +62,8 @@ type nativeMailboxState struct {
 	cursor     string
 	sentinel   string
 	requestID  atomic.Uint32
-	bumpSeen   atomic.Bool
-	bump       chan struct{}
 	pushLock   sync.Mutex
 	pushes     map[int64]bool
-}
-
-func (s *nativeMailboxState) noteSequenceBump() {
-	s.bumpSeen.Store(true)
-	select {
-	case s.bump <- struct{}{}:
-	default:
-	}
 }
 
 func (s *nativeMailboxState) claim(ctx context.Context) bool {
@@ -263,17 +253,10 @@ func (c *Client) nativeMailboxConn() *nativeMailboxConn {
 
 func (c *Client) runNativeMailbox(ctx context.Context) {
 	conn := c.nativeMailboxConn()
-	if conn == nil || !c.nativeMailbox.claim(ctx) {
+	if conn == nil || !c.configs.MessengerOpenWrite || !c.nativeMailbox.claim(ctx) {
 		return
 	}
 	defer c.nativeMailbox.release(ctx)
-	if !c.configs.MessengerOpenWrite && !c.nativeMailbox.bumpSeen.Load() {
-		select {
-		case <-c.nativeMailbox.bump:
-		case <-ctx.Done():
-			return
-		}
-	}
 	c.nativeMailbox.runLock.Lock()
 	defer c.nativeMailbox.runLock.Unlock()
 	if ctx.Err() != nil {

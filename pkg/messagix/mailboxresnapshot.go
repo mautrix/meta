@@ -106,7 +106,6 @@ func filterTableThreads(tbl *table.LSTable, threads map[int64]struct{}) {
 }
 
 func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTable) {
-	c.nativeMailbox.noteSequenceBump()
 	if c.mailboxResnapshot.isEcho(tbl) {
 		zerolog.Ctx(ctx).Debug().Msg("Ignoring mailbox sequence bump caused by resubscribing")
 	} else if c.nativeMailbox.active() {
