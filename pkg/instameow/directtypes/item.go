@@ -17,6 +17,7 @@
 package directtypes
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,9 +26,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
 )
 
 type Item struct {
@@ -59,17 +62,9 @@ type MentionedEntity struct {
 }
 
 type Media struct {
-	MediaType      int `json:"media_type"`
-	ImageVersions2 *struct {
-		Candidates []*Version `json:"candidates"`
-	} `json:"image_versions2"`
-	VideoVersions []*Version `json:"video_versions"`
-}
-
-type Version struct {
-	URL    string `json:"url"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
+	MediaType      int                       `json:"media_type"`
+	ImageVersions2 responses.ImageVersions2  `json:"image_versions2"`
+	VideoVersions  []responses.VideoVersions `json:"video_versions"`
 }
 
 type VisualMedia struct {
@@ -132,6 +127,35 @@ func ItemUserPKs(items []*Item) []int64 {
 		}
 	}
 	return pks
+}
+
+var (
+	ErrNoNativeConversion = errors.New("item type has no native conversion")
+	ErrUnresolvedSender   = errors.New("item sender isn't resolved")
+)
+
+func ItemsToSlide(
+	ctx context.Context, items []*Item, userFBIDs map[int64]int64, viewerFBID int64, olderCursor string,
+) (*slidetypes.SlideMessages, error) {
+	out := &slidetypes.SlideMessages{}
+	for _, item := range items {
+		if _, ok := userFBIDs[item.UserID]; !ok && !item.IsSentByViewer {
+			return nil, fmt.Errorf("%w (user %d in %s item %s)", ErrUnresolvedSender, item.UserID, item.ItemType, item.MessageID)
+		}
+		msg := item.ToSlide(userFBIDs, viewerFBID)
+		if msg == nil && item.MessageID != "" {
+			return nil, fmt.Errorf("%w (%s item %s)", ErrNoNativeConversion, item.ItemType, item.MessageID)
+		} else if msg == nil {
+			zerolog.Ctx(ctx).Warn().Str("item_type", item.ItemType).Msg("Skipping native item without a message ID")
+			continue
+		}
+		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
+	}
+	if len(items) > 0 {
+		out.PageInfo.EndCursor = olderCursor
+		out.PageInfo.HasNextPage = olderCursor != ""
+	}
+	return out, nil
 }
 
 func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetypes.Message {
@@ -227,18 +251,9 @@ func (media *Media) attachment() *slidetypes.Attachment {
 	if media == nil {
 		return nil
 	}
-	versions := media.VideoVersions
-	if len(versions) == 0 && media.ImageVersions2 != nil {
-		versions = media.ImageVersions2.Candidates
-	}
-	var best *Version
-	for _, v := range versions {
-		if v != nil && v.URL != "" && (best == nil || v.Width*v.Height > best.Width*best.Height) {
-			best = v
-		}
-	}
-	if best == nil {
+	url, width, height := responses.BestURL(media.VideoVersions, media.ImageVersions2)
+	if url == "" {
 		return nil
 	}
-	return &slidetypes.Attachment{AttachmentCDNURL: best.URL, PreviewWidth: best.Width, PreviewHeight: best.Height}
+	return &slidetypes.Attachment{AttachmentCDNURL: url, PreviewWidth: width, PreviewHeight: height}
 }
