@@ -130,7 +130,7 @@ func (ic *IGClient) reconcileNativePoll(
 	for actor, previous := range stored.PollVotes {
 		selection := slices.Clone(data.Votes[actor])
 		for _, optionID := range previous.OptionIDs {
-			if slices.ContainsFunc(poll.Options, func(option slidetypes.PollOption) bool { return option.ID == optionID && option.Truncated }) {
+			if !slices.ContainsFunc(poll.Options, func(option slidetypes.PollOption) bool { return option.ID == optionID && !option.Truncated }) {
 				selection = append(selection, optionID)
 			}
 		}
