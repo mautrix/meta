@@ -86,9 +86,6 @@ func getHistoryClient(ce *commands.Event) *MetaClient {
 	slices.SortFunc(logins, func(a, b *bridgev2.UserLogin) int {
 		return cmp.Compare(a.ID, b.ID)
 	})
-	if defaultLogin := ce.User.GetDefaultLogin(); defaultLogin != nil {
-		logins = append([]*bridgev2.UserLogin{defaultLogin}, logins...)
-	}
 	for _, login := range logins {
 		if client, ok := login.Client.(*MetaClient); ok && client.LoginMeta.Platform.IsMessenger() && client.Main.Config.E2EEBackfill {
 			return client

@@ -41,8 +41,10 @@ func metaAccountErrorState(err error) (status.BridgeState, bool) {
 	var code status.BridgeStateErrorCode
 	switch {
 	case errors.Is(err, httpclient.ErrChallengeRequired):
+		// Note: this is probably exclusive to instagram
 		code = FBChallengeRequired
 	case errors.Is(err, httpclient.ErrAccountSuspended):
+		// Note: this is probably exclusive to instagram
 		code = FBAccountSuspended
 	case errors.Is(err, httpclient.ErrCheckpointRequired):
 		code = FBCheckpointRequired
