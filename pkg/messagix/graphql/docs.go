@@ -203,6 +203,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		DocID:        "35211594988486314",
 		FriendlyName: "useIGDMarkThreadAsReadValidationMutation",
 	},
+	"PolarisPostActionLoadPostQueryShortcodeQuery": {
+		DocID:        "30469030499366397",
+		FriendlyName: "PolarisPostActionLoadPostQueryShortcodeQuery",
+	},
 	"PolarisProfilePageContentQuery": {
 		DocID:        "26672929172408668",
 		FriendlyName: "PolarisProfilePageContentQuery",
@@ -261,6 +265,11 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "IGDBlockUserDialogOffMsysUnblockMutation",
 		EndpointName: "graphql_query",
 	},
+}
+
+type IGLoadPostByShortcodeGraphQLRequestPayload struct {
+	Shortcode                               string `json:"shortcode"`
+	PolarisLinksInMediaEnabledRelayProvider bool   `json:"__relay_internal__pv__PolarisLinksInMediaEnabledrelayprovider"`
 }
 
 type IGDeleteThreadGraphQLRequestPayload struct {

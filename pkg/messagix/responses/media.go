@@ -2,6 +2,10 @@ package responses
 
 import "encoding/json"
 
+type MediaShortcodeWebInfoQueryResponse struct {
+	MediaWebInfo *FetchMediaResponse `json:"xdt_api__v1__media__shortcode__web_info"`
+}
+
 type FetchMediaResponse struct {
 	Items               []*Items `json:"items,omitempty"`
 	NumResults          int      `json:"num_results,omitempty"`

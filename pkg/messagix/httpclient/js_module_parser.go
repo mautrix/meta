@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/rs/zerolog"
+	"github.com/tidwall/gjson"
 	"golang.org/x/net/html"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
@@ -336,7 +337,12 @@ func (m *ModuleParser) handleModule(data *ModuleEntry) error {
 			return fmt.Errorf("failed to handle bootloader payload: %w", err)
 		}
 	case "HasteSupportData":
-		//m.log.Debug().Bytes("data", data.Data[2]).Msg("Got haste support data")
+		if knob := gjson.GetBytes(data.Data[2], "0.justknobxData.9017.r"); knob.Exists() {
+			m.configs.PostQueryEnabled = knob.Bool()
+		}
+		if gate := gjson.GetBytes(data.Data[2], "0.gkxData.29206.result"); gate.Exists() {
+			m.configs.DirectThreadChainEnabled = gate.Bool()
+		}
 	}
 	return nil
 }

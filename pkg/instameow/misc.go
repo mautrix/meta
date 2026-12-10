@@ -12,6 +12,7 @@ import (
 	"go.mau.fi/util/jsonbytes"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
+	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
@@ -127,6 +128,17 @@ func (c *Client) Logout(ctx context.Context) error {
 func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string) (*responses.FetchMediaResponse, error) {
 	if c == nil {
 		return nil, ErrClientIsNil
+	}
+	if mediaShortcode != "" && c.configs.PostQueryEnabled && !c.configs.DirectThreadChainEnabled && c.GetInstagramNativeSession() == nil {
+		resp, err := makeGraphQLRequest[*responses.MediaShortcodeWebInfoQueryResponse](ctx, c, "PolarisPostActionLoadPostQueryShortcodeQuery", &graphql.IGLoadPostByShortcodeGraphQLRequestPayload{
+			Shortcode: mediaShortcode,
+		}, false)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch the media by shortcode %s: %w", mediaShortcode, err)
+		} else if resp == nil || resp.MediaWebInfo == nil {
+			return nil, fmt.Errorf("no media in response for shortcode %s", mediaShortcode)
+		}
+		return resp.MediaWebInfo, nil
 	}
 	h := c.http.BuildHeaders(true, false)
 	// IG web's PolarisInstajax doesn't send these on REST calls (x-mid only before cookie consent)
