@@ -2518,6 +2518,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 	case StateSuggestedAccountPage:
+		if b.PreviousPageState == StateSuggestedAccountPage {
+			return nil, loginerrors.NoAccountMatch
+		}
 		// "We couldn't find an account matching the login info you entered, but found an
 		// account that closely matches based on your login history". Identifying details of
 		// the account are shown on screen.
