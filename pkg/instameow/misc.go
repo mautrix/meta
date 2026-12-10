@@ -169,7 +169,7 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 }
 
 func (c *Client) fetchNativeMedia(ctx context.Context, mediaID string) (*responses.FetchMediaResponse, error) {
-	body, err := c.makeNativeGetRequest(ctx, "media/"+url.PathEscape(mediaID)+"/info/", "")
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "media/"+url.PathEscape(mediaID)+"/info/", "", nil, types.NONE)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
 	}

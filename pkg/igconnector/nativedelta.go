@@ -22,10 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -47,7 +44,7 @@ type nativeThread struct {
 }
 
 func (ic *IGClient) handleNativeDelta(ctx context.Context, evt *slidetypes.NativePatchEvent) error {
-	if evt.DeltaType == slidetypes.NativeDeltaNoOp && evt.PatchDeltaType == slidetypes.NativePatchDeltaNewMessage {
+	if evt.DeltaType == slidetypes.NativeDeltaNoOp && evt.AddsItem() {
 		ic.resyncNativeRequests(ctx)
 		return nil
 	} else if evt.Event != "patch" {
@@ -67,13 +64,14 @@ func (ic *IGClient) handleNativeDelta(ctx context.Context, evt *slidetypes.Nativ
 }
 
 func (ic *IGClient) handleNativeOp(
-	ctx context.Context, evt *slidetypes.NativePatchEvent, op slidetypes.NativePatchOp,
+	ctx context.Context, evt *slidetypes.NativePatchEvent, op slidetypes.PatchOp,
 ) (bridgev2.EventHandlingResult, error) {
-	var threadID string
+	target := directtypes.ParsePatchPath(op.Path)
+	threadID := target.ThreadID
 	var create func() (networkid.PortalKey, error)
 	var handle func(thread nativeThread) (bridgev2.EventHandlingResult, error)
-	if id, ok := strings.CutPrefix(op.Path, "/direct_v2/inbox/threads/"); ok && !strings.Contains(id, "/") {
-		threadID = id
+	switch target.Kind {
+	case directtypes.PatchTargetThread:
 		switch op.Op {
 		case "remove":
 			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
@@ -83,7 +81,7 @@ func (ic *IGClient) handleNativeOp(
 			var update directtypes.Thread
 			if err := json.Unmarshal(op.Value, &update); err != nil {
 				return ignoreInvalidNativeOp(ctx, err)
-			} else if update.ThreadID != id || update.ThreadV2ID == "" || update.MessagingThreadKey == 0 {
+			} else if update.ThreadID != threadID || update.ThreadV2ID == "" || update.MessagingThreadKey == 0 {
 				zerolog.Ctx(ctx).Debug().Msg("Ignoring native thread replace without a full thread")
 				return bridgev2.EventHandlingResultIgnored, nil
 			}
@@ -96,45 +94,43 @@ func (ic *IGClient) handleNativeOp(
 				return ic.handleNativeThreadUpdate(ctx, thread, evt, &update)
 			}
 		}
-	} else if path, ok := strings.CutPrefix(op.Path, "/direct_v2/threads/"); ok {
-		parts := strings.Split(path, "/")
-		threadID = parts[0]
-		switch {
-		case len(parts) == 3 && parts[1] == "items":
-			itemID := parts[2]
-			switch op.Op {
-			case "add":
-				var item directtypes.Item
-				if err := json.Unmarshal(op.Value, &item); err != nil {
-					return ignoreInvalidNativeOp(ctx, err)
-				} else if item.ClientContext != "" && ic.pendingGroupCreations.Has(item.ClientContext) {
-					zerolog.Ctx(ctx).Debug().
-						Str("offline_threading_id", item.ClientContext).
-						Msg("Ignoring native item for pending group creation")
-					return bridgev2.EventHandlingResultIgnored, nil
-				}
-				create = func() (networkid.PortalKey, error) {
-					return ic.resyncNativeThread(ctx, threadID, "native delta")
-				}
-				handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
-					return ic.handleNativeItem(ctx, thread, evt, &item)
-				}
-			case "remove":
-				handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
-					return ic.handleNativeItemDelete(ctx, thread, itemID)
-				}
-			case "replace":
-				handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
-					return ic.handleNativeEdit(ctx, thread, itemID, op.Value)
-				}
+	case directtypes.PatchTargetItem:
+		switch op.Op {
+		case "add":
+			var item directtypes.Item
+			if err := json.Unmarshal(op.Value, &item); err != nil {
+				return ignoreInvalidNativeOp(ctx, err)
+			} else if item.ClientContext != "" && ic.pendingGroupCreations.Has(item.ClientContext) {
+				zerolog.Ctx(ctx).Debug().
+					Str("offline_threading_id", item.ClientContext).
+					Msg("Ignoring native item for pending group creation")
+				return bridgev2.EventHandlingResultIgnored, nil
 			}
-		case len(parts) == 6 && parts[1] == "items" && parts[3] == "reactions" && parts[4] == "likes":
-			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
-				return ic.handleNativeReaction(ctx, thread, parts[2], parts[5], op.Op == "remove", op.Value)
+			create = func() (networkid.PortalKey, error) {
+				return ic.resyncNativeThread(ctx, threadID, "native delta")
 			}
-		case len(parts) == 4 && parts[1] == "participants" && parts[3] == "has_seen" && op.Op == "replace":
 			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
-				return ic.handleNativeSeen(ctx, thread, parts[2], op.Value)
+				return ic.handleNativeItem(ctx, thread, evt, &item)
+			}
+		case "remove":
+			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
+				return ic.handleNativeItemDelete(ctx, thread, target.ItemID)
+			}
+		case "replace":
+			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
+				return ic.handleNativeEdit(ctx, thread, target.ItemID, op.Value)
+			}
+		}
+	case directtypes.PatchTargetReaction:
+		if target.UserPK != 0 {
+			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
+				return ic.handleNativeReaction(ctx, thread, target.ItemID, target.UserPK, op.Op == "remove", op.Value)
+			}
+		}
+	case directtypes.PatchTargetSeen:
+		if op.Op == "replace" {
+			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
+				return ic.handleNativeSeen(ctx, thread, target.UserPK, op.Value)
 			}
 		}
 	}
@@ -230,17 +226,17 @@ func (ic *IGClient) handleNativeItem(
 	if item.Ignored() {
 		return bridgev2.EventHandlingResultIgnored, nil
 	} else if item.ItemType != "action_log" {
-		fbids, err := ic.resolveNativeUsers(ctx, directtypes.ItemUserPKs([]*directtypes.Item{item}))
-		if err != nil {
+		items := []*directtypes.Item{item}
+		fbids := map[int64]int64{}
+		if err := ic.resolveNativeUsers(ctx, fbids, directtypes.ItemUserPKs(items), directtypes.ItemPollVoterPKs(items)); err != nil {
 			return bridgev2.EventHandlingResult{}, err
 		}
-		ic.resolveNativePollVoters(ctx, fbids, directtypes.ItemPollVoterPKs([]*directtypes.Item{item}))
 		if msg := item.ToSlide(fbids, metaid.ParseUserLoginID(ic.UserLogin.ID)); msg != nil && (msg.SenderFBID != 0 || msg.SenderIGID != 0) {
 			if item.ItemID != "" {
 				ic.recentNativeItems.Push(item.ItemID, msg.ID)
 			}
-			if _, ok := msg.Content.Content.(*slidetypes.MessageContentPoll); ok {
-				return ic.UserLogin.QueueRemoteEvent(ic.wrapNativePoll(thread.portalKey, msg)), nil
+			if poll, ok := msg.Content.Content.(*slidetypes.MessageContentPoll); ok {
+				return ic.handleNativePoll(ctx, thread.portalKey, msg, poll)
 			}
 			wrapped := ic.wrapMessage(thread.portalKey, msg)
 			wrapped.TransactionID = networkid.TransactionID(item.ClientContext)
@@ -250,7 +246,7 @@ func (ic *IGClient) handleNativeItem(
 			Str("item_type", item.ItemType).
 			Int64("ig_user_id", item.UserID).
 			Msg("Failed to convert native item, resyncing thread")
-	} else if slices.ContainsFunc(evt.Ops, isNativeThreadReplace) || slices.ContainsFunc(evt.Ops, func(op slidetypes.NativePatchOp) bool {
+	} else if slices.ContainsFunc(evt.Ops, isNativeThreadReplace) || slices.ContainsFunc(evt.Ops, func(op slidetypes.PatchOp) bool {
 		return isNativeReactionOp(op, thread.id)
 	}) {
 		return bridgev2.EventHandlingResultIgnored, nil
@@ -270,25 +266,25 @@ func (ic *IGClient) resyncNativeDeltaThread(ctx context.Context, thread nativeTh
 	return bridgev2.EventHandlingResultSuccess, err
 }
 
-func isNativeThreadReplace(op slidetypes.NativePatchOp) bool {
-	id, ok := strings.CutPrefix(op.Path, "/direct_v2/inbox/threads/")
-	return ok && op.Op == "replace" && !strings.Contains(id, "/")
+func isNativeThreadReplace(op slidetypes.PatchOp) bool {
+	return op.Op == "replace" && directtypes.ParsePatchPath(op.Path).Kind == directtypes.PatchTargetThread
 }
 
-func isNativeReactionOp(op slidetypes.NativePatchOp, threadID string) bool {
-	return strings.HasPrefix(op.Path, "/direct_v2/threads/"+threadID+"/items/") && strings.Contains(op.Path, "/reactions/")
+func isNativeReactionOp(op slidetypes.PatchOp, threadID string) bool {
+	target := directtypes.ParsePatchPath(op.Path)
+	return target.Kind == directtypes.PatchTargetReaction && target.ThreadID == threadID
 }
 
 func (ic *IGClient) findNativeItemMessageID(ctx context.Context, portalKey networkid.PortalKey, itemID string) (string, error) {
 	if msgID, _ := ic.recentNativeItems.Get(itemID); msgID != "" {
 		return msgID, nil
 	}
-	parsed, ok := new(big.Int).SetString(itemID, 10)
+	ts, ok := directtypes.ItemIDTime(itemID)
 	if !ok {
 		zerolog.Ctx(ctx).Warn().Str("item_id", itemID).Msg("Invalid native item ID")
 		return "", nil
 	}
-	ts := time.UnixMicro(parsed.Rsh(parsed, 64).Int64()).Truncate(time.Millisecond)
+	ts = ts.Truncate(time.Millisecond)
 	parts, err := ic.Main.Bridge.DB.Message.GetMessagesBetweenTimeQuery(ctx, portalKey, ts.Add(-time.Millisecond), ts)
 	if err != nil {
 		return "", err
@@ -350,9 +346,8 @@ func (ic *IGClient) handleNativeEdit(ctx context.Context, thread nativeThread, i
 }
 
 func (ic *IGClient) handleNativeReaction(
-	ctx context.Context, thread nativeThread, itemID, rawSenderPK string, remove bool, value json.RawMessage,
+	ctx context.Context, thread nativeThread, itemID string, senderPK int64, remove bool, value json.RawMessage,
 ) (bridgev2.EventHandlingResult, error) {
-	senderPK, _ := strconv.ParseInt(rawSenderPK, 10, 64)
 	sender, err := ic.resolveNativeUser(ctx, senderPK)
 	if err != nil || sender == 0 {
 		return bridgev2.EventHandlingResultIgnored, err
@@ -384,7 +379,7 @@ func (ic *IGClient) handleNativeReaction(
 	}), nil
 }
 
-func (ic *IGClient) handleNativeSeen(ctx context.Context, thread nativeThread, rawUserPK string, value json.RawMessage) (bridgev2.EventHandlingResult, error) {
+func (ic *IGClient) handleNativeSeen(ctx context.Context, thread nativeThread, userPK int64, value json.RawMessage) (bridgev2.EventHandlingResult, error) {
 	var seen struct {
 		CreatedAt jsontime.UnixMicro `json:"created_at"`
 	}
@@ -394,7 +389,6 @@ func (ic *IGClient) handleNativeSeen(ctx context.Context, thread nativeThread, r
 		zerolog.Ctx(ctx).Debug().Msg("Ignoring native seen marker without a timestamp")
 		return bridgev2.EventHandlingResultIgnored, nil
 	}
-	userPK, _ := strconv.ParseInt(rawUserPK, 10, 64)
 	sender, err := ic.resolveNativeUser(ctx, userPK)
 	if err != nil || sender == 0 {
 		return bridgev2.EventHandlingResultIgnored, err
@@ -433,10 +427,10 @@ func (ic *IGClient) handleNativeThreadUpdate(
 	}
 }
 
-func findNativeActionLog(ops []slidetypes.NativePatchOp) *directtypes.Item {
+func findNativeActionLog(ops []slidetypes.PatchOp) *directtypes.Item {
 	for _, op := range ops {
 		var item directtypes.Item
-		if op.Op == "add" && strings.Contains(op.Path, "/items/") &&
+		if op.Op == "add" && directtypes.ParsePatchPath(op.Path).Kind == directtypes.PatchTargetItem &&
 			json.Unmarshal(op.Value, &item) == nil && item.ItemType == "action_log" {
 			return &item
 		}
@@ -445,6 +439,7 @@ func findNativeActionLog(ops []slidetypes.NativePatchOp) *directtypes.Item {
 }
 
 func (ic *IGClient) resolveNativeUser(ctx context.Context, pk int64) (int64, error) {
-	fbids, err := ic.resolveNativeUsers(ctx, []int64{pk})
+	fbids := map[int64]int64{}
+	err := ic.resolveNativeUsers(ctx, fbids, []int64{pk}, nil)
 	return fbids[pk], err
 }

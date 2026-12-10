@@ -32,54 +32,69 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/instameow/weburl"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
+func (c *Client) makeNativeRequest(
+	ctx context.Context, method, path, query string, body []byte, contentType types.ContentType,
+) (*http.Response, []byte, error) {
+	reqURL := instagramMobileAPIBase + path
+	if query != "" {
+		reqURL += "?" + query
+	}
+	resp, respBody, err := c.http.MakeRequest(ctx, reqURL, method, c.nativeAPIHeaders(path), body, contentType)
+	if err != nil {
+		c.checkResponseError(err)
+		return resp, respBody, err
+	}
+	c.updateNativeSession(ctx, resp)
+	var status struct {
+		Status string `json:"status"`
+	}
+	if err = json.Unmarshal(respBody, &status); err != nil {
+		return resp, respBody, fmt.Errorf("failed to parse response status: %w", err)
+	} else if status.Status != "ok" {
+		return resp, respBody, fmt.Errorf("unexpected response status %q", status.Status)
+	}
+	return resp, respBody, nil
+}
+
 func (c *Client) fetchInbox(ctx context.Context, folder, fetchReason string) (*directtypes.InboxResponse, error) {
-	path := "direct_v2/" + folder + "/"
-	query := orderedQuery(
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/"+folder+"/", orderedQuery(
 		"include_old_mrs", "false",
 		"igd_request_log_tracking_id", uuid.NewString(),
 		"thread_message_limit", "5",
 		"limit", "15",
 		"fetch_reason", fetchReason,
-	)
-	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	), nil, types.NONE)
 	if err != nil {
-		c.checkResponseError(err)
 		return nil, fmt.Errorf("failed to fetch inbox: %w", err)
 	}
-	c.updateNativeSession(ctx, resp)
 	var inbox directtypes.InboxResponse
 	if err = json.Unmarshal(body, &inbox); err != nil {
 		return nil, fmt.Errorf("failed to parse inbox response: %w", err)
-	} else if inbox.Status != "ok" {
-		return nil, fmt.Errorf("unexpected inbox response status %q", inbox.Status)
 	}
 	return &inbox, nil
 }
 
 func (c *Client) FetchNativeThread(ctx context.Context, threadID string) (*directtypes.Thread, error) {
-	path := "direct_v2/threads/" + threadID + "/"
-	query := orderedQuery(
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/threads/"+threadID+"/", orderedQuery(
 		"limit", "20",
 		"visual_message_return_type", "unseen",
 		"igd_request_log_tracking_id", uuid.NewString(),
-	)
-	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	), nil, types.NONE)
 	if err != nil {
-		c.checkResponseError(err)
 		return nil, fmt.Errorf("failed to fetch thread: %w", err)
 	}
-	c.updateNativeSession(ctx, resp)
 	var thread directtypes.ThreadResponse
 	if err = json.Unmarshal(body, &thread); err != nil {
 		return nil, fmt.Errorf("failed to parse thread response: %w", err)
-	} else if thread.Status != "ok" || thread.Thread == nil {
-		return nil, fmt.Errorf("unexpected thread response status %q", thread.Status)
+	} else if thread.Thread == nil {
+		return nil, errors.New("thread missing from response")
 	}
 	return thread.Thread, nil
 }
@@ -221,7 +236,7 @@ func (c *Client) FetchNativeInboxPage(
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return list, fmt.Errorf("failed to parse inbox page: %w", err)
 	} else if err = resp.AsError(); err != nil {
-		return list, err
+		return list, fmt.Errorf("inbox page returned an error: %w", err)
 	} else if resp.Data.Inbox == nil {
 		return list, errors.New("inbox missing from response")
 	}
@@ -233,23 +248,22 @@ func (c *Client) FetchNativeInboxPage(
 }
 
 func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes.User, error) {
-	path := "users/" + igid + "/info/"
-	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	if !c.HasNativeSession() {
+		return nil, ErrNativeSessionMissing
+	}
+	resp, body, err := c.makeNativeRequest(ctx, http.MethodGet, "users/"+igid+"/info/", "", nil, types.NONE)
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("%w: %s", ErrNativeUserNotFound, igid)
 	} else if err != nil {
-		c.checkResponseError(err)
 		return nil, fmt.Errorf("failed to fetch user %s: %w", igid, err)
 	}
-	c.updateNativeSession(ctx, resp)
 	var user struct {
-		User   *directtypes.User `json:"user"`
-		Status string            `json:"status"`
+		User *directtypes.User `json:"user"`
 	}
 	if err = json.Unmarshal(body, &user); err != nil {
 		return nil, fmt.Errorf("failed to parse user response: %w", err)
-	} else if user.Status != "ok" || user.User == nil {
-		return nil, fmt.Errorf("unexpected user response status %q", user.Status)
+	} else if user.User == nil {
+		return nil, errors.New("user missing from response")
 	}
 	return user.User, nil
 }
@@ -307,7 +321,7 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID s
 	if err = json.Unmarshal(body, &resp); err != nil {
 		return nil, "", fmt.Errorf("failed to parse thread page: %w", err)
 	} else if err = resp.AsError(); err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("thread page returned an error: %w", err)
 	} else if resp.Data.Thread == nil || resp.Data.Thread.PaginatedMessageList == nil {
 		return nil, "", errors.New("message list missing from thread page")
 	}
@@ -338,48 +352,14 @@ func (c *Client) makeNativeSignedRequest(ctx context.Context, path string, paylo
 	if err != nil {
 		return nil, err
 	}
-	return c.makeNativePostRequest(ctx, path, string(body))
+	path, query, _ := strings.Cut(path, "?")
+	_, respBody, err := c.makeNativeRequest(ctx, http.MethodPost, path, query, body, types.FORM)
+	return respBody, err
 }
 
 func (c *Client) makeNativePostRequest(ctx context.Context, path, body string) ([]byte, error) {
-	endpoint, _, _ := strings.Cut(path, "?")
-	resp, respBody, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path, http.MethodPost, c.nativeAPIHeaders(endpoint), []byte(body), types.FORM)
-	if err != nil {
-		c.checkResponseError(err)
-		return nil, err
-	}
-	c.updateNativeSession(ctx, resp)
-	var status struct {
-		Status string `json:"status"`
-	}
-	if err = json.Unmarshal(respBody, &status); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	} else if status.Status != "ok" {
-		return nil, fmt.Errorf("unexpected response status %q", status.Status)
-	}
-	return respBody, nil
-}
-
-func (c *Client) makeNativeGetRequest(ctx context.Context, path, query string) ([]byte, error) {
-	reqURL := instagramMobileAPIBase + path
-	if query != "" {
-		reqURL += "?" + query
-	}
-	resp, respBody, err := c.http.MakeRequest(ctx, reqURL, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
-	if err != nil {
-		c.checkResponseError(err)
-		return nil, err
-	}
-	c.updateNativeSession(ctx, resp)
-	var status struct {
-		Status string `json:"status"`
-	}
-	if err = json.Unmarshal(respBody, &status); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	} else if status.Status != "ok" {
-		return nil, fmt.Errorf("unexpected response status %q", status.Status)
-	}
-	return respBody, nil
+	_, respBody, err := c.makeNativeRequest(ctx, http.MethodPost, path, "", []byte(body), types.FORM)
+	return respBody, err
 }
 
 func parseItemAck(body []byte, itemType string) (msg slidetypes.SentMessage, err error) {
@@ -416,9 +396,9 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 	}
 	itemType := "text"
 	var form []string
-	if req.ReplyTo == nil && isLinkText(req.Text) {
+	if req.ReplyTo == nil && weburl.IsLinkText(req.Text) {
 		itemType = "link"
-		linksJSON, _ := json.Marshal(findLinks(req.Text))
+		linksJSON, _ := json.Marshal(weburl.FindLinks(req.Text))
 		form = slices.Concat([]string{
 			"action", "send_item",
 			"is_x_transport_forward", "false",
@@ -549,11 +529,27 @@ type editItemVariables struct {
 	Body               slidetypes.SensitiveString `json:"body"`
 }
 
-func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *directtypes.ItemRef, text string) error {
+func makeNativeMutation[T any](ctx context.Context, c *Client, docName, rootFieldName string, variables any) (resp T, err error) {
 	if !c.HasNativeSession() {
-		return ErrNativeSessionMissing
+		err = ErrNativeSessionMissing
+		return
 	}
-	body, err := c.makeIGraphQLRequest(ctx, "IGDirectEditMessageMutationPando", "direct_edit_message", &editItemVariables{
+	body, err := c.makeIGraphQLRequest(ctx, docName, rootFieldName, variables)
+	if err != nil {
+		return
+	}
+	var wrappedResp graphql.Response[T]
+	if err = json.Unmarshal(body, &wrappedResp); err != nil {
+		err = fmt.Errorf("failed to unmarshal %T: %w", resp, err)
+		return
+	}
+	return wrappedResp.Data, wrappedResp.AsError()
+}
+
+func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *directtypes.ItemRef, text string) error {
+	resp, err := makeNativeMutation[struct {
+		Edited bool `json:"direct_edit_message"`
+	}](ctx, c, "IGDirectEditMessageMutationPando", "direct_edit_message", &editItemVariables{
 		OfflineThreadingID: target.ClientContext,
 		IGThreadIGID:       threadID,
 		TargetItemID:       target.ItemID,
@@ -561,15 +557,7 @@ func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *di
 	})
 	if err != nil {
 		return fmt.Errorf("failed to edit message: %w", err)
-	}
-	var resp graphql.Response[struct {
-		Edited bool `json:"direct_edit_message"`
-	}]
-	if err = json.Unmarshal(body, &resp); err != nil {
-		return fmt.Errorf("failed to parse edit response: %w", err)
-	} else if err = resp.AsError(); err != nil {
-		return err
-	} else if !resp.Data.Edited {
+	} else if !resp.Edited {
 		return errors.New("edit response wasn't true")
 	}
 	return nil
@@ -591,25 +579,16 @@ type itemSeenVariables struct {
 }
 
 func (c *Client) MarkNativeItemSeen(ctx context.Context, threadID, itemID string) error {
-	if !c.HasNativeSession() {
-		return ErrNativeSessionMissing
-	}
 	var vars itemSeenVariables
 	vars.Metadata.OfflineThreadingID = strconv.FormatInt(methods.GenerateEpochID(), 10)
 	vars.Metadata.IGThreadIGID = threadID
 	vars.Data.ItemID = itemID
-	body, err := c.makeIGraphQLRequest(ctx, "IGDirectItemSeenMutation", "xig_direct_item_seen", &vars)
+	resp, err := makeNativeMutation[struct {
+		Seen bool `json:"xig_direct_item_seen"`
+	}](ctx, c, "IGDirectItemSeenMutation", "xig_direct_item_seen", &vars)
 	if err != nil {
 		return fmt.Errorf("failed to mark item seen: %w", err)
-	}
-	var resp graphql.Response[struct {
-		Seen bool `json:"xig_direct_item_seen"`
-	}]
-	if err = json.Unmarshal(body, &resp); err != nil {
-		return fmt.Errorf("failed to parse item seen response: %w", err)
-	} else if err = resp.AsError(); err != nil {
-		return err
-	} else if !resp.Data.Seen {
+	} else if !resp.Seen {
 		return errors.New("item seen response wasn't true")
 	}
 	return nil
@@ -638,7 +617,15 @@ func (c *Client) SendNativeStoreSticker(ctx context.Context, req *directtypes.Se
 		vars.Data.RepliedToClientContext = &req.ReplyTo.ClientContext
 		vars.Data.RepliedToItemID = &req.ReplyTo.ItemID
 	}
-	return c.makeNativeMutation(ctx, "IGDirectStoreStickerSendMutationPando", "xig_direct_store_sticker_send", &vars)
+	resp, err := makeNativeMutation[struct {
+		Sent bool `json:"xig_direct_store_sticker_send"`
+	}](ctx, c, "IGDirectStoreStickerSendMutationPando", "xig_direct_store_sticker_send", &vars)
+	if err != nil {
+		return fmt.Errorf("failed to send sticker: %w", err)
+	} else if !resp.Sent {
+		return errors.New("sticker send response wasn't true")
+	}
+	return nil
 }
 
 func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenRequest) (*slidetypes.SendMediaResponse, error) {
@@ -853,71 +840,28 @@ func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string
 	return err
 }
 
-type visualItemSeenPayload struct {
-	nativeUserIDs
-	ItemIDs string `json:"item_ids"`
-}
-
-type ravenConfigurePayload struct {
-	nativeUserIDs
-	AttachmentFBID string           `json:"attachment_fbid"`
-	ClientContext  string           `json:"client_context"`
-	ConfigureMode  string           `json:"configure_mode"`
-	Device         nativeDeviceInfo `json:"device"`
-	DeviceID       string           `json:"device_id"`
-	Extra          ravenExtra       `json:"extra"`
-	MutationToken  string           `json:"mutation_token"`
-	SourceType     string           `json:"source_type"`
-	ThreadIDs      string           `json:"thread_ids"`
-	UploadID       string           `json:"upload_id"`
-	ViewMode       string           `json:"view_mode"`
-}
-
-type nativeDeviceInfo struct {
-	AndroidRelease string      `json:"android_release"`
-	AndroidVersion json.Number `json:"android_version"`
-	Manufacturer   string      `json:"manufacturer"`
-	Model          string      `json:"model"`
-}
-
-type ravenExtra struct {
-	SourceHeight int `json:"source_height"`
-	SourceWidth  int `json:"source_width"`
-}
-
-func (c *Client) makeNativeMutation(ctx context.Context, docName, rootFieldName string, variables any) error {
-	if !c.HasNativeSession() {
-		return ErrNativeSessionMissing
-	}
-	body, err := c.makeIGraphQLRequest(ctx, docName, rootFieldName, variables)
-	if err != nil {
-		return err
-	}
-	var resp graphql.Response[map[string]json.RawMessage]
-	if err = json.Unmarshal(body, &resp); err != nil {
-		return fmt.Errorf("failed to parse %s response: %w", docName, err)
-	} else if err = resp.AsError(); err != nil {
-		return err
-	} else if root := resp.Data[rootFieldName]; len(root) == 0 || string(root) == "null" {
-		return fmt.Errorf("%s missing from %s response", rootFieldName, docName)
-	}
-	return nil
-}
-
 type muteThreadVariables struct {
 	OfflineThreadingID string `json:"offline_threading_id"`
 	IGThreadIGID       string `json:"ig_thread_igid"`
 	Mute               bool   `json:"mute"`
-	MuteSeconds        int    `json:"mute_seconds,omitempty"`
+	MuteSeconds        int    `json:"mute_seconds,omitzero"`
 }
 
 func (c *Client) MuteNativeThread(ctx context.Context, threadID, otid string, muteSeconds int) error {
-	return c.makeNativeMutation(ctx, "IGDirectMuteThread", "xig_direct_mute_thread", &muteThreadVariables{
+	resp, err := makeNativeMutation[struct {
+		OK bool `json:"xig_direct_mute_thread"`
+	}](ctx, c, "IGDirectMuteThread", "xig_direct_mute_thread", &muteThreadVariables{
 		OfflineThreadingID: otid,
 		IGThreadIGID:       threadID,
 		Mute:               muteSeconds != 0,
 		MuteSeconds:        max(muteSeconds, 0),
 	})
+	if err != nil {
+		return fmt.Errorf("failed to mute thread: %w", err)
+	} else if !resp.OK {
+		return errors.New("mute response wasn't true")
+	}
+	return nil
 }
 
 type pinThreadVariables struct {
@@ -926,10 +870,18 @@ type pinThreadVariables struct {
 }
 
 func (c *Client) PinNativeThread(ctx context.Context, threadID string, pin bool) error {
-	return c.makeNativeMutation(ctx, "IGPinThreadMutation", "xdt_pin_thread", &pinThreadVariables{
+	resp, err := makeNativeMutation[struct {
+		Pin *struct{} `json:"xdt_pin_thread"`
+	}](ctx, c, "IGPinThreadMutation", "xdt_pin_thread", &pinThreadVariables{
 		ThreadID: threadID,
 		Pin:      pin,
 	})
+	if err != nil {
+		return fmt.Errorf("failed to pin thread: %w", err)
+	} else if resp.Pin == nil {
+		return errors.New("pin response missing")
+	}
+	return nil
 }
 
 func (c *Client) makeNativeThreadAction(ctx context.Context, threadID, action string, form ...string) error {
@@ -938,7 +890,10 @@ func (c *Client) makeNativeThreadAction(ctx context.Context, threadID, action st
 		return ErrNativeSessionMissing
 	}
 	_, err := c.makeNativePostRequest(ctx, "direct_v2/threads/"+threadID+"/"+action+"/", orderedQuery(append(form, "_uuid", session.Device.DeviceID)...))
-	return err
+	if err != nil {
+		return fmt.Errorf("failed to %s thread: %w", action, err)
+	}
+	return nil
 }
 
 func (c *Client) HideNativeThread(ctx context.Context, threadID string) error {
@@ -966,6 +921,15 @@ func (c *Client) AddNativeThreadUser(ctx context.Context, threadID, userID strin
 
 func (c *Client) RemoveNativeThreadUser(ctx context.Context, threadID, userID string) error {
 	return c.makeNativeThreadAction(ctx, threadID, "remove_users", "user_ids", `["`+userID+`"]`)
+}
+
+type createGroupThreadPayload struct {
+	nativeUserIDs
+	ClientContext       string `json:"client_context"`
+	CreationMethod      string `json:"creation_method"`
+	EntryPoint          string `json:"entry_point"`
+	IsPartnershipFolder string `json:"is_partnership_folder"`
+	RecipientUsers      string `json:"recipient_users"`
 }
 
 func (c *Client) CreateNativeGroupThread(ctx context.Context, clientContext string, userIDs []string) (*directtypes.Thread, error) {
@@ -997,6 +961,15 @@ func (c *Client) CreateNativeGroupThread(ctx context.Context, clientContext stri
 	return &thread, nil
 }
 
+type blockUserPayload struct {
+	nativeUserIDs
+	ClientRequestID    string `json:"client_request_id"`
+	ContainerModule    string `json:"container_module"`
+	IsAutoBlockEnabled string `json:"is_auto_block_enabled,omitempty"`
+	Surface            string `json:"surface,omitempty"`
+	UserID             string `json:"user_id"`
+}
+
 func (c *Client) SetNativeUserBlocked(ctx context.Context, userID string, blocked bool) error {
 	session := c.GetInstagramNativeSession()
 	if session == nil {
@@ -1018,26 +991,8 @@ func (c *Client) SetNativeUserBlocked(ctx context.Context, userID string, blocke
 	return err
 }
 
-type createGroupThreadPayload struct {
-	nativeUserIDs
-	ClientContext       string `json:"client_context"`
-	CreationMethod      string `json:"creation_method"`
-	EntryPoint          string `json:"entry_point"`
-	IsPartnershipFolder string `json:"is_partnership_folder"`
-	RecipientUsers      string `json:"recipient_users"`
-}
-
-type blockUserPayload struct {
-	nativeUserIDs
-	ClientRequestID    string `json:"client_request_id"`
-	ContainerModule    string `json:"container_module"`
-	IsAutoBlockEnabled string `json:"is_auto_block_enabled,omitempty"`
-	Surface            string `json:"surface,omitempty"`
-	UserID             string `json:"user_id"`
-}
-
 func (c *Client) SearchNativeRecipients(ctx context.Context, query string) (*slidetypes.SearchResponse, error) {
-	body, err := c.makeNativeGetRequest(ctx, "direct_v2/ranked_recipients/", orderedQuery(
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/ranked_recipients/", orderedQuery(
 		"query", query,
 		"mode", "default_no_interop",
 		"show_threads", "false",
@@ -1045,7 +1000,7 @@ func (c *Client) SearchNativeRecipients(ctx context.Context, query string) (*sli
 		"max_fb_results", "0",
 		"max_ig_bus_results", "0",
 		"max_ai_bot_results", "0",
-	))
+	), nil, types.NONE)
 	if err != nil {
 		return nil, fmt.Errorf("failed to search recipients: %w", err)
 	}
@@ -1073,7 +1028,7 @@ func (c *Client) SearchNativeRecipients(ctx context.Context, query string) (*sli
 }
 
 func (c *Client) FetchNativeThreadByParticipant(ctx context.Context, userID string) (*directtypes.ThreadResponse, error) {
-	body, err := c.makeNativeGetRequest(ctx, "direct_v2/threads/get_by_participants/", orderedQuery("recipient_users", `["`+userID+`"]`))
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/threads/get_by_participants/", orderedQuery("recipient_users", `["`+userID+`"]`), nil, types.NONE)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch thread by participants: %w", err)
 	}
@@ -1084,6 +1039,38 @@ func (c *Client) FetchNativeThreadByParticipant(ctx context.Context, userID stri
 		return nil, fmt.Errorf("thread by participants has no thread IDs: %w", ErrThreadNotFound)
 	}
 	return &resp, nil
+}
+
+type visualItemSeenPayload struct {
+	nativeUserIDs
+	ItemIDs string `json:"item_ids"`
+}
+
+type ravenConfigurePayload struct {
+	nativeUserIDs
+	AttachmentFBID string           `json:"attachment_fbid"`
+	ClientContext  string           `json:"client_context"`
+	ConfigureMode  string           `json:"configure_mode"`
+	Device         nativeDeviceInfo `json:"device"`
+	DeviceID       string           `json:"device_id"`
+	Extra          ravenExtra       `json:"extra"`
+	MutationToken  string           `json:"mutation_token"`
+	SourceType     string           `json:"source_type"`
+	ThreadIDs      string           `json:"thread_ids"`
+	UploadID       string           `json:"upload_id"`
+	ViewMode       string           `json:"view_mode"`
+}
+
+type nativeDeviceInfo struct {
+	AndroidRelease string      `json:"android_release"`
+	AndroidVersion json.Number `json:"android_version"`
+	Manufacturer   string      `json:"manufacturer"`
+	Model          string      `json:"model"`
+}
+
+type ravenExtra struct {
+	SourceHeight int `json:"source_height"`
+	SourceWidth  int `json:"source_width"`
 }
 
 func (c *Client) FetchMediaFallback(ctx context.Context, fallbackURL string) (string, error) {

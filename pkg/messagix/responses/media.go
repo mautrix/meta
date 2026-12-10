@@ -130,9 +130,13 @@ type MediaCroppingInfo struct {
 	SquareCrop SquareCrop `json:"square_crop,omitempty"`
 }
 type Candidates struct {
-	Width  int    `json:"width,omitempty"`
-	Height int    `json:"height,omitempty"`
-	URL    string `json:"url,omitempty"`
+	Width    int            `json:"width,omitempty"`
+	Height   int            `json:"height,omitempty"`
+	URL      string         `json:"url,omitempty"`
+	Fallback *MediaFallback `json:"fallback,omitempty"`
+}
+type MediaFallback struct {
+	URL string `json:"url,omitempty"`
 }
 type IgtvFirstFrame struct {
 	Width  int    `json:"width,omitempty"`
@@ -172,6 +176,27 @@ type ImageVersions2 struct {
 	SmartThumbnailEnabled             bool                              `json:"smart_thumbnail_enabled,omitempty"`
 	ScrubberSpritesheetInfoCandidates ScrubberSpritesheetInfoCandidates `json:"scrubber_spritesheet_info_candidates,omitempty"`
 }
+
+func BestURL(videos []VideoVersions, images ImageVersions2) (url string, width, height int, fallbackURL string) {
+	var fallback *MediaFallback
+	for _, ver := range videos {
+		if ver.URL != "" && (url == "" || ver.Width*ver.Height > width*height) {
+			url, width, height, fallback = ver.URL, ver.Width, ver.Height, ver.Fallback
+		}
+	}
+	if url == "" {
+		for _, ver := range images.Candidates {
+			if ver.URL != "" && (url == "" || ver.Width*ver.Height > width*height) {
+				url, width, height, fallback = ver.URL, ver.Width, ver.Height, ver.Fallback
+			}
+		}
+	}
+	if fallback != nil {
+		fallbackURL = fallback.URL
+	}
+	return
+}
+
 type IgArtist struct {
 	Pk            types.StringOrNumber `json:"pk,omitempty"`
 	PkID          string               `json:"pk_id,omitempty"`
@@ -289,11 +314,12 @@ type ClipsMetadata struct {
 	ExternalMediaInfo            any                     `json:"external_media_info,omitempty"`
 }
 type VideoVersions struct {
-	Type   int    `json:"type,omitempty"`
-	Width  int    `json:"width,omitempty"`
-	Height int    `json:"height,omitempty"`
-	URL    string `json:"url,omitempty"`
-	ID     string `json:"id,omitempty"`
+	Type     int            `json:"type,omitempty"`
+	Width    int            `json:"width,omitempty"`
+	Height   int            `json:"height,omitempty"`
+	URL      string         `json:"url,omitempty"`
+	ID       string         `json:"id,omitempty"`
+	Fallback *MediaFallback `json:"fallback,omitempty"`
 }
 type Items struct {
 	TakenAt                             int                       `json:"taken_at,omitempty"`

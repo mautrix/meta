@@ -18,6 +18,7 @@ package directtypes
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,13 +26,14 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
-	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
 )
 
 type Item struct {
@@ -63,7 +65,6 @@ type Item struct {
 	} `json:"link"`
 	VoiceMedia *struct {
 		Media *struct {
-			ID    types.StringOrNumber `json:"id"`
 			Audio *struct {
 				AudioSrc   string `json:"audio_src"`
 				DurationMS int    `json:"duration"`
@@ -124,25 +125,16 @@ type ActionLog struct {
 }
 
 type XMA struct {
-	XMALayoutType    int                  `json:"xma_layout_type"`
-	TargetURL        string               `json:"target_url"`
-	TitleText        string               `json:"title_text"`
-	SubtitleText     string               `json:"subtitle_text"`
-	CaptionBodyText  string               `json:"caption_body_text"`
-	PreviewURL       string               `json:"preview_url"`
-	PreviewWidth     int                  `json:"preview_width"`
-	PreviewHeight    int                  `json:"preview_height"`
-	PreviewMediaFBID types.StringOrNumber `json:"preview_media_fbid"`
-	PreviewURLInfo   *struct {
-		URL    string `json:"url"`
-		Width  int    `json:"width"`
-		Height int    `json:"height"`
-	} `json:"preview_url_info"`
-	PlayableURLInfo *Version `json:"playable_url_info"`
-	ImageVersions2  *struct {
-		Candidates []*Version `json:"candidates"`
-	} `json:"image_versions2"`
-	CTAButtons []*slidetypes.CTAButton `json:"cta_buttons"`
+	slidetypes.XMAContent
+	VerifiedType      int                         `json:"verified_type"`
+	PreviewLayoutType int                         `json:"preview_layout_type"`
+	XMALayoutType     int                         `json:"xma_layout_type"`
+	PreviewURL        string                      `json:"preview_url"`
+	PreviewWidth      int                         `json:"preview_width"`
+	PreviewHeight     int                         `json:"preview_height"`
+	PreviewURLInfo    *slidetypes.XMAPreviewImage `json:"preview_url_info"`
+	PlayableURLInfo   *slidetypes.XMAPreviewImage `json:"playable_url_info"`
+	ImageVersions2    responses.ImageVersions2    `json:"image_versions2"`
 }
 
 type MentionedEntity struct {
@@ -154,28 +146,16 @@ type MentionedEntity struct {
 }
 
 type Media struct {
-	ID             types.StringOrNumber `json:"id"`
-	MediaType      int                  `json:"media_type"`
-	ImageVersions2 *struct {
-		Candidates []*Version `json:"candidates"`
-	} `json:"image_versions2"`
-	VideoVersions []*Version     `json:"video_versions"`
-	FileVersions  []*FileVersion `json:"file_versions"`
+	MediaType      int                       `json:"media_type"`
+	ImageVersions2 responses.ImageVersions2  `json:"image_versions2"`
+	VideoVersions  []responses.VideoVersions `json:"video_versions"`
+	FileVersions   []*FileVersion            `json:"file_versions"`
 }
 
 type FileVersion struct {
 	TitleText           string `json:"title_text"`
 	PlayableURL         string `json:"playable_url"`
 	PlayableURLFallback string `json:"playable_url_fallback"`
-}
-
-type Version struct {
-	URL      string `json:"url"`
-	Width    int    `json:"width"`
-	Height   int    `json:"height"`
-	Fallback *struct {
-		URL string `json:"url"`
-	} `json:"fallback"`
 }
 
 type VisualMedia struct {
@@ -289,6 +269,14 @@ func ItemIDAt(ts time.Time) string {
 	return new(big.Int).Lsh(big.NewInt(ts.UnixMilli()*1000), 64).String()
 }
 
+func ItemIDTime(id string) (time.Time, bool) {
+	parsed, ok := new(big.Int).SetString(id, 10)
+	if !ok {
+		return time.Time{}, false
+	}
+	return time.UnixMicro(parsed.Rsh(parsed, 64).Int64()), true
+}
+
 func ItemUserPKs(items []*Item) []int64 {
 	var pks []int64
 	for _, item := range items {
@@ -321,6 +309,32 @@ func ItemPollVoterPKs(items []*Item) []int64 {
 		}
 	}
 	return pks
+}
+
+var ErrUnresolvedSender = errors.New("item sender isn't resolved")
+
+func ItemsToSlide(
+	ctx context.Context, items []*Item, userFBIDs map[int64]int64, viewerFBID int64, olderCursor string,
+) (*slidetypes.SlideMessages, error) {
+	out := &slidetypes.SlideMessages{}
+	for _, item := range items {
+		if item.Ignored() {
+			continue
+		} else if _, ok := userFBIDs[item.UserID]; !ok && !item.IsSentByViewer {
+			return nil, fmt.Errorf("%w (user %d in %s item %s)", ErrUnresolvedSender, item.UserID, item.ItemType, item.MessageID)
+		}
+		msg := item.ToSlide(userFBIDs, viewerFBID)
+		if msg == nil {
+			zerolog.Ctx(ctx).Warn().Str("item_type", item.ItemType).Msg("Skipping native item without a message ID")
+			continue
+		}
+		out.Edges = append(out.Edges, slidetypes.Node[*slidetypes.Message]{Node: msg})
+	}
+	if len(items) > 0 {
+		out.PageInfo.EndCursor = olderCursor
+		out.PageInfo.HasNextPage = olderCursor != ""
+	}
+	return out, nil
 }
 
 func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetypes.Message {
@@ -380,7 +394,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 	case "media", "media_share", "clip", "felix_share":
 		media := item.sharedMedia()
 		if media != nil && len(media.FileVersions) > 0 {
-			return media.FileVersions[0].file(mediaFBID(media.ID))
+			return media.FileVersions[0].file()
 		}
 		att := media.attachment()
 		if att == nil {
@@ -427,7 +441,6 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 			AttachmentCDNURL:   audio.AudioSrc,
 			PlayableDurationMS: audio.DurationMS,
 		}
-		att.AttachmentFBID = mediaFBID(item.VoiceMedia.Media.ID)
 		if audio.Fallback != nil {
 			att.IGFallbackURL = audio.Fallback.AudioSrc
 		}
@@ -508,7 +521,6 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 			content := &slidetypes.MessageContentMultiMedia{}
 			for _, xma := range item.XMA {
 				if att := xma.attachment(); att != nil {
-					att.AttachmentFBID = mediaFBID(xma.PreviewMediaFBID)
 					content.Attachments = append(content.Attachments, att)
 				}
 			}
@@ -566,18 +578,14 @@ func (media *Media) attachment() *slidetypes.Attachment {
 	if media == nil {
 		return nil
 	}
-	versions := media.VideoVersions
-	if len(versions) == 0 && media.ImageVersions2 != nil {
-		versions = media.ImageVersions2.Candidates
+	url, width, height, fallbackURL := responses.BestURL(media.VideoVersions, media.ImageVersions2)
+	if url == "" {
+		return nil
 	}
-	att := bestVersion(versions).attachment()
-	if att != nil {
-		att.AttachmentFBID = mediaFBID(media.ID)
-	}
-	return att
+	return &slidetypes.Attachment{AttachmentCDNURL: url, PreviewWidth: width, PreviewHeight: height, IGFallbackURL: fallbackURL}
 }
 
-func (fv *FileVersion) file(fbid string) slidetypes.MessageContent {
+func (fv *FileVersion) file() slidetypes.MessageContent {
 	fileURL := fv.PlayableURL
 	if parsed, err := url.Parse(fileURL); err == nil && parsed.Host == "l.facebook.com" {
 		fileURL = parsed.Query().Get("u")
@@ -586,47 +594,21 @@ func (fv *FileVersion) file(fbid string) slidetypes.MessageContent {
 		return nil
 	}
 	return &slidetypes.MessageContentFile{
-		Attachment: &slidetypes.Attachment{AttachmentFBID: fbid, AttachmentCDNURL: fileURL, IGFallbackURL: fv.PlayableURLFallback},
+		Attachment: &slidetypes.Attachment{AttachmentCDNURL: fileURL, IGFallbackURL: fv.PlayableURLFallback},
 		FileName:   fv.TitleText,
 	}
 }
 
-func mediaFBID(id types.StringOrNumber) string {
-	fbid, _, _ := strings.Cut(string(id), "_")
-	return fbid
-}
-
-func bestVersion(versions []*Version) *Version {
-	var best *Version
-	for _, v := range versions {
-		if v != nil && v.URL != "" && (best == nil || v.Width*v.Height > best.Width*best.Height) {
-			best = v
-		}
-	}
-	return best
-}
-
-func (v *Version) attachment() *slidetypes.Attachment {
-	if v == nil || v.URL == "" {
-		return nil
-	}
-	att := &slidetypes.Attachment{AttachmentCDNURL: v.URL, PreviewWidth: v.Width, PreviewHeight: v.Height}
-	if v.Fallback != nil {
-		att.IGFallbackURL = v.Fallback.URL
-	}
-	return att
-}
-
-var xmaItemTypes = []string{
+var xmaItemTypes = exmaps.NewSetWithItems([]string{
 	"xma_media_share", "xma_clip", "xma_story_share", "xma_reel_share", "xma_reel_mention", "xma_profile", "xma_link",
 	"xma_live_viewer_invite", "xma_product_share", "xma_felix_share", "xma_ar_effect", "generic_xma", "generic_template",
 	"hscroll_share", "ig_rooms_xma", "location_share_xma", "reels_audio_share", "music", "ig_ai_music_clip",
 	"shop_share", "shops_collection_share", "collections_share", "public_collections_share", "appointment_booking",
 	"book_now_link_share", "p2p_payment", "p2b_order", "fbpay_referral", "fundraiser", "info_center", "info_center_fact",
 	"destination", "avatar_sticker", "animated_avatar_sticker", "ai_sticker", "memu_sticker",
-}
+})
 
-var ignoredItemTypes = []string{
+var ignoredItemTypes = exmaps.NewSetWithItems([]string{
 	"e2ee_notice", "instamadillo_action_log", "opaque_message", "null_state", "generic_fallback", "stack",
 	"permish_transparency_notice", "avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction",
 	"note_reply", "media_mention", "clips_mention", "clips_preview_share",
@@ -636,15 +618,15 @@ var ignoredItemTypes = []string{
 	"collab_post_invite_coauthor", "collab_post_coauthor_accept", "channel_invite_link", "channel_challenge",
 	"channel_screenshot_and_invite_link", "thread_share_link", "daily_prompt", "direct_daily_snapshot",
 	"faceswap_share", "faceswap_share_xma", "interop_permanent_media_list",
-}
+})
 
 func (item *Item) Ignored() bool {
-	return slices.Contains(ignoredItemTypes, item.ItemType)
+	return ignoredItemTypes.Has(item.ItemType)
 }
 
 func (item *Item) UnmarshalJSON(data []byte) error {
 	type plainItem Item
-	if err := json.Unmarshal(data, (*plainItem)(item)); err != nil || !slices.Contains(xmaItemTypes, item.ItemType) {
+	if err := json.Unmarshal(data, (*plainItem)(item)); err != nil || !xmaItemTypes.Has(item.ItemType) {
 		return err
 	}
 	var fields map[string]json.RawMessage
@@ -659,14 +641,11 @@ func (item *Item) UnmarshalJSON(data []byte) error {
 func (xma *XMA) attachment() *slidetypes.Attachment {
 	if xma == nil {
 		return nil
-	} else if att := xma.PlayableURLInfo.attachment(); att != nil {
-		return att
-	} else if xma.ImageVersions2 != nil {
-		if att = bestVersion(xma.ImageVersions2.Candidates).attachment(); att != nil {
-			return att
-		}
-	}
-	if img := xma.previewImage(); img != nil {
+	} else if info := xma.PlayableURLInfo; info != nil && info.URL != "" {
+		return &slidetypes.Attachment{AttachmentCDNURL: info.URL, PreviewWidth: info.Width, PreviewHeight: info.Height}
+	} else if url, width, height, _ := responses.BestURL(nil, xma.ImageVersions2); url != "" {
+		return &slidetypes.Attachment{AttachmentCDNURL: url, PreviewWidth: width, PreviewHeight: height}
+	} else if img := xma.previewImage(); img != nil {
 		return &slidetypes.Attachment{AttachmentCDNURL: img.URL, PreviewWidth: img.Width, PreviewHeight: img.Height}
 	}
 	return nil
