@@ -32,26 +32,44 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
+func (c *Client) makeNativeRequest(
+	ctx context.Context, method, path, query string, body []byte, contentType types.ContentType,
+) (*http.Response, []byte, error) {
+	reqURL := instagramMobileAPIBase + path
+	if query != "" {
+		reqURL += "?" + query
+	}
+	resp, respBody, err := c.http.MakeRequest(ctx, reqURL, method, c.nativeAPIHeaders(path), body, contentType)
+	if err != nil {
+		c.checkResponseError(err)
+		return resp, respBody, err
+	}
+	c.updateNativeSession(ctx, resp)
+	var status struct {
+		Status string `json:"status"`
+	}
+	if err = json.Unmarshal(respBody, &status); err != nil {
+		return resp, respBody, fmt.Errorf("failed to parse response status: %w", err)
+	} else if status.Status != "ok" {
+		return resp, respBody, fmt.Errorf("unexpected response status %q", status.Status)
+	}
+	return resp, respBody, nil
+}
+
 func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
-	path := "direct_v2/inbox/"
-	query := orderedQuery(
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/inbox/", orderedQuery(
 		"include_old_mrs", "false",
 		"igd_request_log_tracking_id", uuid.NewString(),
 		"thread_message_limit", "5",
 		"limit", "15",
 		"fetch_reason", "initial_snapshot",
-	)
-	resp, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+path+"?"+query, http.MethodGet, c.nativeAPIHeaders(path), nil, types.NONE)
+	), nil, types.NONE)
 	if err != nil {
-		c.checkResponseError(err)
 		return nil, fmt.Errorf("failed to fetch inbox: %w", err)
 	}
-	c.updateNativeSession(ctx, resp)
 	var inbox directtypes.InboxResponse
 	if err = json.Unmarshal(body, &inbox); err != nil {
 		return nil, fmt.Errorf("failed to parse inbox response: %w", err)
-	} else if inbox.Status != "ok" {
-		return nil, fmt.Errorf("unexpected inbox response status %q", inbox.Status)
 	}
 	return &inbox, nil
 }
@@ -69,7 +87,7 @@ func (c *Client) fetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, t
 	} else if inbox.SeqID == 0 {
 		return nil, time.Time{}, errors.New("native inbox has no seq ID")
 	}
-	mailbox := &slidetypes.Mailbox{UQSeqID: inbox.SeqID, Native: true}
+	mailbox := &slidetypes.Mailbox{UQSeqID: inbox.SeqID}
 	mailbox.ThreadsByFolder.PageInfo.HasNextPage = inbox.Inbox.HasOlder
 	for _, thread := range inbox.Inbox.Threads {
 		if thread == nil || thread.MessagingThreadKey == 0 || thread.ThreadV2ID == "" {
