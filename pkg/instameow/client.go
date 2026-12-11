@@ -17,6 +17,7 @@
 package instameow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -273,6 +274,17 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 		}
 	}
 	c.makeNewSocket()
+	if c.HasNativeSession() {
+		mailbox, snapshotAt, err := c.fetchNativeMailbox(ctx)
+		if err == nil {
+			c.seqID = mailbox.UQSeqID
+			c.seqIDTS = cmp.Or(snapshotAt, time.Now())
+			return &c.configs.BrowserConfigTable.PolarisViewer, mailbox, nil
+		} else if isAccountError(err) {
+			return nil, nil, err
+		}
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch native inbox, falling back to web mailbox")
+	}
 	mailbox, err := c.GetMailbox(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get mailbox: %w", err)
@@ -381,12 +393,16 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 	})
 }
 
-func (c *Client) checkResponseError(err error) {
-	if errors.Is(err, httpclient.ErrChallengeRequired) ||
+func isAccountError(err error) bool {
+	return errors.Is(err, httpclient.ErrChallengeRequired) ||
 		errors.Is(err, httpclient.ErrCheckpointRequired) ||
 		errors.Is(err, httpclient.ErrAccountSuspended) ||
 		errors.Is(err, httpclient.ErrConsentRequired) ||
-		errors.Is(err, httpclient.ErrTokenInvalidated) {
+		errors.Is(err, httpclient.ErrTokenInvalidated)
+}
+
+func (c *Client) checkResponseError(err error) {
+	if isAccountError(err) {
 		_ = c.eventHandler(context.TODO(), &slidetypes.AuthError{Error: err})
 	}
 }
