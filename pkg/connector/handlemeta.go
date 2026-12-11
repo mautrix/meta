@@ -104,11 +104,13 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			m.parseAndQueueTable(ctx, tbl, true)
 		}
 		// Start thread backfill in background after initial sync
-		go func() {
-			if err := m.StartThreadBackfill(ctx); err != nil {
-				log.Err(err).Msg("Thread backfill failed")
-			}
-		}()
+		if cli := m.Client; cli != nil {
+			go func() {
+				if err := m.StartThreadBackfill(ctx, cli); err != nil {
+					log.Err(err).Msg("Thread backfill failed")
+				}
+			}()
+		}
 	case *messagix.TransientDisconnectEvent:
 		log.Debug().Err(evt.Err).Msg("Disconnected from Meta socket")
 		m.connectWaiter.Clear()
