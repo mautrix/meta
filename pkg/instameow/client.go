@@ -311,7 +311,6 @@ func (c *Client) loadNativeInbox(ctx context.Context) (*types.PolarisViewer, *sl
 	}
 	c.seqID.Store(mailbox.UQSeqID)
 	c.seqIDTS = cmp.Or(snapshotAt, time.Now())
-	c.lastReload = time.Now()
 	return &c.configs.BrowserConfigTable.PolarisViewer, mailbox, nil
 }
 
