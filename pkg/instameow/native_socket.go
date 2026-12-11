@@ -4,16 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"time"
 
-	flatbuffers "github.com/google/flatbuffers/go"
 	"github.com/google/uuid"
 
-	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
+	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
@@ -81,39 +79,23 @@ func (c *Client) nativeSocketHeaders() (http.Header, error) {
 		return nil, ErrNativeSessionMissing
 	}
 	authorization, _ := json.Marshal(map[string]string{"authorization": session.Authorization})
-	return nativeStreamHeaders(session, base64.RawURLEncoding.EncodeToString(authorization), strconv.FormatInt(c.GetOwnFBID(), 10), "lightspeed", newStreamGroupTraceID(), session.DirectRegionHint), nil
+	return nativeStreamHeaders(session, base64.RawURLEncoding.EncodeToString(authorization), strconv.FormatInt(c.GetOwnFBID(), 10), "lightspeed", dgw.NewStreamGroupTraceID(), session.DirectRegionHint), nil
 }
-
-const nativeStreamAnalyticsTags = `{"network_tags":{"product":"` + useragent.IGAndroidAppID + `","purpose":"none","retry_attempt":"0"},"application_tags":"distribgw"}`
 
 func nativeStreamHeaders(session *types.InstagramNativeSession, authorization, userID, group, traceID, regionHint string) http.Header {
-	headers := http.Header{
-		"Authorization":               {authorization},
-		"User-Agent":                  {useragent.IGAndroidUserAgent},
-		"X-Dgw-Authtype":              {"6:0"},
-		"X-Dgw-Uuid":                  {userID},
-		"X-Dgw-Appid":                 {useragent.IGAndroidAppID},
-		"X-Dgw-Appversion":            {useragent.IGAndroidAppVersion},
-		"X-Dgw-Deviceid":              {session.Device.DeviceID},
-		"X-Dgw-Fdid":                  {session.Device.PhoneID},
-		"X-Dgw-Version":               {"9"},
-		"X-Dgw-Streamgrouptraceid":    {traceID},
-		"X-Dgw-Loggingid":             {traceID},
-		"X-Dgw-App-Stream-Group":      {group},
-		"X-Fb-Friendly-Name":          {"StreamGroup:establishStream"},
-		"X-Fb-Http-Engine":            {"Tigon/MNS/TCP"},
-		"X-Fb-Request-Analytics-Tags": {nativeStreamAnalyticsTags},
-		"X-Fb-Client-Ip":              {"True"},
-		"X-Fb-Server-Cluster":         {"True"},
-	}
-	if regionHint != "" {
-		headers.Set("X-Dgw-Regionhint", regionHint)
-	}
-	return headers
-}
-
-func newStreamGroupTraceID() string {
-	return fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32())
+	return (&dgw.NativeHeaders{
+		Authorization:  authorization,
+		AuthType:       "6:0",
+		UserID:         userID,
+		AppID:          useragent.IGAndroidAppID,
+		AppVersion:     useragent.IGAndroidAppVersion,
+		UserAgent:      useragent.IGAndroidUserAgent,
+		DeviceID:       session.Device.DeviceID,
+		FamilyDeviceID: session.Device.PhoneID,
+		StreamGroup:    group,
+		TraceID:        traceID,
+		RegionHint:     regionHint,
+	}).Build()
 }
 
 type mqttBypassStreamParameters struct {
@@ -126,7 +108,7 @@ type mqttBypassStreamParameters struct {
 func newMQTTBypassStreamParameters() (json.RawMessage, error) {
 	return json.Marshal(&mqttBypassStreamParameters{
 		LoggingID:           uuid.NewString(),
-		StreamTraceID:       newStreamGroupTraceID(),
+		StreamTraceID:       dgw.NewStreamGroupTraceID(),
 		IsSampledForTracing: "0",
 		MetadataTags:        "MqttBypass,No-RSClient",
 	})
@@ -151,20 +133,5 @@ func (c *Client) makeNativeStreamInitPayload(retryCount int, syncParameters, cur
 	if err != nil {
 		return nil, nil, err
 	}
-	return marshalNativeStreamRequest(uint16(retryCount%65535+1), userID, dataTraceID, payload), params, nil
-}
-
-func marshalNativeStreamRequest(requestID uint16, userID int64, dataTraceID string, payload []byte) []byte {
-	b := flatbuffers.NewBuilder(len(payload) + 64)
-	body := b.CreateByteString(payload)
-	traceID := b.CreateString(dataTraceID)
-	lightspeed.RequestStart(b)
-	lightspeed.RequestAddRequestId(b, requestID)
-	lightspeed.RequestAddRequestType(b, 2)
-	lightspeed.RequestAddPayload(b, body)
-	lightspeed.RequestAddUserId(b, userID)
-	lightspeed.RequestAddTransport(b, 3)
-	lightspeed.RequestAddDataTraceId(b, traceID)
-	b.Finish(lightspeed.RequestEnd(b))
-	return b.FinishedBytes()
+	return dgw.MarshalLightspeedRequest(uint16(retryCount%65535+1), userID, dataTraceID, payload), params, nil
 }
