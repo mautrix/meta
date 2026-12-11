@@ -54,7 +54,8 @@ type Message struct {
 	ViewExpirationTimestampMS   jsontime.UnixMilliString  `json:"view_expiration_timestamp_ms"`
 	Typename                    string                    `json:"__typename"`
 
-	IGItemID string `json:"-"`
+	IGItemID   string `json:"-"`
+	IGItemType string `json:"-"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -179,4 +180,8 @@ type SentMessage struct {
 	MessageID   string                   `json:"message_id"`
 	TimestampMS jsontime.UnixMilliString `json:"timestamp_ms"`
 	ID          string                   `json:"id"`
+
+	IGItemID        string `json:"-"`
+	IGClientContext string `json:"-"`
+	IGItemType      string `json:"-"`
 }

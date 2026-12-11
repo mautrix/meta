@@ -138,9 +138,10 @@ type XMA struct {
 
 type MentionedEntity struct {
 	FBID            string `json:"fbid"`
-	InteropUserType int    `json:"interop_user_type"`
 	Offset          int    `json:"offset"`
 	Length          int    `json:"length"`
+	InteropUserType int    `json:"interop_user_type"`
+	IGID            string `json:"igid"`
 }
 
 type Media struct {
@@ -349,11 +350,13 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 		return nil
 	}
 	msg := &slidetypes.Message{
-		ID:          item.MessageID,
-		SenderFBID:  userFBIDs[item.UserID],
-		SenderIGID:  item.UserID,
-		TimestampMS: jsontime.UnixMilliString{Time: item.Timestamp.Truncate(time.Millisecond)},
-		IGItemID:    item.ItemID,
+		ID:                 item.MessageID,
+		SenderFBID:         userFBIDs[item.UserID],
+		SenderIGID:         item.UserID,
+		TimestampMS:        jsontime.UnixMilliString{Time: item.Timestamp.Truncate(time.Millisecond)},
+		OfflineThreadingID: item.ClientContext,
+		IGItemID:           item.ItemID,
+		IGItemType:         item.ItemType,
 	}
 	if item.IsSentByViewer {
 		msg.SenderFBID = viewerFBID

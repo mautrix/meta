@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/rs/zerolog"
@@ -33,6 +34,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
@@ -86,6 +88,9 @@ func (mc *MessageConverter) ToInstagram(
 		text, mentions := mc.HTMLParser.Parse(ctx, content, portal)
 		if content.Mentions != nil && content.Mentions.Room && portal.RoomType != database.RoomTypeDM {
 			text, mentions = textfmt.RoomMentionToMeta(text, mentions, threadID)
+		}
+		if client.HasNativeSession() {
+			return mc.toNativeText(ctx, portal, text, mentions, otid)
 		}
 		realMentions, mentionedUserIDs, commands := slidetypes.SocketMentionsToInput(mentions)
 		textReq := slidetypes.SendTextRequest{
@@ -173,4 +178,47 @@ func (mc *MessageConverter) ToInstagram(
 	default:
 		return nil, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)
 	}
+}
+
+func (mc *MessageConverter) toNativeText(
+	ctx context.Context,
+	portal *bridgev2.Portal,
+	text string,
+	mentions socket.Mentions,
+	otid int64,
+) (*directtypes.SendTextRequest, error) {
+	req := &directtypes.SendTextRequest{
+		ThreadID:      portal.Metadata.(*metaid.PortalMetadata).IGThreadID,
+		ClientContext: strconv.FormatInt(otid, 10),
+		Text:          text,
+	}
+	if req.ThreadID == "" {
+		if portal.RoomType != database.RoomTypeDM {
+			return nil, fmt.Errorf("no IG thread ID for group thread saved")
+		}
+		recipientIGID, err := mc.DB.GetIGUserForFBID(ctx, metaid.ParseFBPortalID(portal.ID))
+		if err != nil {
+			return nil, fmt.Errorf("failed to get IGID of DM recipient: %w", err)
+		} else if recipientIGID == "" {
+			return nil, fmt.Errorf("IGID of DM recipient not found")
+		}
+		req.RecipientID = recipientIGID
+	}
+	shift := 0
+	for _, mention := range mentions {
+		switch mention.Type {
+		case socket.MentionTypePerson:
+			req.MentionedEntities = append(req.MentionedEntities, directtypes.MentionedEntity{
+				FBID:   strconv.FormatInt(mention.ID, 10),
+				Offset: mention.Offset + shift,
+				Length: mention.Length,
+			})
+		case socket.MentionTypeThread:
+			utf16Text := textfmt.NewUTF16String(req.Text)
+			req.Text = slices.Concat(utf16Text[:mention.Offset+1], textfmt.UTF16String{0x200d}, utf16Text[mention.Offset+1:]).String()
+			req.Commands = []directtypes.Command{{Offset: mention.Offset, Length: mention.Length + 1, Type: directtypes.CommandTypeEveryone}}
+			shift = 1
+		}
+	}
+	return req, nil
 }

@@ -322,6 +322,8 @@ func (mc *MessageConverter) FetchUnresolvedXMA(
 	}
 	if resultMeta, ok := resultPart.DBMetadata.(*metaid.MessageMetadata); ok {
 		resultMeta.IGItemID = msgMeta.IGItemID
+		resultMeta.IGClientContext = msgMeta.IGClientContext
+		resultMeta.IGItemType = msgMeta.IGItemType
 	}
 	editPart := resultPart.ToEditPart(msg)
 	if editPart.TopLevelExtra == nil {

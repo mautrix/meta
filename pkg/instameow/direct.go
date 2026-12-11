@@ -32,7 +32,9 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/instameow/weburl"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
+	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
@@ -95,6 +97,19 @@ func (c *Client) FetchNativeThread(ctx context.Context, threadID string) (*direc
 		return nil, errors.New("thread missing from response")
 	}
 	return thread.Thread, nil
+}
+
+func (c *Client) FetchNativeItem(ctx context.Context, threadID, messageID string, ts time.Time) (*directtypes.Item, error) {
+	items, _, err := c.FetchThreadPage(ctx, threadID, directtypes.ItemIDAt(ts.Add(time.Millisecond)))
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		if item.MessageID == messageID {
+			return item, nil
+		}
+	}
+	return nil, fmt.Errorf("item of message %s not found", messageID)
 }
 
 func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
@@ -357,6 +372,233 @@ func (c *Client) makeNativeSignedRequest(ctx context.Context, path string, paylo
 	return respBody, err
 }
 
+func (c *Client) makeNativePostRequest(ctx context.Context, path, body string) ([]byte, error) {
+	_, respBody, err := c.makeNativeRequest(ctx, http.MethodPost, path, "", []byte(body), types.FORM)
+	return respBody, err
+}
+
+func parseItemAck(body []byte, itemType string) (msg slidetypes.SentMessage, err error) {
+	var resp struct {
+		Payload struct {
+			ClientContext string                   `json:"client_context"`
+			ItemID        string                   `json:"item_id"`
+			MessageID     string                   `json:"msg_id"`
+			Timestamp     jsontime.UnixMicroString `json:"timestamp"`
+		} `json:"payload"`
+	}
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return
+	} else if resp.Payload.MessageID == "" {
+		return msg, errors.New("response has no message ID")
+	}
+	return slidetypes.SentMessage{
+		ID:              resp.Payload.MessageID,
+		TimestampMS:     jsontime.UnixMilliString{Time: resp.Payload.Timestamp.Truncate(time.Millisecond)},
+		IGItemID:        resp.Payload.ItemID,
+		IGClientContext: resp.Payload.ClientContext,
+		IGItemType:      itemType,
+	}, nil
+}
+
+func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRequest) (*slidetypes.SendTextResponse, error) {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return nil, ErrNativeSessionMissing
+	}
+	target := []string{"thread_ids", "[" + req.ThreadID + "]"}
+	if req.ThreadID == "" {
+		target = []string{"recipient_users", "[[" + req.RecipientID + "]]"}
+	}
+	itemType := "text"
+	var form []string
+	if req.ReplyTo == nil && weburl.IsLinkText(req.Text) {
+		itemType = "link"
+		linksJSON, _ := json.Marshal(weburl.FindLinks(req.Text))
+		form = slices.Concat([]string{
+			"action", "send_item",
+			"is_x_transport_forward", "false",
+		}, target, []string{
+			"send_attribution", "inbox",
+			"client_context", req.ClientContext,
+			"link_text", req.Text,
+			"link_urls", string(linksJSON),
+		})
+	} else {
+		form = slices.Concat([]string{
+			"is_written_with_ai", "0",
+			"action", "send_item",
+			"is_x_transport_forward", "false",
+			"send_silently", "false",
+		}, target, []string{
+			"send_attribution", "inbox",
+			"client_context", req.ClientContext,
+			"text", req.Text,
+		})
+	}
+	form = append(form,
+		"device_id", session.Device.AndroidDeviceID,
+		"mutation_token", req.ClientContext,
+		"_uuid", session.Device.DeviceID,
+		"offline_threading_id", req.ClientContext,
+	)
+	if itemType == "text" {
+		form = appendJSONField(form, "mentioned_user_ids", req.MentionedUserIDs)
+		if req.ReplyTo != nil {
+			form = append(form,
+				"replied_to_client_context", req.ReplyTo.ClientContext,
+				"replied_to_action_source", "long_press",
+				"replied_to_item_id", req.ReplyTo.ItemID,
+				"replied_to_target_type", req.ReplyTo.ItemType,
+			)
+			if req.ReplyToUserID != "" {
+				form = append(form, "replied_to_user_id", req.ReplyToUserID)
+			}
+		}
+		form = appendJSONField(form, "mentioned_entities", req.MentionedEntities)
+		form = appendJSONField(form, "commands", req.Commands)
+	}
+	body, err := c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/"+itemType+"/", orderedQuery(form...))
+	if err != nil {
+		return nil, fmt.Errorf("failed to send %s: %w", itemType, err)
+	}
+	msg, err := parseItemAck(body, itemType)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse %s send response: %w", itemType, err)
+	}
+	return &slidetypes.SendTextResponse{Message: msg}, nil
+}
+
+func appendJSONField[T any](form []string, key string, value []T) []string {
+	if len(value) == 0 {
+		return form
+	}
+	valueJSON, _ := json.Marshal(value)
+	return append(form, key, string(valueJSON))
+}
+
+func (c *Client) SendNativeReaction(ctx context.Context, threadID string, target *directtypes.ItemRef, emoji string, remove bool) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	otid := strconv.FormatInt(methods.GenerateEpochID(), 10)
+	form := []string{
+		"item_type", "reaction",
+		"reaction_type", "like",
+		"action", "send_item",
+		"thread_ids", "[" + threadID + "]",
+		"send_attribution", "inbox",
+		"client_context", otid,
+	}
+	status := "deleted"
+	if !remove {
+		status = "created"
+		form = append(form, "super_react_type", "none")
+	}
+	form = append(form,
+		"reaction_action_source", "emoji_tray",
+		"device_id", session.Device.AndroidDeviceID,
+		"mutation_token", otid,
+		"_uuid", session.Device.DeviceID,
+		"emoji", emoji,
+		"node_type", "item",
+		"original_message_client_context", target.ClientContext,
+		"offline_threading_id", otid,
+		"reaction_status", status,
+		"item_id", target.ItemID,
+	)
+	if target.ItemType == "raven_media" || target.ItemType == "voice_media" {
+		form = append(form, "target_item_type", target.ItemType)
+	}
+	_, err := c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/reaction/", orderedQuery(form...))
+	return err
+}
+
+func (c *Client) DeleteNativeItem(ctx context.Context, threadID string, target *directtypes.ItemRef) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	_, err := c.makeNativePostRequest(ctx, "direct_v2/threads/"+threadID+"/items/"+target.ItemID+"/delete/", orderedQuery(
+		"send_attribution", "inbox",
+		"_uuid", session.Device.DeviceID,
+		"original_message_client_context", target.ClientContext,
+	))
+	return err
+}
+
+type editItemVariables struct {
+	OfflineThreadingID string                     `json:"offline_threading_id"`
+	IGThreadIGID       string                     `json:"ig_thread_igid"`
+	TargetItemID       string                     `json:"target_item_id"`
+	Body               slidetypes.SensitiveString `json:"body"`
+}
+
+func makeNativeMutation[T any](ctx context.Context, c *Client, docName, rootFieldName string, variables any) (resp T, err error) {
+	if !c.HasNativeSession() {
+		err = ErrNativeSessionMissing
+		return
+	}
+	body, err := c.makeIGraphQLRequest(ctx, docName, rootFieldName, variables)
+	if err != nil {
+		return
+	}
+	var wrappedResp graphql.Response[T]
+	if err = json.Unmarshal(body, &wrappedResp); err != nil {
+		err = fmt.Errorf("failed to unmarshal %T: %w", resp, err)
+		return
+	}
+	return wrappedResp.Data, wrappedResp.AsError()
+}
+
+func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *directtypes.ItemRef, text string) error {
+	resp, err := makeNativeMutation[struct {
+		Edited bool `json:"direct_edit_message"`
+	}](ctx, c, "IGDirectEditMessageMutationPando", "direct_edit_message", &editItemVariables{
+		OfflineThreadingID: target.ClientContext,
+		IGThreadIGID:       threadID,
+		TargetItemID:       target.ItemID,
+		Body:               slidetypes.SensitiveString{Value: text},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to edit message: %w", err)
+	} else if !resp.Edited {
+		return errors.New("edit response wasn't true")
+	}
+	return nil
+}
+
+type itemSeenVariables struct {
+	Metadata struct {
+		Sampled            bool   `json:"sampled"`
+		OfflineThreadingID string `json:"offline_threading_id"`
+		IGThreadIGID       string `json:"ig_thread_igid"`
+	} `json:"metadata"`
+	Data struct {
+		SHHItemID                  *string `json:"shh_item_id"`
+		ItemID                     string  `json:"item_id"`
+		MessageID                  *string `json:"message_id"`
+		DisappearingMessagesOTID   *string `json:"disappearing_messages_otid"`
+		DisappearingMessagesItemID *string `json:"disappearing_messages_item_id"`
+	} `json:"data"`
+}
+
+func (c *Client) MarkNativeItemSeen(ctx context.Context, threadID, itemID string) error {
+	var vars itemSeenVariables
+	vars.Metadata.OfflineThreadingID = strconv.FormatInt(methods.GenerateEpochID(), 10)
+	vars.Metadata.IGThreadIGID = threadID
+	vars.Data.ItemID = itemID
+	resp, err := makeNativeMutation[struct {
+		Seen bool `json:"xig_direct_item_seen"`
+	}](ctx, c, "IGDirectItemSeenMutation", "xig_direct_item_seen", &vars)
+	if err != nil {
+		return fmt.Errorf("failed to mark item seen: %w", err)
+	} else if !resp.Seen {
+		return errors.New("item seen response wasn't true")
+	}
+	return nil
+}
+
 func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenRequest) (*slidetypes.SendMediaResponse, error) {
 	session := c.GetInstagramNativeSession()
 	if session == nil {
@@ -400,21 +642,11 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 	if err != nil {
 		return nil, fmt.Errorf("failed to send raven media: %w", err)
 	}
-	var resp struct {
-		Payload struct {
-			MessageID string                   `json:"msg_id"`
-			Timestamp jsontime.UnixMicroString `json:"timestamp"`
-		} `json:"payload"`
-	}
-	if err = json.Unmarshal(body, &resp); err != nil {
+	msg, err := parseItemAck(body, "raven_media")
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse raven send response: %w", err)
-	} else if resp.Payload.MessageID == "" {
-		return nil, errors.New("raven send response has no message ID")
 	}
-	return &slidetypes.SendMediaResponse{Message: slidetypes.SentMessage{
-		ID:          resp.Payload.MessageID,
-		TimestampMS: jsontime.UnixMilliString{Time: resp.Payload.Timestamp.Time},
-	}}, nil
+	return &slidetypes.SendMediaResponse{Message: msg}, nil
 }
 
 func (c *Client) uploadRavenMedia(ctx context.Context, req *directtypes.SendRavenRequest) (string, error) {
