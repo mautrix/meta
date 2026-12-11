@@ -126,6 +126,7 @@ func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientE
 			go func() {
 				if ic.doWaitMailboxProcessed(ctx) == nil {
 					ic.doChatBackfill(ctx, "", time.Time{})
+					ic.doMessageRequestBackfill(ctx)
 				}
 			}()
 		}

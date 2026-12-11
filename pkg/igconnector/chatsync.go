@@ -18,6 +18,7 @@ package igconnector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"strings"
@@ -37,6 +38,8 @@ var (
 	chatBackfillSlotsOnce sync.Once
 	chatBackfillSlots     chan struct{}
 )
+
+const messageRequestMaxAge = 30 * 24 * time.Hour
 
 func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slidetypes.Mailbox) {
 	wait := make(chan struct{})
@@ -316,5 +319,113 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 	err := ic.UserLogin.Save(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to save user login after chat backfill")
+	}
+}
+
+func (ic *IGClient) doMessageRequestBackfill(ctx context.Context) {
+	defer func() {
+		if v := recover(); v != nil {
+			zerolog.Ctx(ctx).Err(exerrors.RecoverToError(v)).
+				Bytes(zerolog.ErrorStackFieldName, debug.Stack()).
+				Msg("Panic in message request backfill")
+		}
+	}()
+	viewerFBID := metaid.ParseUserLoginID(ic.UserLogin.ID)
+	if viewerFBID == 0 {
+		return
+	}
+	ic.chatBackfillLock.Lock()
+	defer ic.chatBackfillLock.Unlock()
+	if !ic.LoginMeta.BackfillCompleted || ic.LoginMeta.RequestsBackfillCompleted {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ic.stopChatBackfill.Store(&cancel)
+	defer ic.stopChatBackfill.Store(nil)
+
+	log := zerolog.Ctx(ctx).With().Str("action", "message request backfill").Logger()
+	ctx = log.WithContext(ctx)
+
+	if !ic.newLogin {
+		release, err := ic.Main.waitForChatBackfillSlot(ctx)
+		if err != nil {
+			return
+		}
+		defer release()
+	}
+
+	count, err := ic.backfillMessageRequests(ctx, viewerFBID)
+	if err != nil {
+		log.Err(err).Int("request_count", count).Msg("Failed to backfill message requests")
+		return
+	}
+	log.Info().Int("request_count", count).Msg("Completed message request backfill")
+	ic.LoginMeta.RequestsBackfillCompleted = true
+	if err = ic.UserLogin.Save(ctx); err != nil {
+		log.Err(err).Msg("Failed to save user login after message request backfill")
+	}
+}
+
+func (ic *IGClient) backfillMessageRequests(ctx context.Context, viewerFBID int64) (count int, err error) {
+	if ic.Client.HasNativeSession() {
+		threads, err := ic.Client.FetchNativeRequests(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("failed to fetch message requests: %w", err)
+		}
+		for _, thread := range threads {
+			if thread == nil || thread.Spam {
+				continue
+			}
+			if _, err = ic.queueNativeThread(ctx, thread, "backfill"); err != nil {
+				return count, fmt.Errorf("failed to queue message request %s: %w", thread.ThreadID, err)
+			}
+			count++
+		}
+		return count, nil
+	}
+	newerThan := time.Now().Add(-messageRequestMaxAge).UnixMilli()
+	resp, err := ic.Client.GetMessageRequests(ctx, newerThan)
+	if err != nil {
+		return 0, fmt.Errorf("failed to fetch message requests: %w", err)
+	} else if resp.Mailbox == nil {
+		return 0, errors.New("message request response didn't contain a mailbox")
+	}
+	threads := resp.Mailbox.ThreadsByFolder
+	maxBatches := ic.Main.Config.ThreadBackfill.BatchCount
+	for batchCount := 1; ; batchCount++ {
+		for _, edge := range threads.Edges {
+			if edge.Node.AsIGDirectThread == nil || edge.Node.AsIGDirectThread.Users == nil {
+				continue
+			}
+			thread := edge.Node.AsIGDirectThread
+			if err = ic.saveThreadMappings(ctx, thread); err != nil {
+				return count, fmt.Errorf("failed to save thread mappings for message request %s: %w", thread.ID, err)
+			}
+			if res := ic.UserLogin.QueueRemoteEvent(ic.wrapChatResync(thread, false, "backfill")); !res.Success {
+				return count, fmt.Errorf("failed to queue message request %s: %w", thread.ID, res.Error)
+			}
+			count++
+		}
+		if !threads.PageInfo.HasNextPage || threads.PageInfo.EndCursor == "" || (maxBatches >= 0 && batchCount >= maxBatches) {
+			return count, nil
+		}
+		select {
+		case <-time.After(ic.Main.Config.ThreadBackfill.BatchDelay):
+		case <-ctx.Done():
+			return count, ctx.Err()
+		}
+		page, err := ic.Client.PaginateMailbox(ctx, slidetypes.MakePaginateMailboxRequest(viewerFBID, threads.PageInfo.EndCursor, "PENDING", &newerThan))
+		if err != nil && page != nil && page.Mailbox != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Message request page contained errors, ignoring")
+			err = nil
+		}
+		if err != nil {
+			return count, fmt.Errorf("failed to fetch more message requests: %w", err)
+		} else if page.Mailbox == nil {
+			return count, errors.New("message request page didn't contain a mailbox")
+		}
+		threads = page.Mailbox.ThreadsByFolder
 	}
 }

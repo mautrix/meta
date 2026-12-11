@@ -83,9 +83,10 @@ type UserLoginMetadata struct {
 	HistorySkipped         bool                          `json:"history_skipped,omitempty"`
 
 	// Thread backfill state
-	BackfillCompleted     bool   `json:"backfill_completed,omitempty"`
-	E2EEBackfillCompleted bool   `json:"e2ee_backfill_completed,omitempty"`
-	ThreadBackfillCursor  string `json:"thread_backfill_cursor,omitempty"`
+	BackfillCompleted         bool   `json:"backfill_completed,omitempty"`
+	RequestsBackfillCompleted bool   `json:"requests_backfill_completed,omitempty"`
+	E2EEBackfillCompleted     bool   `json:"e2ee_backfill_completed,omitempty"`
+	ThreadBackfillCursor      string `json:"thread_backfill_cursor,omitempty"`
 }
 
 func (m *UserLoginMetadata) CopyFrom(other any) {
