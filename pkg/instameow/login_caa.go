@@ -196,6 +196,7 @@ func (c *Client) registerInstagramUSDID(ctx context.Context, state *mobileLoginS
 			return nil
 		}
 	}
+	c.logRedactedLoginResponse("usdid_registration", nil, body)
 	return errors.New("instagram rejected USDID registration")
 }
 
@@ -308,7 +309,7 @@ func instagramCAAValue(bundle *bloks.BloksBundle, replacement string) string {
 
 func (c *Client) prepareInstagramCAAPreflight(ctx context.Context, state *instagramCAALoginState, username string) error {
 	if err := c.registerInstagramUSDID(ctx, state.Mobile); err != nil {
-		return err
+		c.log.Warn().Err(err).Msg("Failed to register Instagram USDID")
 	}
 	process, err := c.makeInstagramBloksRequest(ctx, &bloks.BloksActionDocInstagram,
 		instagramCAALoginEntrypoint, instagramCAAProcessParams(state), "", "")

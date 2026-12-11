@@ -160,6 +160,10 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 			m.log.Debug().Int64("ls_version", m.configs.VersionID).Msg("Found LSVersion in SSJS")
 			break
 		}
+	case "HasteSupportData":
+		if len(data.Data) >= 3 {
+			m.handleHasteSupportData(data.Data[2])
+		}
 	case "RelayPrefetchedStreamCache":
 		if len(data.Data) < 3 {
 			return nil
@@ -173,6 +177,19 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 		return m.handleLightSpeedQLRequest(rpsc.BBox.BBox.Result, m.parseGraphMethodName(rpsc.PreloadID))
 	}
 	return nil
+}
+
+var messengerOpenWritePaths = []string{"#.gkxData.9575.result", "#.qexData.2933.r", "#.qexData.2960.r", "#.qexData.848.r"}
+
+func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
+	for _, path := range messengerOpenWritePaths {
+		for _, res := range gjson.GetBytes(data, path).Array() {
+			if res.Type == gjson.True {
+				m.log.Debug().Str("path", path).Msg("Messenger open write is enabled")
+				m.configs.MessengerOpenWrite = true
+			}
+		}
+	}
 }
 
 func (m *ModuleParser) handleLightSpeedQLRequest(data json.RawMessage, parserFunc string) error {
