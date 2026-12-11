@@ -104,6 +104,7 @@ func NewModuleParser(client Client, http *HTTPClient, configs *Configs) *ModuleP
 }
 
 func (m *ModuleParser) Load(ctx context.Context, page string) error {
+	m.configs.MessengerOpenWrite = false
 	htmlData, err := m.http.fetchPageData(ctx, page)
 	if err != nil {
 		return err
@@ -336,7 +337,7 @@ func (m *ModuleParser) handleModule(data *ModuleEntry) error {
 			return fmt.Errorf("failed to handle bootloader payload: %w", err)
 		}
 	case "HasteSupportData":
-		//m.log.Debug().Bytes("data", data.Data[2]).Msg("Got haste support data")
+		m.handleHasteSupportData(data.Data[2])
 	}
 	return nil
 }
