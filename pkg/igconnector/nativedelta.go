@@ -295,10 +295,10 @@ func (ic *IGClient) findNativeItemMessageID(ctx context.Context, portalKey netwo
 		if !ok {
 			continue
 		}
-		meta, _ := part.Metadata.(*metaid.MessageMetadata)
-		if meta != nil && meta.IGItemID == itemID {
+		meta := part.Metadata.(*metaid.MessageMetadata)
+		if meta.IGItemID == itemID {
 			return id.ID, nil
-		} else if meta == nil || meta.IGItemID == "" {
+		} else if meta.IGItemID == "" {
 			candidates = append(candidates, id.ID)
 		}
 	}

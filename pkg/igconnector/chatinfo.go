@@ -65,10 +65,7 @@ func (ic *IGClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*br
 		if err != nil {
 			return nil, err
 		} else if user == nil {
-			return &bridgev2.UserInfo{
-				Name:   new(ic.Main.Config.FormatDisplayname(DisplaynameParams{DisplayName: "Instagram user"})),
-				Avatar: &bridgev2.Avatar{Remove: true},
-			}, nil
+			return nil, nil
 		}
 		info := ic.wrapUserInfo(user.ToSlide())
 		info.ExtraUpdates = nil

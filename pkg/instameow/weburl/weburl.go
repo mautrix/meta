@@ -23,6 +23,8 @@ import (
 	"go.mau.fi/util/emojirunes"
 )
 
+// TODO replace this package with xurls? (unless it's too different from what native instagram android does)
+
 const (
 	urlUCSChar = `\x{A1}-\x{1FFF}\x{200B}-\x{2027}\x{202A}-\x{202E}\x{2030}-\x{2FFF}\x{3001}-\x{D7FF}` +
 		`\x{F900}-\x{FDCF}\x{FDF0}-\x{FFEF}\x{10000}-\x{DFFFD}\x{E1000}-\x{EFFFD}`
