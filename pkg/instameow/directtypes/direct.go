@@ -30,6 +30,7 @@ import (
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
 type InboxResponse struct {
@@ -134,12 +135,13 @@ type Thread struct {
 }
 
 type User struct {
-	PK                       int64  `json:"pk"`
-	Username                 string `json:"username"`
-	FullName                 string `json:"full_name"`
-	ProfilePicURL            string `json:"profile_pic_url"`
-	InteropMessagingUserFBID int64  `json:"interop_messaging_user_fbid"`
-	AIAgentType              string `json:"ai_agent_type"`
+	PK                       int64                `json:"pk"`
+	Username                 string               `json:"username"`
+	FullName                 string               `json:"full_name"`
+	ProfilePicURL            string               `json:"profile_pic_url"`
+	InteropMessagingUserFBID int64                `json:"interop_messaging_user_fbid"`
+	FBIDV2                   types.StringOrNumber `json:"fbid_v2"`
+	AIAgentType              string               `json:"ai_agent_type"`
 	FriendshipStatus         *struct {
 		Blocking *bool `json:"blocking"`
 	} `json:"friendship_status"`

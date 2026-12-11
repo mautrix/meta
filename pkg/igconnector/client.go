@@ -123,6 +123,7 @@ func (ic *IGClient) ensureIGClient() {
 			EventHandler:      ic.handleIGEvent,
 			DisableTyping:     ic.Main.Config.DisableTyping,
 			NativeSession:     ic.LoginMeta.InstagramNativeSession,
+			OwnFBID:           metaid.ParseUserLoginID(ic.UserLogin.ID),
 			SaveNativeSession: ic.saveNativeSession,
 
 			LogRedactedLoginResponses: ic.Main.Config.LogRedactedLoginResponses,
@@ -324,7 +325,9 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 				Error:      MetaGraphQLError,
 				Message:    gqlErr.Message,
 			})
-		} else if errors.Is(err, instameow.ErrInboxMissingViewer) && attempts < MaxConnectRetries {
+		} else if attempts < MaxConnectRetries && (errors.Is(err, instameow.ErrInboxMissingViewer) || (cli.HasNativeSession() && (isInstagramTimeout(err) ||
+			errors.Is(err, httpclient.ErrRequestFailed) ||
+			errors.Is(err, httpclient.ErrResponseReadFailed)))) {
 			ic.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      MetaConnectError,

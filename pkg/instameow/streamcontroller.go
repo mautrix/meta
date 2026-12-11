@@ -60,7 +60,7 @@ func (c *Client) connectStreamController(ctx context.Context) {
 			sock.Log.Warn().Err(err).
 				Int("sequential_failures", sequentialFailures).
 				Msg("Connection failed, reconnecting...")
-			if c.cookies.IsLoggedIn() && !c.IsAuthenticated() {
+			if !c.HasNativeSession() && c.cookies.IsLoggedIn() && !c.IsAuthenticated() {
 				if _, reloadErr := c.ReloadIndex(ctx); reloadErr != nil {
 					sock.Log.Err(reloadErr).Msg("Failed to reload index for typing stream without logged-in viewer")
 				}
@@ -138,7 +138,11 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 				return err
 			}
 			var tsp typingSubscribePayload
-			tsp.InputData.UserID = c.configs.BrowserConfigTable.PolarisViewer.ID
+			if session := c.mobileSession.Load(); session != nil {
+				tsp.InputData.UserID = session.UserID
+			} else {
+				tsp.InputData.UserID = c.configs.BrowserConfigTable.PolarisViewer.ID
+			}
 			tsp.Options.UseOSSResponseFormat = true
 			tsp.Options.ClientHasODSUsecaseCounters = true
 			tspMarshaled, err := json.Marshal(tsp)
