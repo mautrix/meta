@@ -112,6 +112,16 @@ func (mc *MessageConverter) ToMatrix(
 			}
 			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "audio", i, mc.audioReuploadParams(att)))
 		}
+	case *slidetypes.MessageContentFile:
+		if att := content.Attachment; att.AttachmentCDNURL == "" && att.IGFallbackURL != "" {
+			var err error
+			if att.AttachmentCDNURL, err = client.FetchMediaFallback(ctx, att.IGFallbackURL); err != nil {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch file through its fallback URL")
+			}
+		}
+		params := mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeFile)
+		params.FileName = content.FileName
+		cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "file", 0, params))
 	case *slidetypes.MessageContentMultiMedia:
 		for i, att := range content.Attachments {
 			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "multimedia", i, mc.attachmentReuploadParams(att, table.AttachmentTypeNone)))
@@ -381,7 +391,7 @@ func (mc *MessageConverter) attachmentReuploadParams(att *slidetypes.Attachment,
 		URL:            cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL),
 		PreviewWidth:   att.PreviewWidth,
 		PreviewHeight:  att.PreviewHeight,
-		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID},
+		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID, FallbackURL: att.IGFallbackURL},
 	}
 }
 
@@ -393,7 +403,7 @@ func (mc *MessageConverter) audioReuploadParams(att *slidetypes.AudioAttachment)
 		AttachmentType: table.AttachmentTypeAudio,
 		URL:            att.AttachmentCDNURL,
 		Duration:       att.PlayableDurationMS,
-		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID},
+		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID, FallbackURL: att.IGFallbackURL},
 	}
 }
 

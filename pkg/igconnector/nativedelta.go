@@ -238,7 +238,9 @@ func (ic *IGClient) handleNativeItem(
 			if poll, ok := msg.Content.Content.(*slidetypes.MessageContentPoll); ok {
 				return ic.handleNativePoll(ctx, thread.portalKey, msg, poll)
 			}
-			return ic.handleMessage(thread.portalKey, msg), nil
+			wrapped := ic.wrapMessage(thread.portalKey, msg)
+			wrapped.TransactionID = networkid.TransactionID(item.ClientContext)
+			return ic.UserLogin.QueueRemoteEvent(wrapped), nil
 		}
 		zerolog.Ctx(ctx).Warn().
 			Str("item_type", item.ItemType).

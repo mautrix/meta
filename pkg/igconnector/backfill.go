@@ -169,11 +169,12 @@ func (ic *IGClient) fetchForwardBackfillFrom(
 	}
 	wrapped, complete := ic.wrapBackfillMessages(ctx, params.Portal, messages)
 	return &bridgev2.FetchMessagesResponse{
-		Messages:         wrapped,
-		Forward:          true,
-		MarkRead:         markRead,
-		ReadUpTo:         readUpTo,
-		CompleteCallback: complete,
+		Messages:                wrapped,
+		Forward:                 true,
+		MarkRead:                markRead,
+		ReadUpTo:                readUpTo,
+		CompleteCallback:        complete,
+		AggressiveDeduplication: native,
 	}, ctx.Err()
 }
 
@@ -268,6 +269,9 @@ func (ic *IGClient) wrapBackfillMessages(
 			StreamOrder: msg.Node.TimestampMS.UnixMilli(),
 			Reactions:   make([]*bridgev2.BackfillReaction, len(msg.Node.Reactions)),
 			//TxnID: msg.Node.OfflineThreadingID,
+		}
+		if msg.Node.IGItemID != "" {
+			out[i].TxnID = networkid.TransactionID(msg.Node.OfflineThreadingID)
 		}
 		var reactionTargetPart *networkid.PartID
 		for _, part := range out[i].Parts {

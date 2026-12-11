@@ -32,6 +32,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -204,6 +205,9 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		return nil, wrapConversionError(err)
 	}
 
+	if req, ok := converted.(*directtypes.SendStoreStickerRequest); ok {
+		return ic.sendNativeStoreSticker(ctx, msg, req)
+	}
 	var resp interface {
 		GetMessage() slidetypes.SentMessage
 	}
@@ -219,6 +223,11 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		})
 	case *slidetypes.SendStoreStickerRequest:
 		resp, err = cli.SendStoreSticker(ctx, req)
+	case *directtypes.SendMediaRequest:
+		if !req.IsFile {
+			req.ReplyTo, req.ReplyToUserID = ic.fillNativeReply(ctx, msg)
+		}
+		resp, err = cli.SendNativeMedia(ctx, req)
 	case *directtypes.SendRavenRequest:
 		resp, err = cli.SendRaven(ctx, req)
 	default:
@@ -247,6 +256,33 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 	}, nil
 }
 
+func (ic *IGClient) sendNativeStoreSticker(
+	ctx context.Context, msg *bridgev2.MatrixMessage, req *directtypes.SendStoreStickerRequest,
+) (*bridgev2.MatrixMessageResponse, error) {
+	req.ReplyTo, _ = ic.fillNativeReply(ctx, msg)
+	txnID := networkid.TransactionID(req.ClientContext)
+	msg.AddPendingToSave(nil, txnID, func(evt bridgev2.RemoteMessage, dbMsg *database.Message) (bool, error) {
+		switch echo := evt.(type) {
+		case *simplevent.Message[*slidetypes.Message]:
+			dbMsg.Metadata = &metaid.MessageMetadata{
+				IGItemID:        echo.Data.IGItemID,
+				IGClientContext: req.ClientContext,
+				IGItemType:      echo.Data.IGItemType,
+			}
+		case *bridgev2.BackfillMessage:
+			if len(echo.Parts) > 0 && echo.Parts[0].DBMetadata != nil {
+				dbMsg.Metadata = echo.Parts[0].DBMetadata
+			}
+		}
+		return true, nil
+	})
+	if err := ic.Client.SendNativeStoreSticker(ctx, req); err != nil {
+		msg.RemovePending(txnID)
+		return nil, wrapInstagramError(err)
+	}
+	return &bridgev2.MatrixMessageResponse{Pending: true}, nil
+}
+
 func (ic *IGClient) ensureNativeItem(ctx context.Context, portal *bridgev2.Portal, msg *database.Message) (*directtypes.ItemRef, error) {
 	msgMeta := msg.Metadata.(*metaid.MessageMetadata)
 	if msgMeta.IGItemType == "" {
@@ -270,16 +306,22 @@ func (ic *IGClient) ensureNativeItem(ctx context.Context, portal *bridgev2.Porta
 	}, nil
 }
 
-func (ic *IGClient) fillNativeTextRequest(ctx context.Context, msg *bridgev2.MatrixMessage, req *directtypes.SendTextRequest) {
-	if msg.ReplyTo != nil {
-		var err error
-		if req.ReplyTo, err = ic.ensureNativeItem(ctx, msg.Portal, msg.ReplyTo); err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to find reply target item, sending without reply")
-			req.ReplyTo = nil
-		} else if req.ReplyToUserID, err = ic.getNativeUserID(ctx, msg.ReplyTo.SenderID); err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get IGID of reply target sender")
-		}
+func (ic *IGClient) fillNativeReply(ctx context.Context, msg *bridgev2.MatrixMessage) (replyTo *directtypes.ItemRef, replyToUserID string) {
+	if msg.ReplyTo == nil {
+		return
 	}
+	var err error
+	if replyTo, err = ic.ensureNativeItem(ctx, msg.Portal, msg.ReplyTo); err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to find reply target item, sending without reply")
+		return nil, ""
+	} else if replyToUserID, err = ic.getNativeUserID(ctx, msg.ReplyTo.SenderID); err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get IGID of reply target sender")
+	}
+	return
+}
+
+func (ic *IGClient) fillNativeTextRequest(ctx context.Context, msg *bridgev2.MatrixMessage, req *directtypes.SendTextRequest) {
+	req.ReplyTo, req.ReplyToUserID = ic.fillNativeReply(ctx, msg)
 	if len(req.Commands) > 0 {
 		members, err := ic.Main.Bridge.Matrix.GetMembers(ctx, msg.Portal.MXID)
 		if err != nil {

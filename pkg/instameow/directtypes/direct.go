@@ -59,6 +59,27 @@ type SendRavenRequest struct {
 	Video         bool
 }
 
+type SendMediaRequest struct {
+	ThreadID          string
+	ClientContext     string
+	Data              []byte
+	MimeType          string
+	FileName          string
+	IsFile            bool
+	IsVoice           bool
+	Waveform          []float64
+	WaveformFrequency int
+	ReplyTo           *ItemRef
+	ReplyToUserID     string
+}
+
+type SendStoreStickerRequest struct {
+	ThreadID      string
+	ClientContext string
+	StickerID     string
+	ReplyTo       *ItemRef
+}
+
 type SendTextRequest struct {
 	ThreadID          string
 	RecipientID       string

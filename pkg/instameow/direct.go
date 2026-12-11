@@ -468,6 +468,16 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 	return &slidetypes.SendTextResponse{Message: msg}, nil
 }
 
+func dropEmptyReplyFields(form []string) []string {
+	out := form[:0]
+	for i := 0; i+1 < len(form); i += 2 {
+		if form[i+1] != "" || !strings.HasPrefix(form[i], "replied_to_") {
+			out = append(out, form[i], form[i+1])
+		}
+	}
+	return out
+}
+
 func appendJSONField[T any](form []string, key string, value []T) []string {
 	if len(value) == 0 {
 		return form
@@ -534,7 +544,7 @@ type editItemVariables struct {
 	Body               slidetypes.SensitiveString `json:"body"`
 }
 
-func makeNativeMutation[T any](ctx context.Context, c *Client, docName, rootFieldName string, variables any) (resp T, err error) {
+func makeNativeGraphQLRequest[T any](ctx context.Context, c *Client, docName, rootFieldName string, variables any) (resp T, err error) {
 	if !c.HasNativeSession() {
 		err = ErrNativeSessionMissing
 		return
@@ -552,7 +562,7 @@ func makeNativeMutation[T any](ctx context.Context, c *Client, docName, rootFiel
 }
 
 func (c *Client) EditNativeItem(ctx context.Context, threadID string, target *directtypes.ItemRef, text string) error {
-	resp, err := makeNativeMutation[struct {
+	resp, err := makeNativeGraphQLRequest[struct {
 		Edited bool `json:"direct_edit_message"`
 	}](ctx, c, "IGDirectEditMessageMutationPando", "direct_edit_message", &editItemVariables{
 		OfflineThreadingID: target.ClientContext,
@@ -588,13 +598,47 @@ func (c *Client) MarkNativeItemSeen(ctx context.Context, threadID, itemID string
 	vars.Metadata.OfflineThreadingID = strconv.FormatInt(methods.GenerateEpochID(), 10)
 	vars.Metadata.IGThreadIGID = threadID
 	vars.Data.ItemID = itemID
-	resp, err := makeNativeMutation[struct {
+	resp, err := makeNativeGraphQLRequest[struct {
 		Seen bool `json:"xig_direct_item_seen"`
 	}](ctx, c, "IGDirectItemSeenMutation", "xig_direct_item_seen", &vars)
 	if err != nil {
 		return fmt.Errorf("failed to mark item seen: %w", err)
 	} else if !resp.Seen {
 		return errors.New("item seen response wasn't true")
+	}
+	return nil
+}
+
+type storeStickerVariables struct {
+	Data struct {
+		StickerID                string   `json:"sticker_id"`
+		EphemeralDurationSec     *int     `json:"ephemeral_duration_sec"`
+		EphemeralViewDurationSec *int     `json:"ephemeral_view_duration_sec"`
+		IGThreadIGID             string   `json:"ig_thread_igid"`
+		OfflineThreadingID       string   `json:"offline_threading_id"`
+		RecipientIGIDs           []string `json:"recipient_igids"`
+		RepliedToClientContext   *string  `json:"replied_to_client_context"`
+		RepliedToItemID          *string  `json:"replied_to_item_id"`
+		SendAttribution          *string  `json:"send_attribution"`
+	} `json:"data"`
+}
+
+func (c *Client) SendNativeStoreSticker(ctx context.Context, req *directtypes.SendStoreStickerRequest) error {
+	var vars storeStickerVariables
+	vars.Data.StickerID = req.StickerID
+	vars.Data.IGThreadIGID = req.ThreadID
+	vars.Data.OfflineThreadingID = req.ClientContext
+	if req.ReplyTo != nil {
+		vars.Data.RepliedToClientContext = &req.ReplyTo.ClientContext
+		vars.Data.RepliedToItemID = &req.ReplyTo.ItemID
+	}
+	resp, err := makeNativeGraphQLRequest[struct {
+		Sent bool `json:"xig_direct_store_sticker_send"`
+	}](ctx, c, "IGDirectStoreStickerSendMutationPando", "xig_direct_store_sticker_send", &vars)
+	if err != nil {
+		return fmt.Errorf("failed to send sticker: %w", err)
+	} else if !resp.Sent {
+		return errors.New("sticker send response wasn't true")
 	}
 	return nil
 }
@@ -649,6 +693,128 @@ func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenReques
 	return &slidetypes.SendMediaResponse{Message: msg}, nil
 }
 
+func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMediaRequest) (*slidetypes.SendMediaResponse, error) {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return nil, ErrNativeSessionMissing
+	}
+	uploadID := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	var namespace, path, itemType string
+	h := c.instagramAccountManagerHeaders()
+	h.Set("x-fb-friendly-name", "undefined:media-upload")
+	switch {
+	case req.IsVoice:
+		namespace, path, itemType = "messenger_audio", "voice_attachment/", "voice_media"
+	case !req.IsFile && strings.HasPrefix(req.MimeType, "video/"):
+		namespace, path, itemType = "messenger_video", "video_attachment/", "media"
+	case !req.IsFile && strings.HasPrefix(req.MimeType, "image/"):
+		namespace, path, itemType = "messenger_image", "photo_attachment/", "media"
+		h.Set("X-Instagram-Rupload-Params", `{"is_optimistic_upload":"true"}`)
+		if req.MimeType == "image/gif" {
+			itemType = "animated_media"
+		}
+	default:
+		namespace, path, itemType = "messenger_file", "file_attachment/", "media"
+		h.Set("x-entity-name", strings.Map(func(r rune) rune {
+			if r < ' ' || r == 0x7f {
+				return -1
+			}
+			return r
+		}, req.FileName))
+	}
+	mediaID, err := c.uploadNativeMedia(ctx, uploadID, namespace, req.Data, req.MimeType, h)
+	if err != nil {
+		return nil, fmt.Errorf("failed to upload media: %w", err)
+	}
+	attachmentFBID := strconv.FormatInt(mediaID, 10)
+	var replyCC, replyAction, replyItemID, replyType string
+	if req.ReplyTo != nil {
+		replyCC, replyAction, replyItemID, replyType = req.ReplyTo.ClientContext, "long_press", req.ReplyTo.ItemID, req.ReplyTo.ItemType
+	}
+	var form []string
+	switch path {
+	case "file_attachment/":
+		form = []string{
+			"thread_id", req.ThreadID,
+			"send_attribution", "inbox",
+			"attachment_fbid", attachmentFBID,
+			"mutation_token", req.ClientContext,
+			"_uuid", session.Device.DeviceID,
+		}
+	case "voice_attachment/":
+		waveform, _ := json.Marshal(req.Waveform)
+		form = []string{
+			"action", "send_item",
+			"thread_ids", "[" + req.ThreadID + "]",
+			"send_attribution", "inbox",
+			"client_context", req.ClientContext,
+			"replied_to_client_context", replyCC,
+			"attachment_fbid", attachmentFBID,
+			"replied_to_action_source", replyAction,
+			"replied_to_item_id", replyItemID,
+			"device_id", session.Device.AndroidDeviceID,
+			"mutation_token", req.ClientContext,
+			"replied_to_target_type", replyType,
+			"_uuid", session.Device.DeviceID,
+			"waveform", string(waveform),
+			"waveform_sampling_frequency_hz", strconv.Itoa(req.WaveformFrequency),
+			"upload_id", uploadID,
+			"replied_to_user_id", req.ReplyToUserID,
+			"offline_threading_id", req.ClientContext,
+		}
+	case "video_attachment/":
+		form = []string{
+			"action", "send_item",
+			"thread_ids", "[" + req.ThreadID + "]",
+			"send_attribution", "inbox",
+			"client_context", req.ClientContext,
+			"is_duplicate_attachment", "false",
+			"replied_to_client_context", replyCC,
+			"attachment_fbid", attachmentFBID,
+			"meta_gallery_media_info", "[]",
+			"replied_to_action_source", replyAction,
+			"replied_to_item_id", replyItemID,
+			"video_result", "",
+			"device_id", session.Device.AndroidDeviceID,
+			"mutation_token", req.ClientContext,
+			"replied_to_target_type", replyType,
+			"_uuid", session.Device.DeviceID,
+			"replied_to_user_id", req.ReplyToUserID,
+			"offline_threading_id", req.ClientContext,
+		}
+	default:
+		form = []string{
+			"action", "send_item",
+			"thread_ids", "[" + req.ThreadID + "]",
+			"send_attribution", "inbox",
+			"client_context", req.ClientContext,
+			"is_duplicate_attachment", "false",
+			"replied_to_client_context", replyCC,
+			"attachment_fbid", attachmentFBID,
+			"meta_gallery_media_info", "[]",
+			"replied_to_action_source", replyAction,
+			"replied_to_item_id", replyItemID,
+			"device_id", session.Device.AndroidDeviceID,
+			"mutation_token", req.ClientContext,
+			"replied_to_target_type", replyType,
+			"_uuid", session.Device.DeviceID,
+			"allow_full_aspect_ratio", "true",
+			"replied_to_user_id", req.ReplyToUserID,
+			"offline_threading_id", req.ClientContext,
+		}
+	}
+	form = dropEmptyReplyFields(form)
+	body, err := c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/"+path, orderedQuery(form...))
+	if err != nil {
+		return nil, fmt.Errorf("failed to send media: %w", err)
+	}
+	msg, err := parseItemAck(body, itemType)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse media send response: %w", err)
+	}
+	return &slidetypes.SendMediaResponse{Message: msg}, nil
+}
+
 func (c *Client) uploadRavenMedia(ctx context.Context, req *directtypes.SendRavenRequest) (string, error) {
 	namespace := "messenger_image"
 	if req.Video {
@@ -698,7 +864,7 @@ type muteThreadVariables struct {
 }
 
 func (c *Client) MuteNativeThread(ctx context.Context, threadID, otid string, muteSeconds int) error {
-	resp, err := makeNativeMutation[struct {
+	resp, err := makeNativeGraphQLRequest[struct {
 		OK bool `json:"xig_direct_mute_thread"`
 	}](ctx, c, "IGDirectMuteThread", "xig_direct_mute_thread", &muteThreadVariables{
 		OfflineThreadingID: otid,
@@ -720,7 +886,7 @@ type pinThreadVariables struct {
 }
 
 func (c *Client) PinNativeThread(ctx context.Context, threadID string, pin bool) error {
-	resp, err := makeNativeMutation[struct {
+	resp, err := makeNativeGraphQLRequest[struct {
 		Pin *struct{} `json:"xdt_pin_thread"`
 	}](ctx, c, "IGPinThreadMutation", "xdt_pin_thread", &pinThreadVariables{
 		ThreadID: threadID,

@@ -30,6 +30,7 @@ func (*MessageContentPoll) isMessageContent()             {}
 func (*MessageContentImage) isMessageContent()            {}
 func (*MessageContentVideo) isMessageContent()            {}
 func (*MessageContentAudio) isMessageContent()            {}
+func (*MessageContentFile) isMessageContent()             {}
 func (*MessageContentRavenImage) isMessageContent()       {}
 func (*MessageContentRavenVideo) isMessageContent()       {}
 func (*MessageContentAnimatedMedia) isMessageContent()    {}
@@ -122,7 +123,14 @@ type Attachment struct {
 	// Only for videos
 	DashManifest string `json:"dash_manifest"`
 
+	IGFallbackURL string `json:"-"`
+
 	Unrecognized map[string]any `json:",unknown"`
+}
+
+type MessageContentFile struct {
+	Attachment *Attachment
+	FileName   string
 }
 
 type MessageContentAudio struct {

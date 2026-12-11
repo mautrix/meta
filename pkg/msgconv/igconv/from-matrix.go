@@ -63,7 +63,13 @@ func (mc *MessageConverter) ToInstagram(
 	}
 	if evt.Type == event.EventSticker {
 		if nativeStickerID != "" {
-			if meta.IGID == "" {
+			if client.HasNativeSession() {
+				return &directtypes.SendStoreStickerRequest{
+					ThreadID:      meta.IGThreadID,
+					ClientContext: strconv.FormatInt(otid, 10),
+					StickerID:     nativeStickerID,
+				}, nil
+			} else if meta.IGID == "" {
 				return nil, fmt.Errorf("no IGID for thread saved")
 			}
 			return &slidetypes.SendStoreStickerRequest{
@@ -128,19 +134,41 @@ func (mc *MessageConverter) ToInstagram(
 		}
 		return &textReq, nil
 	case event.MsgImage, event.MsgVideo, event.MsgAudio, event.MsgFile:
-		if content.BeeperViewLimited != nil {
-			if replyTo != nil {
-				return nil, bridgev2.ErrUnsupportedViewLimitedType
-			}
+		if content.BeeperViewLimited != nil && replyTo != nil {
+			return nil, bridgev2.ErrUnsupportedViewLimitedType
+		} else if content.BeeperViewLimited != nil || client.HasNativeSession() {
 			data, err := portal.Bridge.Bot.DownloadMedia(ctx, content.URL, content.File)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", bridgev2.ErrMediaDownloadFailed, err)
+			}
+			mimeType := cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data))
+			if content.BeeperViewLimited == nil {
+				if mimeType == "image/gif" {
+					if data, err = mediadl.DownscaleGIF(ctx, data); err != nil {
+						return nil, fmt.Errorf("%w (downscale gif): %w", bridgev2.ErrMediaConvertFailed, err)
+					}
+				}
+				isVoice := content.MsgType == event.MsgAudio && content.MSC3245Voice != nil
+				req := &directtypes.SendMediaRequest{
+					ThreadID:      meta.IGThreadID,
+					ClientContext: strconv.FormatInt(otid, 10),
+					Data:          data,
+					MimeType:      mimeType,
+					FileName:      content.GetFileName(),
+					IsFile:        content.MsgType == event.MsgFile || (content.MsgType == event.MsgAudio && !isVoice),
+					IsVoice:       isVoice,
+				}
+				if isVoice {
+					waveform := mediadl.VoiceWaveform(content)
+					req.Waveform, req.WaveformFrequency = waveform.Amplitudes, waveform.SamplingFrequency
+				}
+				return req, nil
 			}
 			return &directtypes.SendRavenRequest{
 				ThreadID:      meta.IGThreadID,
 				ClientContext: strconv.FormatInt(otid, 10),
 				Data:          data,
-				MimeType:      cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data)),
+				MimeType:      mimeType,
 				Width:         content.GetInfo().Width,
 				Height:        content.GetInfo().Height,
 				Replayable:    content.BeeperViewLimited.Count == 2,
