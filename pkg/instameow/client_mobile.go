@@ -131,7 +131,8 @@ func (c *Client) fetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, t
 	} else if inbox.SeqID == 0 {
 		return nil, time.Time{}, errors.New("native inbox has no seq ID")
 	}
-	// Note: the lastReload timestamp is intentionally not bumped, as we don't have any state that would expire.
+	// The lastReload timestamp is intentionally blank, as we don't have any state that would expire.
+	c.lastReload = time.Time{}
 	c.ownFBID.CompareAndSwap(0, inbox.Viewer.InteropMessagingUserFBID)
 	c.setNativeViewer(inbox.Viewer)
 	mailbox := &slidetypes.Mailbox{UQSeqID: inbox.SeqID, Native: true}
