@@ -243,6 +243,13 @@ type LSMoveThreadToInboxAndUpdateParent struct {
 	Unrecognized map[int]any `json:",omitempty"`
 }
 
+// LSUpdateThreadCustomEmoji is sent when someone changes a thread's quick
+// reaction emoji. CustomEmoji is empty when it's reset to the default.
+type LSUpdateThreadCustomEmoji struct {
+	ThreadKey   int64  `index:"0" json:",omitempty"`
+	CustomEmoji string `index:"1" json:",omitempty"`
+}
+
 type LSUpdateThreadSnippet struct {
 	ThreadKey              int64  `index:"0" json:",omitempty"`
 	Snippet                string `index:"1" json:",omitempty"`
