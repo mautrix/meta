@@ -181,6 +181,9 @@ func (mhp *MatrixHTMLParser) convertPill(displayname, mxid, eventID string, ctx 
 			username = ghost.Name
 		}
 		userID = metaid.ParseUserID(ghost.ID)
+		if userID == 0 {
+			return displayname
+		}
 	} else if user, err := mhp.b.GetExistingUserByMXID(ctx.Ctx, id.UserID(mxid)); err != nil {
 		zerolog.Ctx(ctx.Ctx).Err(err).Str("mxid", mxid).Msg("Failed to get user for mention")
 		return displayname

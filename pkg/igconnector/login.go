@@ -175,6 +175,9 @@ func loginWithCookies(
 			return nil, fmt.Errorf("%w: %w", loginerrors.Unknown.WithInternalError(err), err)
 		}
 	}
+	if requireNative {
+		nativeSession = client.GetInstagramNativeSession()
+	}
 
 	ownFBID := client.GetOwnFBID()
 	if ownFBID == 0 {

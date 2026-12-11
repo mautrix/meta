@@ -225,7 +225,11 @@ func (ic *IGClient) ensurePushMessageReceived(ctx context.Context, pd *pushcrypt
 		return
 	}
 
-	_, err = ic.getAndResyncThread(ctx, meta.IGID, "push message")
+	if ic.Client.HasNativeSession() {
+		_, err = ic.resyncNativeThread(ctx, meta.IGThreadID, "push message")
+	} else {
+		_, err = ic.getAndResyncThread(ctx, meta.IGID, "push message")
+	}
 	if err != nil {
 		log.Err(err).
 			Int64("chat_id", chatID).

@@ -55,7 +55,7 @@ func (ic *IGConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (ic *IGConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 22
+	return 1, 24
 }
 
 const MaxTextLength = 1000
@@ -76,9 +76,12 @@ func capID() string {
 	return base
 }
 
+var igViewLimitedTypes = []*event.BeeperViewLimitedMedia{{Type: "count", Count: 1}, {Type: "count", Count: 2}}
+
 var igCaps *event.RoomFeatures
 var igCapsGroup *event.RoomFeatures
 var igCapsSelf *event.RoomFeatures
+var igCapsNative map[*event.RoomFeatures]*event.RoomFeatures
 var initCapsOnce sync.Once
 
 func initCaps() {
@@ -183,14 +186,32 @@ func initCaps() {
 	igCapsSelf.ID += "+self"
 
 	igCaps.BlockUser = true
+
+	igCapsNative = make(map[*event.RoomFeatures]*event.RoomFeatures, 3)
+	for _, caps := range []*event.RoomFeatures{igCaps, igCapsGroup, igCapsSelf} {
+		native := caps.Clone()
+		native.ID += "+native"
+		native.File[event.MsgImage].ViewLimitedTypes = igViewLimitedTypes
+		native.File[event.MsgVideo].ViewLimitedTypes = igViewLimitedTypes
+		native.File[event.MsgFile] = &event.FileFeatures{
+			MimeTypes: map[string]event.CapabilitySupportLevel{"*/*": event.CapLevelFullySupported},
+			Caption:   event.CapLevelDropped,
+			MaxSize:   MaxFileSize,
+		}
+		igCapsNative[caps] = native
+	}
 }
 
 func (ic *IGClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
+	caps := igCapsGroup
 	if portal.RoomType == database.RoomTypeDM {
+		caps = igCaps
 		if ic.IsThisUser(ctx, portal.OtherUserID) {
-			return igCapsSelf
+			caps = igCapsSelf
 		}
-		return igCaps
 	}
-	return igCapsGroup
+	if ic.Client.HasNativeSession() {
+		return igCapsNative[caps]
+	}
+	return caps
 }

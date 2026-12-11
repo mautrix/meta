@@ -22,11 +22,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/rs/zerolog"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/thrift"
 	"go.mau.fi/mautrix-meta/pkg/instameow/thrift/requeststream"
@@ -60,7 +60,7 @@ func (c *Client) connectStreamController(ctx context.Context) {
 			sock.Log.Warn().Err(err).
 				Int("sequential_failures", sequentialFailures).
 				Msg("Connection failed, reconnecting...")
-			if c.cookies.IsLoggedIn() && !c.IsAuthenticated() {
+			if !c.HasNativeSession() && c.cookies.IsLoggedIn() && !c.IsAuthenticated() {
 				if _, reloadErr := c.ReloadIndex(ctx); reloadErr != nil {
 					sock.Log.Err(reloadErr).Msg("Failed to reload index for typing stream without logged-in viewer")
 				}
@@ -138,7 +138,11 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 				return err
 			}
 			var tsp typingSubscribePayload
-			tsp.InputData.UserID = c.configs.BrowserConfigTable.PolarisViewer.ID
+			if session := c.mobileSession.Load(); session != nil {
+				tsp.InputData.UserID = session.UserID
+			} else {
+				tsp.InputData.UserID = c.configs.BrowserConfigTable.PolarisViewer.ID
+			}
 			tsp.Options.UseOSSResponseFormat = true
 			tsp.Options.ClientHasODSUsecaseCounters = true
 			tspMarshaled, err := json.Marshal(tsp)
@@ -169,10 +173,8 @@ func (c *Client) streamControllerNativeHeaders() (http.Header, error) {
 	if session == nil {
 		return nil, ErrNativeSessionMissing
 	}
-	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", newStreamGroupTraceID(), ""), nil
+	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", dgw.NewStreamGroupTraceID(), ""), nil
 }
-
-var typingPathRegex = regexp.MustCompile(`^/direct_v2/threads/(\d+)/activity_indicator_id/.+$`)
 
 func (c *Client) handleStreamControllerFrame(ctx context.Context, frame []byte) error {
 	var payload requeststream.Payload
@@ -222,15 +224,15 @@ func (c *Client) handleStreamControllerFrame(ctx context.Context, frame []byte) 
 				var realEvt slidetypes.TypingNotification
 				if p.Op != "add" {
 					unexpectedData = true
-				} else if match := typingPathRegex.FindStringSubmatch(p.Path); len(match) != 2 {
+				} else if target := directtypes.ParsePatchPath(p.Path); target.Kind != directtypes.PatchTargetTyping {
 					unexpectedData = true
-				} else if err = json.Unmarshal([]byte(p.Value), &realEvt); err != nil {
+				} else if err = json.Unmarshal(p.Value, &realEvt); err != nil {
 					zerolog.Ctx(ctx).Err(err).
 						Str("path", p.Path).
-						Str("value", p.Value).
+						RawJSON("value", p.Value).
 						Msg("Failed to unmarshal typing notification event")
 				} else {
-					realEvt.ThreadID = match[1]
+					realEvt.ThreadID = target.ThreadID
 					err = c.eventHandler(ctx, &realEvt)
 					if err != nil {
 						return fmt.Errorf("failed to handle typing notification event: %w", err)

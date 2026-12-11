@@ -33,6 +33,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -49,8 +50,12 @@ type IGClient struct {
 	caughtUp     *exsync.Event
 	catchingUpTo int64
 
-	pendingGroupCreations *exsync.Set[string]
-	missingThreads        *exsync.Set[string]
+	pendingGroupCreations  *exsync.Set[string]
+	recentNativeItems      *exsync.RingBuffer[string, string]
+	recentNativePolls      *exsync.RingBuffer[int64, networkid.MessageID]
+	missingThreads         *exsync.Set[string]
+	nativeUsersWithoutFBID *exsync.Map[int64, *directtypes.User]
+
 	stopConnectAttempt    atomic.Pointer[context.CancelFunc]
 	vettedDeviceNonceLock sync.Mutex
 	stopChatBackfill      atomic.Pointer[context.CancelFunc]
@@ -89,9 +94,13 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 		caughtUp:  exsync.NewEvent(),
 
 		pendingGroupCreations: exsync.NewSet[string](),
+		recentNativeItems:     exsync.NewRingBuffer[string, string](128),
+		recentNativePolls:     exsync.NewRingBuffer[int64, networkid.MessageID](128),
 		missingThreads:        exsync.NewSet[string](),
 		webPushCandidates:     exsync.NewSet[networkid.PortalID](),
 		stickerPacks:          exsync.NewMap[string, cachedStickerPack](),
+
+		nativeUsersWithoutFBID: exsync.NewMap[int64, *directtypes.User](),
 	}
 	login.Client = c
 	return nil
@@ -114,6 +123,7 @@ func (ic *IGClient) ensureIGClient() {
 			EventHandler:      ic.handleIGEvent,
 			DisableTyping:     ic.Main.Config.DisableTyping,
 			NativeSession:     ic.LoginMeta.InstagramNativeSession,
+			OwnFBID:           metaid.ParseUserLoginID(ic.UserLogin.ID),
 			SaveNativeSession: ic.saveNativeSession,
 
 			LogRedactedLoginResponses: ic.Main.Config.LogRedactedLoginResponses,
@@ -315,7 +325,9 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 				Error:      MetaGraphQLError,
 				Message:    gqlErr.Message,
 			})
-		} else if errors.Is(err, instameow.ErrInboxMissingViewer) && attempts < MaxConnectRetries {
+		} else if attempts < MaxConnectRetries && (errors.Is(err, instameow.ErrInboxMissingViewer) || (cli.HasNativeSession() && (isInstagramTimeout(err) ||
+			errors.Is(err, httpclient.ErrRequestFailed) ||
+			errors.Is(err, httpclient.ErrResponseReadFailed)))) {
 			ic.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      MetaConnectError,

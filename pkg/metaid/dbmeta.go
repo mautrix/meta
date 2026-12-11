@@ -18,8 +18,12 @@ import (
 )
 
 type MessageMetadata struct {
-	FBThreadKey   int64 `json:"fb_thread_key,omitempty"`
-	EditTimestamp int64 `json:"edit_timestamp,omitempty"`
+	FBThreadKey     int64  `json:"fb_thread_key,omitempty"`
+	IGItemID        string `json:"ig_item_id,omitempty"`
+	IGClientContext string `json:"ig_client_context,omitempty"`
+	IGItemType      string `json:"ig_item_type,omitempty"`
+	ViewLimit       int    `json:"view_limit,omitzero"`
+	EditTimestamp   int64  `json:"edit_timestamp,omitempty"`
 	// Default direct media meta. Used for blob media, whatsapp media and old XMA media
 	DirectMediaMeta json.RawMessage `json:"direct_media_meta,omitempty"`
 	// New XMA direct media meta.
@@ -79,10 +83,9 @@ type UserLoginMetadata struct {
 	HistorySkipped         bool                          `json:"history_skipped,omitempty"`
 
 	// Thread backfill state
-	BackfillCompleted        bool   `json:"backfill_completed,omitempty"`
-	PendingBackfillCompleted bool   `json:"pending_backfill_completed,omitzero"`
-	E2EEBackfillCompleted    bool   `json:"e2ee_backfill_completed,omitempty"`
-	ThreadBackfillCursor     string `json:"thread_backfill_cursor,omitempty"`
+	BackfillCompleted     bool   `json:"backfill_completed,omitempty"`
+	E2EEBackfillCompleted bool   `json:"e2ee_backfill_completed,omitempty"`
+	ThreadBackfillCursor  string `json:"thread_backfill_cursor,omitempty"`
 }
 
 func (m *UserLoginMetadata) CopyFrom(other any) {

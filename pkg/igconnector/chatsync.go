@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,11 +28,10 @@ import (
 	"go.mau.fi/util/exerrors"
 	"maunium.net/go/mautrix/bridgev2"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
-
-const messageRequestSyncLimit = 20
 
 var (
 	chatBackfillSlotsOnce sync.Once
@@ -60,7 +60,11 @@ func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slide
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to save thread mappings")
 		}
-		events = append(events, ic.wrapChatResync(node.Node.AsIGDirectThread, false, "mailbox"))
+		evt := ic.wrapChatResync(node.Node.AsIGDirectThread, false, "mailbox")
+		if mailbox.Native {
+			bundleNativeThread(evt, node.Node.AsIGDirectThread)
+		}
+		events = append(events, evt)
 	}
 	if retryCtx.Err() != nil {
 		done()
@@ -85,16 +89,13 @@ func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slide
 			return
 		}
 		edges := mailbox.ThreadsByFolder.Edges
-		if resyncSince != nil && !backfilling && !ic.Main.Bridge.Background {
-			var inboxCursor string
-			if mailbox.ThreadsByFolder.PageInfo.HasNextPage && len(edges) > 0 &&
-				!edges[len(edges)-1].Node.AsIGDirectThread.LastActivityTimestampMS.Before(*resyncSince) {
-				zerolog.Ctx(ctx).Info().
-					Time("since", *resyncSince).
-					Msg("First inbox page doesn't cover time since last seq ID, resyncing more chats")
-				inboxCursor = mailbox.ThreadsByFolder.PageInfo.EndCursor
-			}
-			go ic.doChatBackfill(ctx, inboxCursor, *resyncSince)
+		if resyncSince != nil && !backfilling && !ic.Main.Bridge.Background &&
+			mailbox.ThreadsByFolder.PageInfo.HasNextPage && len(edges) > 0 &&
+			!edges[len(edges)-1].Node.AsIGDirectThread.LastActivityTimestampMS.Before(*resyncSince) {
+			zerolog.Ctx(ctx).Info().
+				Time("since", *resyncSince).
+				Msg("First inbox page doesn't cover time since last seq ID, resyncing more chats")
+			go ic.doChatBackfill(ctx, mailbox.ThreadsByFolder.PageInfo.EndCursor, *resyncSince)
 		}
 		err := ic.Main.DB.PutIGSeqID(ctx, ic.UserLogin.ID, mailbox.UQSeqID, startTS)
 		if err != nil {
@@ -162,7 +163,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 	ic.chatBackfillLock.Lock()
 	defer ic.chatBackfillLock.Unlock()
 	if since.IsZero() {
-		if ic.LoginMeta.PendingBackfillCompleted {
+		if ic.LoginMeta.BackfillCompleted {
 			return
 		}
 		cursor = ic.LoginMeta.ThreadBackfillCursor
@@ -184,7 +185,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		defer release()
 	}
 
-	processThread := func(thread *slidetypes.ThreadInfo) error {
+	processThread := func(thread *slidetypes.ThreadInfo, native bool) error {
 		err := ic.saveThreadMappings(ctx, thread)
 		if err != nil {
 			return fmt.Errorf("failed to save thread mappings: %w", err)
@@ -193,16 +194,18 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		if !since.IsZero() {
 			source = "resnapshot"
 		}
-		res := ic.UserLogin.QueueRemoteEvent(ic.wrapChatResync(thread, false, source))
+		evt := ic.wrapChatResync(thread, false, source)
+		if native {
+			bundleNativeThread(evt, thread)
+		}
+		res := ic.UserLogin.QueueRemoteEvent(evt)
 		if !res.Success {
 			return res.Error
 		}
 		return nil
 	}
 	hasMore := true
-	folder := "INBOX"
-	threadCount := 0
-	processThreads := func(threads slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]) bool {
+	processThreads := func(threads slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]], native bool) bool {
 		cursor = threads.PageInfo.EndCursor
 		hasMore = threads.PageInfo.HasNextPage
 		for _, edge := range threads.Edges {
@@ -218,15 +221,14 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 				hasMore = false
 				return true
 			}
-			if err := processThread(edge.Node.AsIGDirectThread); err != nil {
+			if err := processThread(edge.Node.AsIGDirectThread, native); err != nil {
 				log.Err(err).Str("thread_igid", edge.Node.AsIGDirectThread.ID).Msg("Failed to process thread")
 				return false
 			}
-			threadCount++
 		}
 		if ctx.Err() != nil {
 			return false
-		} else if since.IsZero() && folder == "INBOX" {
+		} else if since.IsZero() {
 			ic.LoginMeta.ThreadBackfillCursor = cursor
 			if err := ic.UserLogin.Save(ctx); err != nil {
 				log.Err(err).Msg("Failed to save chat backfill cursor")
@@ -234,77 +236,83 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		}
 		return true
 	}
-	fetchPage := func() bool {
-		select {
-		case <-time.After(ic.Main.Config.ThreadBackfill.BatchDelay):
-		case <-ctx.Done():
-			return false
+
+	native := ic.Client.HasNativeSession()
+	loadFromScratch := func() bool {
+		if native {
+			mailbox, _, err := ic.Client.FetchNativeMailbox(ctx)
+			if err != nil {
+				log.Err(err).Msg("Failed to fetch initial native inbox")
+				return false
+			}
+			return processThreads(mailbox.ThreadsByFolder, true)
 		}
-		resp, err := ic.Client.PaginateMailbox(ctx, slidetypes.MakePaginateMailboxRequest(viewerFBID, cursor, folder, nil))
-		if err != nil && resp != nil && resp.Mailbox != nil {
-			log.Warn().Err(err).Str("folder", folder).Msg("Chat list page contained errors, ignoring")
-			err = nil
-		}
+		resp, err := ic.Client.GetMailbox(ctx)
 		if err != nil {
-			log.Err(err).Str("folder", folder).Msg("Failed to fetch more chats")
+			log.Err(err).Msg("Failed to fetch initial inbox")
 			return false
 		} else if resp.Mailbox == nil {
-			log.Warn().Str("folder", folder).Msg("Pagination response didn't contain a mailbox")
+			log.Warn().Msg("Initial inbox response didn't contain a mailbox")
 			return false
 		}
-		return processThreads(resp.Mailbox.ThreadsByFolder)
+		return processThreads(resp.Mailbox.ThreadsByFolder, false)
 	}
 
 	batchCount := 0
-	maxBatches := ic.Main.Config.ThreadBackfill.BatchCount
-	if !since.IsZero() || !ic.LoginMeta.BackfillCompleted {
-		if cursor == "" && since.IsZero() {
-			log.Info().Msg("No start cursor, loading from scratch")
-			resp, err := ic.Client.GetMailbox(ctx)
-			if err != nil {
-				log.Err(err).Msg("Failed to fetch initial inbox")
-				return
-			} else if resp.Mailbox == nil {
-				log.Warn().Msg("Initial inbox response didn't contain a mailbox")
-				return
-			}
-			if !processThreads(resp.Mailbox.ThreadsByFolder) {
-				return
-			}
-		} else {
+	if cursor == "" || (native && !strings.HasPrefix(cursor, instameow.NativeCursorPrefix)) {
+		log.Info().Msg("No start cursor, loading from scratch")
+		if !loadFromScratch() {
+			return
+		}
+		if native {
 			batchCount++
 		}
-		for hasMore && cursor != "" && (!since.IsZero() || maxBatches < 0 || batchCount < maxBatches) {
-			if !fetchPage() {
-				return
-			}
-			batchCount++
-		}
-		if since.IsZero() {
-			ic.LoginMeta.BackfillCompleted = true
-			ic.LoginMeta.ThreadBackfillCursor = ""
-			if err := ic.UserLogin.Save(ctx); err != nil {
-				log.Err(err).Msg("Failed to save user login after inbox chat backfill")
-			}
-		}
+	} else {
+		batchCount++
 	}
-	folder, cursor, threadCount = "PENDING", "", 0
-	for {
-		prevCount := threadCount
-		if !fetchPage() {
+	maxBatches := ic.Main.Config.ThreadBackfill.BatchCount
+	for hasMore && cursor != "" && (!since.IsZero() || maxBatches < 0 || batchCount < maxBatches) {
+		select {
+		case <-time.After(ic.Main.Config.ThreadBackfill.BatchDelay):
+		case <-ctx.Done():
+			return
+		}
+		if strings.HasPrefix(cursor, instameow.NativeCursorPrefix) {
+			threads, err := ic.Client.FetchNativeInboxPage(ctx, cursor, viewerFBID)
+			if err != nil {
+				log.Err(err).Msg("Failed to fetch more chats")
+				return
+			}
+			if !processThreads(threads, true) {
+				return
+			}
+			batchCount++
+			continue
+		}
+		resp, err := ic.Client.PaginateMailbox(ctx, slidetypes.MakePaginateMailboxRequest(viewerFBID, cursor, "INBOX", nil))
+		if err != nil && resp != nil && resp.Mailbox != nil {
+			log.Warn().Err(err).Msg("Chat list page contained errors, ignoring")
+			err = nil
+		}
+		if err != nil {
+			log.Err(err).Msg("Failed to fetch more chats")
+			return
+		} else if resp.Mailbox == nil {
+			log.Warn().Msg("Pagination response didn't contain a mailbox")
+			return
+		}
+		if !processThreads(resp.Mailbox.ThreadsByFolder, false) {
 			return
 		}
 		batchCount++
-		if !hasMore || cursor == "" || threadCount == prevCount || threadCount >= messageRequestSyncLimit {
-			break
-		}
 	}
 	if !since.IsZero() {
 		log.Info().Int("total_batch_count", batchCount).Msg("Completed resyncing chats after resnapshot")
 		return
 	}
 	log.Info().Int("total_batch_count", batchCount).Msg("Completed chat backfill successfully")
-	ic.LoginMeta.PendingBackfillCompleted = true
+	ic.LoginMeta.BackfillCompleted = true
+	ic.LoginMeta.ThreadBackfillCursor = ""
 	err := ic.UserLogin.Save(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to save user login after chat backfill")

@@ -52,6 +52,7 @@ type MediaRefreshMeta struct {
 	// For blob attachments (message re-fetch):
 	AttachmentFBID string `json:"attachment_fbid,omitempty"`
 	PartIndex      int    `json:"part_index,omitempty"`
+	FallbackURL    string `json:"fallback_url,omitempty"`
 
 	// For XMA attachments (Instagram API refresh)
 	XMATargetID  int64  `json:"xma_target_id,omitempty"`

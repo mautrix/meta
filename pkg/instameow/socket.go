@@ -17,6 +17,7 @@
 package instameow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -119,7 +120,7 @@ func (c *Client) Connect(ctx context.Context) {
 			return
 		} else if errors.Is(err, errResnapshotRequired) {
 			sock.Log.Debug().Msg("Socket closed due to resnapshot requirement, dispatching event")
-			c.seqID = 0
+			c.seqID.Store(0)
 			c.seqIDTS = time.Time{}
 			_ = c.eventHandler(ctx, &slidetypes.ResnapshotRequired{})
 			return
@@ -240,7 +241,8 @@ type syncParams struct {
 	UserAgent                string             `json:"user_agent"`
 	SnapshotAtMS             jsontime.UnixMilli `json:"snapshot_at_ms"`
 	SnapshotAppVersion       string             `json:"snapshot_app_version,omitempty"`
-	PrevalidatedGraphQLDocID string             `json:"prevalidated_graphql_doc_id"`
+	PrevalidatedGraphQLDocID string             `json:"prevalidated_graphql_doc_id,omitempty"`
+	GraphQLDocID             string             `json:"graphql_doc_id,omitempty"`
 }
 
 type seqIDCursor struct {
@@ -249,21 +251,21 @@ type seqIDCursor struct {
 
 func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.RawMessage, error) {
 	native := c.mobileSession.Load() != nil
-	params := syncParams{
-		UserAgent:                useragent.IGDUserAgent,
-		SnapshotAtMS:             jsontime.UM(c.seqIDTS),
-		PrevalidatedGraphQLDocID: graphql.IGDSlideDeltaProcessorQuery,
-	}
+	params := syncParams{SnapshotAtMS: jsontime.UM(c.seqIDTS)}
 	if native {
 		params.UserAgent = useragent.IGAndroidUserAgent
 		params.SnapshotAppVersion = useragent.IGAndroidAppVersion
+		params.GraphQLDocID = graphql.IGDirectRealtimeDeltasQuery
+	} else {
+		params.UserAgent = useragent.IGDUserAgent
+		params.PrevalidatedGraphQLDocID = graphql.IGDSlideDeltaProcessorQuery
 	}
 	marshaledSyncParams, err := json.Marshal(&params)
 	if err != nil {
 		return nil, nil, err
 	}
 	marshaledCursor, err := json.Marshal(seqIDCursor{
-		SeqID: c.seqID,
+		SeqID: c.seqID.Load(),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -348,7 +350,7 @@ func (c *Client) handleOperation(ctx context.Context, rawOp *mdCoreSync.Operatio
 		}
 		var saveSeqID bool
 		for _, deltas := range deltaWrappers {
-			for _, delta := range deltas.Data.SlideDeltaProcessor {
+			for _, delta := range slices.Concat(deltas.Data.SlideDeltaProcessor, deltas.Data.MIRealtimeMessagingPayloads) {
 				err = c.eventHandler(ctx, delta)
 				if err != nil {
 					attempts, skip := c.trackFailedDelta(ctx, delta, err)
@@ -356,8 +358,8 @@ func (c *Client) handleOperation(ctx context.Context, rawOp *mdCoreSync.Operatio
 						return &deltaHandlingError{attempts: attempts, err: err}
 					}
 				}
-				if c.seqID < delta.UQSeqID {
-					c.seqID = delta.UQSeqID
+				if c.seqID.Load() < delta.UQSeqID {
+					c.seqID.Store(delta.UQSeqID)
 					c.seqIDTS = time.Now()
 					saveSeqID = true
 				}
@@ -365,7 +367,7 @@ func (c *Client) handleOperation(ctx context.Context, rawOp *mdCoreSync.Operatio
 		}
 		if saveSeqID {
 			err = c.eventHandler(ctx, &slidetypes.SeqIDUpdate{
-				SeqID:     c.seqID,
+				SeqID:     c.seqID.Load(),
 				Timestamp: c.seqIDTS,
 			})
 			if err != nil {
@@ -397,7 +399,7 @@ func (c *Client) trackFailedDelta(ctx context.Context, delta *slidetypes.Delta, 
 	}
 	c.log.Err(err).
 		Int64("uq_seq_id", delta.UQSeqID).
-		Str("delta_type", delta.TypeName).
+		Str("delta_type", cmp.Or(delta.TypeName, delta.IrisDeltaType)).
 		Int("attempts", c.failedDeltaCount).
 		Msg("Skipping delta that failed repeatedly")
 	return c.failedDeltaCount, true

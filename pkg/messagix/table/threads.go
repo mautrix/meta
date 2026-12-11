@@ -39,92 +39,92 @@ type LSUpdateThreadsRangesV2 struct {
 }
 
 type LSDeleteThenInsertThread struct {
-	LastActivityTimestampMs               int64      `index:"0" json:",omitempty"`
-	LastReadWatermarkTimestampMs          int64      `index:"1" json:",omitempty"`
-	Snippet                               string     `index:"2" json:",omitempty"`
-	ThreadName                            string     `index:"3" json:",omitempty"`
-	ThreadPictureUrl                      string     `index:"4" json:",omitempty"`
-	NeedsAdminApprovalForNewParticipant   bool       `index:"5" json:",omitempty"`
-	AuthorityLevel                        int64      `index:"6" json:",omitempty"`
-	ThreadKey                             int64      `index:"7" json:",omitempty"`
-	MailboxType                           int64      `index:"8" json:",omitempty"`
-	ThreadType                            ThreadType `index:"9" json:",omitempty"`
-	FolderName                            string     `index:"10" json:",omitempty"`
-	ThreadPictureUrlFallback              string     `index:"11" json:",omitempty"`
-	ThreadPictureUrlExpirationTimestampMs int64      `index:"12" json:",omitempty"`
-	RemoveWatermarkTimestampMs            int64      `index:"13" json:",omitempty"`
-	MuteExpireTimeMs                      int64      `index:"14" json:",omitempty"`
-	MuteCallsExpireTimeMs                 int64      `index:"15" json:",omitempty"`
-	GroupNotificationSettings             int64      `index:"16" json:",omitempty"`
-	IsAdminSnippet                        bool       `index:"17" json:",omitempty"`
-	SnippetSenderContactId                int64      `index:"18" json:",omitempty"`
-	SnippetStringHash                     int64      `index:"21" json:",omitempty"`
-	SnippetStringArgument1                int64      `index:"22" json:",omitempty"`
-	SnippetAttribution                    int64      `index:"23" json:",omitempty"`
-	SnippetAttributionStringHash          int64      `index:"24" json:",omitempty"`
-	DisappearingSettingTtl                int64      `index:"25" json:",omitempty"`
-	DisappearingSettingUpdatedTs          int64      `index:"26" json:",omitempty"`
-	DisappearingSettingUpdatedBy          int64      `index:"27" json:",omitempty"`
-	OngoingCallState                      int64      `index:"29" json:",omitempty"`
-	CannotReplyReason                     string     `index:"30" json:",omitempty"`
-	CustomEmoji                           string     `index:"31" json:",omitempty"`
-	CustomEmojiImageUrl                   string     `index:"32" json:",omitempty"`
-	OutgoingBubbleColor                   int64      `index:"33" json:",omitempty"`
-	ThemeFbid                             int64      `index:"34" json:",omitempty"`
-	ParentThreadKey                       int64      `index:"35" json:",omitempty"`
-	NullstateDescriptionText1             string     `index:"36" json:",omitempty"`
-	NullstateDescriptionType1             int64      `index:"37" json:",omitempty"`
-	NullstateDescriptionText2             string     `index:"38" json:",omitempty"`
-	NullstateDescriptionType2             int64      `index:"39" json:",omitempty"`
-	NullstateDescriptionText3             string     `index:"40" json:",omitempty"`
-	NullstateDescriptionType3             int64      `index:"41" json:",omitempty"`
-	SnippetHasEmoji                       bool       `index:"42" json:",omitempty"`
-	HasPersistentMenu                     bool       `index:"43" json:",omitempty"`
-	DisableComposerInput                  bool       `index:"44" json:",omitempty"`
-	CannotUnsendReason                    int64      `index:"45" json:",omitempty"`
-	ViewedPluginKey                       int64      `index:"46" json:",omitempty"`
-	ViewedPluginContext                   int64      `index:"47" json:",omitempty"`
-	ClientThreadKey                       int64      `index:"48" json:",omitempty"`
-	Capabilities                          int64      `index:"49" json:",omitempty"`
-	ShouldRoundThreadPicture              int64      `index:"50" json:",omitempty"`
+	LastActivityTimestampMs               int64      `index:"0" dsindex:"0" json:",omitempty"`
+	LastReadWatermarkTimestampMs          int64      `index:"1" dsindex:"1" json:",omitempty"`
+	Snippet                               string     `index:"2" dsindex:"2" json:",omitempty"`
+	ThreadName                            string     `index:"3" dsindex:"3" json:",omitempty"`
+	ThreadPictureUrl                      string     `index:"4" dsindex:"4" json:",omitempty"`
+	NeedsAdminApprovalForNewParticipant   bool       `index:"5" dsindex:"5" json:",omitempty"`
+	AuthorityLevel                        int64      `index:"6" dsindex:"6" json:",omitempty"`
+	ThreadKey                             int64      `index:"7" dsindex:"7" json:",omitempty"`
+	MailboxType                           int64      `index:"8" dsindex:"8" json:",omitempty"`
+	ThreadType                            ThreadType `index:"9" dsindex:"9" json:",omitempty"`
+	FolderName                            string     `index:"10" dsindex:"10" json:",omitempty"`
+	ThreadPictureUrlFallback              string     `index:"11" dsindex:"11" json:",omitempty"`
+	ThreadPictureUrlExpirationTimestampMs int64      `index:"12" dsindex:"12" json:",omitempty"`
+	RemoveWatermarkTimestampMs            int64      `index:"13" dsindex:"13" json:",omitempty"`
+	MuteExpireTimeMs                      int64      `index:"14" dsindex:"15" json:",omitempty"`
+	MuteCallsExpireTimeMs                 int64      `index:"15" dsindex:"17" json:",omitempty"`
+	GroupNotificationSettings             int64      `index:"16" dsindex:"20" json:",omitempty"`
+	IsAdminSnippet                        bool       `index:"17" dsindex:"21" json:",omitempty"`
+	SnippetSenderContactId                int64      `index:"18" dsindex:"22" json:",omitempty"`
+	SnippetStringHash                     int64      `index:"21" dsindex:"26" json:",omitempty"`
+	SnippetStringArgument1                int64      `index:"22" dsindex:"27" json:",omitempty"`
+	SnippetAttribution                    int64      `index:"23" dsindex:"28" json:",omitempty"`
+	SnippetAttributionStringHash          int64      `index:"24" dsindex:"29" json:",omitempty"`
+	DisappearingSettingTtl                int64      `index:"25" dsindex:"30" json:",omitempty"`
+	DisappearingSettingUpdatedTs          int64      `index:"26" dsindex:"31" json:",omitempty"`
+	DisappearingSettingUpdatedBy          int64      `index:"27" dsindex:"32" json:",omitempty"`
+	OngoingCallState                      int64      `index:"29" dsindex:"35" json:",omitempty"`
+	CannotReplyReason                     string     `index:"30" dsindex:"36" json:",omitempty"`
+	CustomEmoji                           string     `index:"31" dsindex:"37" json:",omitempty"`
+	CustomEmojiImageUrl                   string     `index:"32" dsindex:"38" json:",omitempty"`
+	OutgoingBubbleColor                   int64      `index:"33" dsindex:"45" json:",omitempty"`
+	ThemeFbid                             int64      `index:"34" dsindex:"46" json:",omitempty"`
+	ParentThreadKey                       int64      `index:"35" dsindex:"48" json:",omitempty"`
+	NullstateDescriptionText1             string     `index:"36" dsindex:"49" json:",omitempty"`
+	NullstateDescriptionType1             int64      `index:"37" dsindex:"50" json:",omitempty"`
+	NullstateDescriptionText2             string     `index:"38" dsindex:"51" json:",omitempty"`
+	NullstateDescriptionType2             int64      `index:"39" dsindex:"52" json:",omitempty"`
+	NullstateDescriptionText3             string     `index:"40" dsindex:"53" json:",omitempty"`
+	NullstateDescriptionType3             int64      `index:"41" dsindex:"54" json:",omitempty"`
+	SnippetHasEmoji                       bool       `index:"42" dsindex:"56" json:",omitempty"`
+	HasPersistentMenu                     bool       `index:"43" dsindex:"57" json:",omitempty"`
+	DisableComposerInput                  bool       `index:"44" dsindex:"58" json:",omitempty"`
+	CannotUnsendReason                    int64      `index:"45" dsindex:"59" json:",omitempty"`
+	ViewedPluginKey                       int64      `index:"46" dsindex:"60" json:",omitempty"`
+	ViewedPluginContext                   int64      `index:"47" dsindex:"61" json:",omitempty"`
+	ClientThreadKey                       int64      `index:"48" dsindex:"62" json:",omitempty"`
+	Capabilities                          int64      `index:"49" dsindex:"63" json:",omitempty"`
+	ShouldRoundThreadPicture              int64      `index:"50" dsindex:"64" json:",omitempty"`
 	ProactiveWarningDismissTime           int64      `index:"51" json:",omitempty"`
-	IsCustomThreadPicture                 bool       `index:"52" json:",omitempty"`
-	OtidOfFirstMessage                    int64      `index:"53" json:",omitempty"`
-	NormalizedSearchTerms                 string     `index:"54" json:",omitempty"`
-	AdditionalThreadContext               string     `index:"55" json:",omitempty"`
-	DisappearingThreadKey                 int64      `index:"56" json:",omitempty"`
-	IsDisappearingMode                    bool       `index:"57" json:",omitempty"`
-	DisappearingModeInitiator             int64      `index:"58" json:",omitempty"`
-	UnreadDisappearingMessageCount        int64      `index:"59" json:",omitempty"`
-	LastMessageCtaId                      int64      `index:"61" json:",omitempty"`
-	LastMessageCtaType                    string     `index:"62" json:",omitempty"`
-	ConsistentThreadFbid                  int64      `index:"63" json:",omitempty"`
-	ThreadDescription                     string     `index:"64" json:",omitempty"`
-	UnsendLimitMs                         int64      `index:"65" json:",omitempty"`
-	SyncGroup                             int64      `index:"66" json:",omitempty"`
-	ThreadInvitesEnabled                  int64      `index:"67" json:",omitempty"`
-	ThreadInviteLink                      string     `index:"68" json:",omitempty"`
-	NumUnreadSubthreads                   int64      `index:"69" json:",omitempty"`
-	SubthreadCount                        int64      `index:"70" json:",omitempty"`
-	ThreadInvitesEnabledV2                int64      `index:"71" json:",omitempty"`
-	JoinRequestApprovalSetting            int64      `index:"72" json:",omitempty"`
-	PendingJoinRequestsCount              int64      `index:"73" json:",omitempty"`
-	EventStartTimestampMs                 int64      `index:"74" json:",omitempty"`
-	EventEndTimestampMs                   int64      `index:"75" json:",omitempty"`
-	TakedownState                         int64      `index:"76" json:",omitempty"`
-	MemberCount                           int64      `index:"77" json:",omitempty"`
-	AdmodCount                            int64      `index:"78" json:",omitempty"`
-	SecondaryParentThreadKey              int64      `index:"79" json:",omitempty"`
-	IgFolder                              int64      `index:"80" json:",omitempty"`
+	IsCustomThreadPicture                 bool       `index:"52" dsindex:"66" json:",omitempty"`
+	OtidOfFirstMessage                    int64      `index:"53" dsindex:"67" json:",omitempty"`
+	NormalizedSearchTerms                 string     `index:"54" dsindex:"68" json:",omitempty"`
+	AdditionalThreadContext               string     `index:"55" dsindex:"69" json:",omitempty"`
+	DisappearingThreadKey                 int64      `index:"56" dsindex:"70" json:",omitempty"`
+	IsDisappearingMode                    bool       `index:"57" dsindex:"71" json:",omitempty"`
+	DisappearingModeInitiator             int64      `index:"58" dsindex:"72" json:",omitempty"`
+	UnreadDisappearingMessageCount        int64      `index:"59" dsindex:"73" json:",omitempty"`
+	LastMessageCtaId                      int64      `index:"61" dsindex:"75" json:",omitempty"`
+	LastMessageCtaType                    string     `index:"62" dsindex:"76" json:",omitempty"`
+	ConsistentThreadFbid                  int64      `index:"63" dsindex:"78" json:",omitempty"`
+	ThreadDescription                     string     `index:"64" dsindex:"80" json:",omitempty"`
+	UnsendLimitMs                         int64      `index:"65" dsindex:"81" json:",omitempty"`
+	SyncGroup                             int64      `index:"66" dsindex:"93" json:",omitempty"`
+	ThreadInvitesEnabled                  int64      `index:"67" dsindex:"94" json:",omitempty"`
+	ThreadInviteLink                      string     `index:"68" dsindex:"95" json:",omitempty"`
+	NumUnreadSubthreads                   int64      `index:"69" dsindex:"97" json:",omitempty"`
+	SubthreadCount                        int64      `index:"70" dsindex:"98" json:",omitempty"`
+	ThreadInvitesEnabledV2                int64      `index:"71" dsindex:"101" json:",omitempty"`
+	JoinRequestApprovalSetting            int64      `index:"72" dsindex:"104" json:",omitempty"`
+	PendingJoinRequestsCount              int64      `index:"73" dsindex:"106" json:",omitempty"`
+	EventStartTimestampMs                 int64      `index:"74" dsindex:"109" json:",omitempty"`
+	EventEndTimestampMs                   int64      `index:"75" dsindex:"110" json:",omitempty"`
+	TakedownState                         int64      `index:"76" dsindex:"111" json:",omitempty"`
+	MemberCount                           int64      `index:"77" dsindex:"112" json:",omitempty"`
+	AdmodCount                            int64      `index:"78" dsindex:"114" json:",omitempty"`
+	SecondaryParentThreadKey              int64      `index:"79" dsindex:"118" json:",omitempty"`
+	IgFolder                              int64      `index:"80" dsindex:"119" json:",omitempty"`
 	InviterId                             int64      `index:"81" json:",omitempty"`
-	ThreadTags                            int64      `index:"82" json:",omitempty"`
-	ReadReceiptsDisabledV2                any        `index:"83" json:",omitempty"`
-	ThreadStatus                          int64      `index:"84" json:",omitempty"`
-	ThreadSubtype                         int64      `index:"85" json:",omitempty"`
+	ThreadTags                            int64      `index:"82" dsindex:"121" json:",omitempty"`
+	ReadReceiptsDisabledV2                any        `index:"83" dsindex:"125" json:",omitempty"`
+	ThreadStatus                          int64      `index:"84" dsindex:"126" json:",omitempty"`
+	ThreadSubtype                         int64      `index:"85" dsindex:"136" json:",omitempty"`
 	PauseThreadTimestamp                  int64      `index:"86" json:",omitempty"`
-	Metadata                              any        `index:"87" json:",omitempty"`
+	Metadata                              any        `index:"87" dsindex:"138" json:",omitempty"`
 	SyncSource                            any        `index:"88" json:",omitempty"`
-	UnreadMessageCount                    int64      `index:"89" json:",omitempty"`
+	UnreadMessageCount                    int64      `index:"89" dsindex:"152" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -166,20 +166,20 @@ func (lsdt *LSDeleteThenInsertThread) GetCannotReplyReason() string {
 }
 
 type LSAddParticipantIdToGroupThread struct {
-	ThreadKey                     int64  `index:"0" json:",omitempty"`
-	ContactId                     int64  `index:"1" json:",omitempty"`
-	ReadWatermarkTimestampMs      int64  `index:"2" json:",omitempty"`
-	ReadActionTimestampMs         int64  `index:"3" json:",omitempty"`
-	DeliveredWatermarkTimestampMs int64  `index:"4" json:",omitempty"`
-	Nickname                      string `index:"5" json:",omitempty"`
-	IsAdmin                       bool   `index:"6" json:",omitempty"`
-	SubscribeSource               string `index:"7" json:",omitempty"`
-	AuthorityLevel                int64  `index:"9" json:",omitempty"`
-	NormalizedSearchTerms         string `index:"10" json:",omitempty"`
-	GroupParticipantJoinState     int64  `index:"11" json:",omitempty"`
-	IsModerator                   bool   `index:"12" json:",omitempty"`
-	IsSuperAdmin                  bool   `index:"13" json:",omitempty"`
-	ThreadRoles                   int64  `index:"14" json:",omitempty"`
+	ThreadKey                     int64  `index:"0" dsindex:"0" json:",omitempty"`
+	ContactId                     int64  `index:"1" dsindex:"1" json:",omitempty"`
+	ReadWatermarkTimestampMs      int64  `index:"2" dsindex:"2" json:",omitempty"`
+	ReadActionTimestampMs         int64  `index:"3" dsindex:"3" json:",omitempty"`
+	DeliveredWatermarkTimestampMs int64  `index:"4" dsindex:"4" json:",omitempty"`
+	Nickname                      string `index:"5" dsindex:"5" json:",omitempty"`
+	IsAdmin                       bool   `index:"6" dsindex:"6" json:",omitempty"`
+	SubscribeSource               string `index:"7" dsindex:"7" json:",omitempty"`
+	AuthorityLevel                int64  `index:"9" dsindex:"9" json:",omitempty"`
+	NormalizedSearchTerms         string `index:"10" dsindex:"10" json:",omitempty"`
+	GroupParticipantJoinState     int64  `index:"11" dsindex:"11" json:",omitempty"`
+	IsModerator                   bool   `index:"12" dsindex:"12" json:",omitempty"`
+	IsSuperAdmin                  bool   `index:"13" dsindex:"13" json:",omitempty"`
+	ThreadRoles                   int64  `index:"14" dsindex:"14" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -200,10 +200,10 @@ type LSWriteThreadCapabilities struct {
 }
 
 type LSUpdateReadReceipt struct {
-	ReadWatermarkTimestampMs int64 `index:"0" json:",omitempty"`
-	ThreadKey                int64 `index:"1" json:",omitempty"`
-	ContactId                int64 `index:"2" json:",omitempty"`
-	ReadActionTimestampMs    int64 `index:"3" json:",omitempty"`
+	ReadWatermarkTimestampMs int64 `index:"0" dsindex:"0" json:",omitempty"`
+	ThreadKey                int64 `index:"1" dsindex:"1" json:",omitempty"`
+	ContactId                int64 `index:"2" dsindex:"2" json:",omitempty"`
+	ReadActionTimestampMs    int64 `index:"3" dsindex:"3" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -256,12 +256,12 @@ type LSUpdateThreadSnippet struct {
 }
 
 type LSVerifyThreadExists struct {
-	ThreadKey       int64      `index:"0" json:",omitempty"`
-	ThreadType      ThreadType `index:"1" json:",omitempty"`
-	FolderName      string     `index:"2" json:",omitempty"`
-	ParentThreadKey int64      `index:"3" json:",omitempty"`
-	AuthorityLevel  int64      `index:"4" json:",omitempty"`
-	SyncGroup       int64      `index:"5" json:",omitempty"`
+	ThreadKey       int64      `index:"0" dsindex:"0" json:",omitempty"`
+	ThreadType      ThreadType `index:"1" dsindex:"1" json:",omitempty"`
+	FolderName      string     `index:"2" dsindex:"2" json:",omitempty"`
+	ParentThreadKey int64      `index:"3" dsindex:"3" json:",omitempty"`
+	AuthorityLevel  int64      `index:"4" dsindex:"4" json:",omitempty"`
+	SyncGroup       int64      `index:"5" dsindex:"5" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -412,9 +412,9 @@ type LSChangeViewerStatus struct {
 }
 
 type LSSyncUpdateThreadName struct {
-	ThreadName  string `index:"0" json:",omitempty"`
-	ThreadKey   int64  `index:"1" json:",omitempty"`
-	ThreadName1 string `index:"2" json:",omitempty"`
+	ThreadName  string `index:"0" dsindex:"0" json:",omitempty"`
+	ThreadKey   int64  `index:"1" dsindex:"1" json:",omitempty"`
+	ThreadName1 string `index:"2" dsindex:"2" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -462,8 +462,8 @@ type LSDeleteThenInsertIgThreadInfo struct {
 }
 
 type LSMarkThreadRead struct {
-	LastReadWatermarkTimestampMs int64 `index:"0" json:",omitempty"`
-	ThreadKey                    int64 `index:"1" json:",omitempty"`
+	LastReadWatermarkTimestampMs int64 `index:"0" dsindex:"1" json:",omitempty"`
+	ThreadKey                    int64 `index:"1" dsindex:"0" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -727,8 +727,8 @@ func (ls *LSDeletePartialThread) GetThreadKey() int64 {
 }
 
 type LSUpdateThreadMuteSetting struct {
-	ThreadKey        int64 `index:"0" json:",omitempty"`
-	MuteExpireTimeMS int64 `index:"1" json:",omitempty"`
+	ThreadKey        int64 `index:"0" dsindex:"0" json:",omitempty"`
+	MuteExpireTimeMS int64 `index:"1" dsindex:"1" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
