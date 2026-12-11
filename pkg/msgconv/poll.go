@@ -293,7 +293,9 @@ func ApplyPollSnapshot(
 		meta.PollUpdatedMS = updatedMS
 	}
 	votes := meta.PollVotes
+	var previous map[int64]metaid.PollVote
 	if !importing {
+		previous = meta.PollVotes
 		votes = ReconcilePollVotes(meta, data, requestedMS)
 		if edit == nil && (updated || len(votes) > 0) {
 			if err = br.DB.Message.Update(ctx, parent); err != nil {
@@ -308,7 +310,11 @@ func ApplyPollSnapshot(
 		}
 		partIDs = append(partIDs, partID)
 		if !slices.ContainsFunc(parts, func(part *database.Message) bool { return part.PartID == partID }) {
-			result.SubEvents = append(result.SubEvents, MakePollVoteEvent(br, portal, parent, meta, sender(actor), voteTS, partID, vote.OptionIDs))
+			ts := voteTS
+			if len(vote.OptionIDs) > 0 && vote.TimestampMS > previous[actor].TimestampMS {
+				ts = time.UnixMilli(vote.TimestampMS)
+			}
+			result.SubEvents = append(result.SubEvents, MakePollVoteEvent(br, portal, parent, meta, sender(actor), ts, partID, vote.OptionIDs))
 		}
 	}
 	return result, meta, partIDs, nil
