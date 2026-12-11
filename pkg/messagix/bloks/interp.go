@@ -21,6 +21,10 @@ type CheckpointError struct {
 	error
 }
 
+type ToastError struct {
+	error
+}
+
 type InterpBridge struct {
 	DeviceID               string
 	FamilyDeviceID         string
@@ -1938,7 +1942,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, ToastError{fmt.Errorf("%s", msg)}
 	case "bk.action.navigation.OpenUrl", "bk.action.navigation.OpenUrlV2", "bk.action.OpenUniversalLink":
 		// V2 has a second argument which is always null in the flows we see,
 		// presumably some kind of navigation options.
