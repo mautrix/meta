@@ -303,6 +303,73 @@ func (c *Client) FetchNativeGroupPoll(ctx context.Context, pollID int64) (*direc
 	return details.GroupPoll(), nil
 }
 
+type groupPollOption struct {
+	Text      string `json:"text"`
+	MediaFBID *int64 `json:"media_fbid"`
+}
+
+type groupPollPayload struct {
+	Question        string                      `json:"question,omitempty"`
+	Options         []groupPollOption           `json:"options,omitempty"`
+	ExistingOptions []directtypes.GroupPollVote `json:"existing_options,omitempty"`
+}
+
+func (c *Client) CreateNativeGroupPoll(ctx context.Context, threadID, clientContext, question string, options []string) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	payload := groupPollPayload{Question: question, Options: make([]groupPollOption, len(options))}
+	for i, option := range options {
+		payload.Options[i].Text = option
+	}
+	pollJSON, err := json.Marshal(&payload)
+	if err != nil {
+		return err
+	}
+	_, err = c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/create_group_poll/", orderedQuery(
+		"poll", string(pollJSON),
+		"thread_id", threadID,
+		"thread_ids", "["+threadID+"]",
+		"offline_threading_id", clientContext,
+		"client_context", clientContext,
+		"action", "send_item",
+		"device_id", session.Device.AndroidDeviceID,
+		"mutation_token", clientContext,
+		"_uuid", session.Device.DeviceID,
+	))
+	if err != nil {
+		return fmt.Errorf("failed to create poll: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) VoteNativeGroupPoll(ctx context.Context, threadID string, pollID int64, votes []directtypes.GroupPollVote) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	pollJSON, err := json.Marshal(&groupPollPayload{ExistingOptions: votes})
+	if err != nil {
+		return err
+	}
+	_, err = c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/edit_group_poll/", orderedQuery(
+		"poll", string(pollJSON),
+		"thread_id", threadID,
+		"poll_question_id", strconv.FormatInt(pollID, 10),
+		"thread_ids", "["+threadID+"]",
+		"offline_threading_id", "",
+		"client_context", "",
+		"action", "send_item",
+		"device_id", session.Device.AndroidDeviceID,
+		"_uuid", session.Device.DeviceID,
+	))
+	if err != nil {
+		return fmt.Errorf("failed to vote in poll %d: %w", pollID, err)
+	}
+	return nil
+}
+
 type threadPageVariables struct {
 	MinUQSeqID       int64  `json:"min_uq_seq_id"`
 	MessageLimit     int    `json:"message_limit"`
