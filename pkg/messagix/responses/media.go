@@ -8,6 +8,7 @@ type FetchMediaResponse struct {
 	MoreAvailable       bool     `json:"more_available,omitempty"`
 	AutoLoadMoreEnabled bool     `json:"auto_load_more_enabled,omitempty"`
 	Status              string   `json:"status,omitempty"`
+	Message             string   `json:"message,omitempty"`
 }
 type FriendshipStatus struct {
 	Following       bool `json:"following,omitempty"`
