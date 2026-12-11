@@ -28,11 +28,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
 func (c *Client) makeNativeRequest(
@@ -334,6 +336,159 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID s
 		olderCursor = ""
 	}
 	return items, olderCursor, nil
+}
+
+type nativeUserIDs struct {
+	UID  string `json:"_uid"`
+	UUID string `json:"_uuid"`
+}
+
+func newNativeUserIDs(session *types.InstagramNativeSession) nativeUserIDs {
+	return nativeUserIDs{UID: session.UserID, UUID: session.Device.DeviceID}
+}
+
+func (c *Client) makeNativeSignedRequest(ctx context.Context, path string, payload any) ([]byte, error) {
+	body, err := signedBody(payload)
+	if err != nil {
+		return nil, err
+	}
+	path, query, _ := strings.Cut(path, "?")
+	_, respBody, err := c.makeNativeRequest(ctx, http.MethodPost, path, query, body, types.FORM)
+	return respBody, err
+}
+
+func (c *Client) SendRaven(ctx context.Context, req *directtypes.SendRavenRequest) (*slidetypes.SendMediaResponse, error) {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return nil, ErrNativeSessionMissing
+	}
+	path := "direct_v2/threads/broadcast/raven_attachment/"
+	if req.Video {
+		path += "?video=1"
+	}
+	viewMode := "once"
+	if req.Replayable {
+		viewMode = "replayable"
+	}
+	attachmentFBID, err := c.uploadRavenMedia(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	threadIDs, err := json.Marshal([]string{req.ThreadID})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal raven thread IDs: %w", err)
+	}
+	body, err := c.makeNativeSignedRequest(ctx, path, &ravenConfigurePayload{
+		nativeUserIDs:  newNativeUserIDs(session),
+		AttachmentFBID: attachmentFBID,
+		ClientContext:  req.ClientContext,
+		ConfigureMode:  "2",
+		Device: nativeDeviceInfo{
+			AndroidRelease: useragent.IGAndroidOSVersion,
+			AndroidVersion: useragent.IGAndroidSDKVersion,
+			Manufacturer:   useragent.IGAndroidManufacturer,
+			Model:          useragent.IGAndroidModel,
+		},
+		DeviceID:      session.Device.AndroidDeviceID,
+		Extra:         ravenExtra{SourceHeight: req.Height, SourceWidth: req.Width},
+		MutationToken: req.ClientContext,
+		SourceType:    "4",
+		ThreadIDs:     string(threadIDs),
+		UploadID:      req.ClientContext,
+		ViewMode:      viewMode,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to send raven media: %w", err)
+	}
+	var resp struct {
+		Payload struct {
+			MessageID string                   `json:"msg_id"`
+			Timestamp jsontime.UnixMicroString `json:"timestamp"`
+		} `json:"payload"`
+	}
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("failed to parse raven send response: %w", err)
+	} else if resp.Payload.MessageID == "" {
+		return nil, errors.New("raven send response has no message ID")
+	}
+	return &slidetypes.SendMediaResponse{Message: slidetypes.SentMessage{
+		ID:          resp.Payload.MessageID,
+		TimestampMS: jsontime.UnixMilliString{Time: resp.Payload.Timestamp.Time},
+	}}, nil
+}
+
+func (c *Client) uploadRavenMedia(ctx context.Context, req *directtypes.SendRavenRequest) (string, error) {
+	namespace := "messenger_image"
+	if req.Video {
+		namespace = "messenger_video"
+	}
+	viewMode := "0"
+	if req.Replayable {
+		viewMode = "1"
+	}
+	h := c.instagramAccountManagerHeaders()
+	h.Set("x-fb-friendly-name", "undefined:media-upload")
+	h.Set("ig_raven_metadata", "{}")
+	h.Set("ephemeral_media_view_mode", viewMode)
+	mediaID, err := c.uploadNativeMedia(ctx, req.ClientContext, namespace, req.Data, req.MimeType, h)
+	if err != nil {
+		return "", fmt.Errorf("failed to upload raven media: %w", err)
+	}
+	return strconv.FormatInt(mediaID, 10), nil
+}
+
+func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string, replay bool) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	action, targetItemType := "item_seen", "raven_media"
+	if replay {
+		action, targetItemType = "item_replayed", ""
+	}
+	itemIDs, err := json.Marshal([]json.Number{json.Number(itemID)})
+	if err != nil {
+		return fmt.Errorf("failed to marshal item IDs: %w", err)
+	}
+	_, err = c.makeNativeSignedRequest(ctx, "direct_v2/visual_threads/"+threadID+"/"+action+"/", &visualItemSeenPayload{
+		nativeUserIDs:  newNativeUserIDs(session),
+		ItemIDs:        string(itemIDs),
+		TargetItemType: targetItemType,
+	})
+	return err
+}
+
+type visualItemSeenPayload struct {
+	nativeUserIDs
+	ItemIDs        string `json:"item_ids"`
+	TargetItemType string `json:"target_item_type,omitempty"`
+}
+
+type ravenConfigurePayload struct {
+	nativeUserIDs
+	AttachmentFBID string           `json:"attachment_fbid"`
+	ClientContext  string           `json:"client_context"`
+	ConfigureMode  string           `json:"configure_mode"`
+	Device         nativeDeviceInfo `json:"device"`
+	DeviceID       string           `json:"device_id"`
+	Extra          ravenExtra       `json:"extra"`
+	MutationToken  string           `json:"mutation_token"`
+	SourceType     string           `json:"source_type"`
+	ThreadIDs      string           `json:"thread_ids"`
+	UploadID       string           `json:"upload_id"`
+	ViewMode       string           `json:"view_mode"`
+}
+
+type nativeDeviceInfo struct {
+	AndroidRelease string      `json:"android_release"`
+	AndroidVersion json.Number `json:"android_version"`
+	Manufacturer   string      `json:"manufacturer"`
+	Model          string      `json:"model"`
+}
+
+type ravenExtra struct {
+	SourceHeight int `json:"source_height"`
+	SourceWidth  int `json:"source_width"`
 }
 
 func (c *Client) FetchMediaFallback(ctx context.Context, fallbackURL string) (string, error) {

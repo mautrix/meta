@@ -124,13 +124,13 @@ func (mc *MessageConverter) ToMatrix(
 		if (content.Attachment == nil || mc.DisableViewOnce) && content.ViewMode.ViewType() != "" {
 			cm.Parts = append(cm.Parts, mc.makeViewOnceError("image", content.ViewMode.ViewType()))
 		} else {
-			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "raven image", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeImage)))
+			cm.Parts = append(cm.Parts, mc.viewLimited(mc.wrapMedia(ctx, "raven image", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeImage)), msg, content.ViewMode))
 		}
 	case *slidetypes.MessageContentRavenVideo:
 		if (content.Attachment == nil || mc.DisableViewOnce) && content.ViewMode.ViewType() != "" {
 			cm.Parts = append(cm.Parts, mc.makeViewOnceError("video", content.ViewMode.ViewType()))
 		} else {
-			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "raven video", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeVideo)))
+			cm.Parts = append(cm.Parts, mc.viewLimited(mc.wrapMedia(ctx, "raven video", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeVideo)), msg, content.ViewMode))
 		}
 	case *slidetypes.MessageContentSticker:
 		cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "sticker", 0, mc.stickerReuploadParams(content)))
@@ -195,6 +195,23 @@ func (mc *MessageConverter) ToMatrix(
 
 func (mc *MessageConverter) MetaToMatrixText(ctx context.Context, text string, mentions slidetypes.MentionList) *event.MessageEventContent {
 	return textfmt.MetaToMatrixText(ctx, text, mentions.ToSocket(), mc.getBasicUserInfo)
+}
+
+func (mc *MessageConverter) viewLimited(part *bridgev2.ConvertedMessagePart, msg *slidetypes.Message, mode slidetypes.RavenViewMode) *bridgev2.ConvertedMessagePart {
+	if !mc.Bridge.Config.ViewLimitedMedia || msg.IGItemID == "" || mode.ViewType() == "" ||
+		(part.Content.MsgType != event.MsgImage && part.Content.MsgType != event.MsgVideo) {
+		return part
+	}
+	limit := 1
+	if mode == slidetypes.RavenViewModeViewTwice {
+		limit = 2
+	}
+	part.Content.BeeperViewLimited = &event.BeeperViewLimitedMedia{Type: "count", Count: limit}
+	if part.DBMetadata == nil {
+		part.DBMetadata = &metaid.MessageMetadata{}
+	}
+	part.DBMetadata.(*metaid.MessageMetadata).ViewLimit = limit
+	return part
 }
 
 func (mc *MessageConverter) makeViewOnceError(mediaType, viewed string) *bridgev2.ConvertedMessagePart {

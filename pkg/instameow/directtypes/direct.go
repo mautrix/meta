@@ -47,6 +47,17 @@ type ThreadResponse struct {
 	Thread *Thread `json:"thread"`
 }
 
+type SendRavenRequest struct {
+	ThreadID      string
+	ClientContext string
+	Data          []byte
+	MimeType      string
+	Width         int
+	Height        int
+	Replayable    bool
+	Video         bool
+}
+
 type Thread struct {
 	ThreadID           string                `json:"thread_id"`
 	ThreadV2ID         string                `json:"thread_v2_id"`
