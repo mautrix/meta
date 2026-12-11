@@ -196,8 +196,13 @@ func (m *MetaClient) wrapPollSnapshot(data *table.PollData) bridgev2.RemoteEvent
 			}
 			query.importVotes = query.importVotes || !parent.Metadata.(*metaid.MessageMetadata).PollFetched
 			importing = query.importVotes && query.importing.CompareAndSwap(false, true)
+			requestedMS := query.requestedMS.Load()
+			voteTS := parent.Timestamp
+			if requestedMS > 0 {
+				voteTS = time.UnixMilli(requestedMS)
+			}
 			result, meta, partIDs, err := msgconv.ApplyPollSnapshot(
-				ctx, m.Main.Bridge, portal.PortalKey, parts, data, query.coveredMS.Load(), query.requestedMS.Load(), importing, parent.Timestamp, m.makeEventSender,
+				ctx, m.Main.Bridge, portal.PortalKey, parts, data, query.coveredMS.Load(), requestedMS, importing, voteTS, m.makeEventSender,
 			)
 			if meta != nil {
 				expectedOptions = meta.PollAnswers
