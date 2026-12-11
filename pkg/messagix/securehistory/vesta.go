@@ -25,6 +25,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
+var ErrNoBackup = errors.New("no Messenger encrypted history backup found")
 var ErrNoPINBackup = errors.New("no Messenger PIN backup found")
 var ErrRecoveryUnavailable = errors.New("recovery is unavailable for this Messenger session")
 
@@ -51,6 +52,10 @@ func (b *Backup) vestaID() string {
 		}
 	}
 	return clientID
+}
+
+func (b *Backup) HasPIN() bool {
+	return b.vestaID() != ""
 }
 
 type Recovery struct {
@@ -97,8 +102,8 @@ func (c *Client) GetBackup(ctx context.Context) (*Backup, error) {
 	backup, err := request[Backup](ctx, c.HTTP, "useMWEncryptedBackupsFetchBackupIdsV2Query", "xfb_backup", struct{}{})
 	if err != nil {
 		return nil, err
-	} else if backup == nil || backup.ID == "" || backup.vestaID() == "" {
-		return nil, ErrNoPINBackup
+	} else if backup == nil || backup.ID == "" {
+		return nil, ErrNoBackup
 	}
 	return backup, nil
 }

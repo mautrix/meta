@@ -9,6 +9,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
@@ -34,6 +35,30 @@ func isMetaAccountError(err error) bool {
 		errors.Is(err, httpclient.ErrCheckpointRequired) ||
 		errors.Is(err, httpclient.ErrConsentRequired) ||
 		errors.Is(err, httpclient.ErrAccountSuspended)
+}
+
+func metaAccountErrorState(err error) (status.BridgeState, bool) {
+	var code status.BridgeStateErrorCode
+	switch {
+	case errors.Is(err, httpclient.ErrChallengeRequired):
+		// Note: this is probably exclusive to instagram
+		code = FBChallengeRequired
+	case errors.Is(err, httpclient.ErrAccountSuspended):
+		// Note: this is probably exclusive to instagram
+		code = FBAccountSuspended
+	case errors.Is(err, httpclient.ErrCheckpointRequired):
+		code = FBCheckpointRequired
+	case errors.Is(err, httpclient.ErrConsentRequired):
+		code = FBConsentRequired
+	default:
+		return status.BridgeState{}, false
+	}
+	return status.BridgeState{
+		StateEvent: status.StateBadCredentials,
+		Error:      code,
+		UserAction: status.UserActionRestart,
+		Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
+	}, true
 }
 
 // wrapMetaError turns an error from a messagix or whatsmeow (encrypted chat) request made while handling
