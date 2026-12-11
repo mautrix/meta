@@ -161,15 +161,7 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	resp, respBody, err := c.http.MakeRequest(ctx, reqUrl, http.MethodGet, h, nil, types.NONE)
 	if err != nil {
 		c.checkResponseError(err)
-		if resp != nil && resp.StatusCode == http.StatusBadRequest {
-			httpclient.AddRedactedResponse(zerolog.Ctx(ctx).Warn().Str("media_id", mediaID), respBody).
-				Msg("Media info request failed with HTTP 400")
-			var errResp responses.FetchMediaResponse
-			if json.Unmarshal(respBody, &errResp) == nil && errResp.Message == "Media not found or unavailable" {
-				err = fmt.Errorf("%w: %w", ErrMediaNotFound, err)
-			}
-		}
-		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
+		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, wrapMediaNotFound(ctx, mediaID, resp, respBody, err))
 	}
 
 	var mediaInfo *responses.FetchMediaResponse
@@ -181,10 +173,23 @@ func (c *Client) FetchMedia(ctx context.Context, mediaID, mediaShortcode string)
 	return mediaInfo, nil
 }
 
+func wrapMediaNotFound(ctx context.Context, mediaID string, resp *http.Response, body []byte, err error) error {
+	if resp == nil || resp.StatusCode != http.StatusBadRequest {
+		return err
+	}
+	httpclient.AddRedactedResponse(zerolog.Ctx(ctx).Warn().Str("media_id", mediaID), body).
+		Msg("Media info request failed with HTTP 400")
+	var errResp responses.FetchMediaResponse
+	if json.Unmarshal(body, &errResp) == nil && errResp.Message == "Media not found or unavailable" {
+		return fmt.Errorf("%w: %w", ErrMediaNotFound, err)
+	}
+	return err
+}
+
 func (c *Client) fetchNativeMedia(ctx context.Context, mediaID string) (*responses.FetchMediaResponse, error) {
-	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "media/"+url.PathEscape(mediaID)+"/info/", "", nil, types.NONE)
+	resp, body, err := c.makeNativeRequest(ctx, http.MethodGet, "media/"+url.PathEscape(mediaID)+"/info/", "", nil, types.NONE)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, err)
+		return nil, fmt.Errorf("failed to fetch the media by id %s: %w", mediaID, wrapMediaNotFound(ctx, mediaID, resp, body, err))
 	}
 	var mediaInfo responses.FetchMediaResponse
 	if err = json.Unmarshal(body, &mediaInfo); err != nil {
