@@ -169,6 +169,24 @@ type ImageVersions2 struct {
 	SmartThumbnailEnabled             bool                              `json:"smart_thumbnail_enabled,omitempty"`
 	ScrubberSpritesheetInfoCandidates ScrubberSpritesheetInfoCandidates `json:"scrubber_spritesheet_info_candidates,omitempty"`
 }
+
+func BestURL(videos []VideoVersions, images ImageVersions2) (url string, width, height int) {
+	for _, ver := range videos {
+		if ver.URL != "" && (url == "" || ver.Width*ver.Height > width*height) {
+			url, width, height = ver.URL, ver.Width, ver.Height
+		}
+	}
+	if url != "" {
+		return
+	}
+	for _, ver := range images.Candidates {
+		if ver.URL != "" && (url == "" || ver.Width*ver.Height > width*height) {
+			url, width, height = ver.URL, ver.Width, ver.Height
+		}
+	}
+	return
+}
+
 type IgArtist struct {
 	Pk            string `json:"pk,omitempty"`
 	PkID          string `json:"pk_id,omitempty"`

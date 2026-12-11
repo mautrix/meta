@@ -545,29 +545,7 @@ func (ic *IGConnector) refreshXMAMedia(
 }
 
 func extractBestURL(item *responses.Items) (string, error) {
-	var bestURL string
-	var bestRes int
-
-	// Find the highest resolution video, if any
-	for _, ver := range item.VideoVersions {
-		res := ver.Width * ver.Height
-		if res > bestRes {
-			bestURL = ver.URL
-			bestRes = res
-		}
-	}
-
-	// Find the highest resolution image if no video
-	if bestURL == "" {
-		for _, ver := range item.ImageVersions2.Candidates {
-			res := ver.Width * ver.Height
-			if res > bestRes {
-				bestURL = ver.URL
-				bestRes = res
-			}
-		}
-	}
-
+	bestURL, _, _ := responses.BestURL(item.VideoVersions, item.ImageVersions2)
 	if bestURL == "" {
 		return "", fmt.Errorf("no URL found in response")
 	}

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,6 +77,24 @@ func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, er
 	return &inbox, nil
 }
 
+func (c *Client) FetchNativeThread(ctx context.Context, threadID string) (*directtypes.Thread, error) {
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/threads/"+threadID+"/", orderedQuery(
+		"limit", "20",
+		"visual_message_return_type", "unseen",
+		"igd_request_log_tracking_id", uuid.NewString(),
+	), nil, types.NONE)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch thread: %w", err)
+	}
+	var thread directtypes.ThreadResponse
+	if err = json.Unmarshal(body, &thread); err != nil {
+		return nil, fmt.Errorf("failed to parse thread response: %w", err)
+	} else if thread.Thread == nil {
+		return nil, errors.New("thread missing from response")
+	}
+	return thread.Thread, nil
+}
+
 func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
 	inbox, err := c.fetchInbox(ctx)
 	if err != nil {
@@ -89,20 +108,20 @@ func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, t
 	} else if inbox.SeqID == 0 {
 		return nil, time.Time{}, errors.New("native inbox has no seq ID")
 	}
-	mailbox := &slidetypes.Mailbox{UQSeqID: inbox.SeqID}
-	mailbox.ThreadsByFolder = nativeThreadList(inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
+	mailbox := &slidetypes.Mailbox{UQSeqID: inbox.SeqID, Native: true}
+	mailbox.ThreadsByFolder = nativeThreadList(ctx, inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
 	mailbox.ThreadsByFolder.PageInfo.HasNextPage = inbox.Inbox.HasOlder
 	return mailbox, inbox.SnapshotAtMS.Time, nil
 }
 
 func nativeThreadList(
-	threads []*directtypes.Thread, viewer *directtypes.User, olderCursor string,
+	ctx context.Context, threads []*directtypes.Thread, viewer *directtypes.User, olderCursor string,
 ) (list slidetypes.Edged[slidetypes.Node[slidetypes.WrappedThreadInfo]]) {
 	for _, thread := range threads {
 		if thread == nil || thread.MessagingThreadKey == 0 || thread.ThreadV2ID == "" {
 			continue
 		}
-		info := thread.ToSlide(viewer)
+		info := thread.ToSlide(ctx, viewer)
 		list.Edges = append(list.Edges, slidetypes.Node[slidetypes.WrappedThreadInfo]{
 			Node: slidetypes.WrappedThreadInfo{AsIGDirectThread: info, ID: info.ID},
 		})
@@ -200,5 +219,96 @@ func (c *Client) FetchNativeInboxPage(
 	if err != nil {
 		return list, err
 	}
-	return nativeThreadList(threads, &directtypes.User{PK: viewerPK, InteropMessagingUserFBID: viewerFBID}, olderCursor), nil
+	return nativeThreadList(ctx, threads, &directtypes.User{PK: viewerPK, InteropMessagingUserFBID: viewerFBID}, olderCursor), nil
+}
+
+func (c *Client) FetchNativeUser(ctx context.Context, igid string) (*directtypes.User, error) {
+	if !c.HasNativeSession() {
+		return nil, ErrNativeSessionMissing
+	}
+	resp, body, err := c.makeNativeRequest(ctx, http.MethodGet, "users/"+igid+"/info/", "", nil, types.NONE)
+	if resp != nil && resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %s", ErrNativeUserNotFound, igid)
+	} else if err != nil {
+		return nil, fmt.Errorf("failed to fetch user %s: %w", igid, err)
+	}
+	var user struct {
+		User *directtypes.User `json:"user"`
+	}
+	if err = json.Unmarshal(body, &user); err != nil {
+		return nil, fmt.Errorf("failed to parse user response: %w", err)
+	} else if user.User == nil {
+		return nil, errors.New("user missing from response")
+	}
+	return user.User, nil
+}
+
+type threadPageVariables struct {
+	MinUQSeqID       int64  `json:"min_uq_seq_id"`
+	MessageLimit     int    `json:"message_limit"`
+	PrevCursorItemID string `json:"prev_cursor_item_id"`
+	IGThreadID       string `json:"ig_thread_id"`
+}
+
+const threadPageInterval = 2 * time.Second
+
+func (c *Client) waitThreadPage(ctx context.Context) (done func(), err error) {
+	c.threadPageLock.Lock()
+	select {
+	case <-time.After(time.Until(c.lastThreadPage.Add(threadPageInterval))):
+	case <-ctx.Done():
+		c.threadPageLock.Unlock()
+		return nil, ctx.Err()
+	}
+	return func() {
+		c.lastThreadPage = time.Now()
+		c.threadPageLock.Unlock()
+	}, nil
+}
+
+func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID string) (items []*directtypes.Item, olderCursor string, err error) {
+	if !c.HasNativeSession() {
+		return nil, "", ErrNativeSessionMissing
+	}
+	seqID := c.seqID.Load()
+	if seqID == 0 {
+		return nil, "", errors.New("no seq ID for thread page")
+	}
+	done, err := c.waitThreadPage(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer done()
+	body, err := c.makeIGraphQLRequest(ctx, "IGDirectGetThreadAndPaginatedMessageListQuery", "ig_direct_get_thread_and_messages", &threadPageVariables{
+		MinUQSeqID:       seqID,
+		MessageLimit:     20,
+		PrevCursorItemID: beforeItemID,
+		IGThreadID:       igThreadID,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to fetch thread page: %w", err)
+	}
+	var resp graphql.Response[struct {
+		Thread *struct {
+			PaginatedMessageList *directtypes.PandoMessageList `json:"paginated_message_list"`
+		} `json:"ig_direct_get_thread_and_messages"`
+	}]
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return nil, "", fmt.Errorf("failed to parse thread page: %w", err)
+	} else if err = resp.AsError(); err != nil {
+		return nil, "", fmt.Errorf("thread page returned an error: %w", err)
+	} else if resp.Data.Thread == nil || resp.Data.Thread.PaginatedMessageList == nil {
+		return nil, "", errors.New("message list missing from thread page")
+	}
+	items, olderCursor, err = resp.Data.Thread.PaginatedMessageList.Parse()
+	if err != nil {
+		return nil, "", err
+	}
+	items = slices.DeleteFunc(items, func(item *directtypes.Item) bool {
+		return item.ItemID == beforeItemID
+	})
+	if olderCursor == beforeItemID {
+		olderCursor = ""
+	}
+	return items, olderCursor, nil
 }

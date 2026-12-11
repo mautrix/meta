@@ -33,6 +33,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -49,8 +50,10 @@ type IGClient struct {
 	caughtUp     *exsync.Event
 	catchingUpTo int64
 
-	pendingGroupCreations *exsync.Set[string]
-	missingThreads        *exsync.Set[string]
+	pendingGroupCreations  *exsync.Set[string]
+	missingThreads         *exsync.Set[string]
+	nativeUsersWithoutFBID *exsync.Map[int64, *directtypes.User]
+
 	stopConnectAttempt    atomic.Pointer[context.CancelFunc]
 	vettedDeviceNonceLock sync.Mutex
 	stopChatBackfill      atomic.Pointer[context.CancelFunc]
@@ -92,6 +95,8 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 		missingThreads:        exsync.NewSet[string](),
 		webPushCandidates:     exsync.NewSet[networkid.PortalID](),
 		stickerPacks:          exsync.NewMap[string, cachedStickerPack](),
+
+		nativeUsersWithoutFBID: exsync.NewMap[int64, *directtypes.User](),
 	}
 	login.Client = c
 	return nil

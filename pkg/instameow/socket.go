@@ -119,7 +119,7 @@ func (c *Client) Connect(ctx context.Context) {
 			return
 		} else if errors.Is(err, errResnapshotRequired) {
 			sock.Log.Debug().Msg("Socket closed due to resnapshot requirement, dispatching event")
-			c.seqID = 0
+			c.seqID.Store(0)
 			c.seqIDTS = time.Time{}
 			_ = c.eventHandler(ctx, &slidetypes.ResnapshotRequired{})
 			return
@@ -263,7 +263,7 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.Ra
 		return nil, nil, err
 	}
 	marshaledCursor, err := json.Marshal(seqIDCursor{
-		SeqID: c.seqID,
+		SeqID: c.seqID.Load(),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -356,8 +356,8 @@ func (c *Client) handleOperation(ctx context.Context, rawOp *mdCoreSync.Operatio
 						return &deltaHandlingError{attempts: attempts, err: err}
 					}
 				}
-				if c.seqID < delta.UQSeqID {
-					c.seqID = delta.UQSeqID
+				if c.seqID.Load() < delta.UQSeqID {
+					c.seqID.Store(delta.UQSeqID)
 					c.seqIDTS = time.Now()
 					saveSeqID = true
 				}
@@ -365,7 +365,7 @@ func (c *Client) handleOperation(ctx context.Context, rawOp *mdCoreSync.Operatio
 		}
 		if saveSeqID {
 			err = c.eventHandler(ctx, &slidetypes.SeqIDUpdate{
-				SeqID:     c.seqID,
+				SeqID:     c.seqID.Load(),
 				Timestamp: c.seqIDTS,
 			})
 			if err != nil {

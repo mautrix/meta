@@ -232,6 +232,12 @@ func (ic *IGClient) wrapChatResync(thread *slidetypes.ThreadInfo, useBundle bool
 	}
 }
 
+func bundleNativeThread(evt *simplevent.ChatResync, thread *slidetypes.ThreadInfo) {
+	if thread.SlideMessages != nil {
+		evt.BundledBackfillData = &nativeThreadBundle{Thread: thread}
+	}
+}
+
 func (ic *IGClient) getAndResyncThread(ctx context.Context, threadIGID, source string) (networkid.PortalKey, error) {
 	zerolog.Ctx(ctx).Debug().Str("thread_igid", threadIGID).Msg("Fetching and resyncing thread")
 	resp, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(threadIGID))
@@ -450,7 +456,7 @@ func (ic *IGClient) makeMessageEventMeta(portalKey networkid.PortalKey, msg *sli
 	return simplevent.EventMeta{
 		Type:         evtType,
 		PortalKey:    portalKey,
-		Sender:       ic.makeEventSender(msg.SenderFBID),
+		Sender:       ic.makeMessageSender(msg),
 		CreatePortal: true,
 		Timestamp:    msg.TimestampMS.Time,
 		StreamOrder:  msg.TimestampMS.UnixMilli(),

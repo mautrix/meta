@@ -29,6 +29,7 @@ type Message struct {
 	IsReported                  bool                      `json:"is_reported"`
 	MessageID                   string                    `json:"message_id"`
 	SenderFBID                  int64                     `json:"sender_fbid,string"`
+	SenderIGID                  int64                     `json:"-"`
 	ThreadFBID                  string                    `json:"thread_fbid"`
 	Content                     MessageContentWrapper     `json:"content"`
 	ContentType                 string                    `json:"content_type"`
@@ -52,6 +53,8 @@ type Message struct {
 	ExpirationTimestampMS       jsontime.UnixMilliString  `json:"expiration_timestamp_ms"`
 	ViewExpirationTimestampMS   jsontime.UnixMilliString  `json:"view_expiration_timestamp_ms"`
 	Typename                    string                    `json:"__typename"`
+
+	IGItemID string `json:"-"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }

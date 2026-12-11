@@ -86,6 +86,9 @@ type Client struct {
 	lastViewerlessReload time.Time
 	viewerlessBackoff    time.Duration
 
+	threadPageLock sync.Mutex
+	lastThreadPage time.Time
+
 	noticeCheckLock sync.Mutex
 	lastNoticeCheck time.Time
 
@@ -95,7 +98,7 @@ type Client struct {
 
 	eventHandler EventHandler
 
-	seqID   int64
+	seqID   atomic.Int64
 	seqIDTS time.Time
 
 	failedDeltaSeqID int64
@@ -133,7 +136,6 @@ func NewClient(params ClientParams) *Client {
 	c := &Client{
 		cookies:       params.Cookies,
 		log:           &params.Log,
-		seqID:         params.SeqID,
 		seqIDTS:       params.SeqIDTS,
 		socketStopped: exsync.NewEvent(),
 		connected:     exsync.NewEvent(),
@@ -157,6 +159,7 @@ func NewClient(params ClientParams) *Client {
 		device := *params.MobileLoginDevice
 		c.mobileLoginDevice = &device
 	}
+	c.seqID.Store(params.SeqID)
 	c.SetInstagramNativeSession(params.NativeSession)
 	c.SetEventHandler(params.EventHandler)
 	c.configs = httpclient.NewConfigs(c)
@@ -277,7 +280,7 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 	if c.HasNativeSession() {
 		mailbox, snapshotAt, err := c.FetchNativeMailbox(ctx)
 		if err == nil {
-			c.seqID = mailbox.UQSeqID
+			c.seqID.Store(mailbox.UQSeqID)
 			c.seqIDTS = cmp.Or(snapshotAt, time.Now())
 			return &c.configs.BrowserConfigTable.PolarisViewer, mailbox, nil
 		} else if isAccountError(err) {
@@ -291,7 +294,7 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 	} else if mailbox.GetMailbox() == nil {
 		return nil, nil, ErrMailboxMissing
 	}
-	c.seqID = mailbox.Mailbox.UQSeqID
+	c.seqID.Store(mailbox.Mailbox.UQSeqID)
 	c.seqIDTS = time.Now()
 	return &c.configs.BrowserConfigTable.PolarisViewer, mailbox.Mailbox, nil
 }
@@ -352,6 +355,7 @@ var ErrClientIsNil = errors.New("client is nil")
 var ErrMailboxMissing = errors.New("mailbox missing from response")
 var ErrInboxMissingViewer = errors.New("inbox page didn't include the logged-in viewer")
 var ErrNativeSessionMissing = errors.New("native Instagram session missing")
+var ErrNativeUserNotFound = errors.New("native Instagram user not found")
 
 func (c *Client) LoadState(state json.RawMessage) error {
 	if c == nil {
@@ -374,13 +378,13 @@ func (c *Client) LoadState(state json.RawMessage) error {
 
 func (c *Client) SetSeqID(seqID int64, ts time.Time) {
 	if c != nil {
-		c.seqID = seqID
+		c.seqID.Store(seqID)
 		c.seqIDTS = ts
 	}
 }
 
 func (c *Client) HasSeqID() bool {
-	return c != nil && c.seqID != 0
+	return c != nil && c.seqID.Load() != 0
 }
 
 func (c *Client) DumpState() (json.RawMessage, error) {
