@@ -113,6 +113,16 @@ func (ic *IGClient) ensureIGIDDirect(ctx context.Context, fbid int64) (string, e
 
 func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameow.ThreadIGIDs, error) {
 	if ic.Client.HasNativeSession() {
+		shortID, err := ic.Main.DB.GetIGChatForFBID(ctx, fbid, ic.UserLogin.ID)
+		if err != nil {
+			return nil, err
+		}
+		longID, err := ic.Main.DB.GetIGThreadForFBID(ctx, fbid, ic.UserLogin.ID)
+		if err != nil {
+			return nil, err
+		} else if shortID != "" && longID != "" {
+			return &instameow.ThreadIGIDs{LongID: longID, ShortID: shortID}, nil
+		}
 		thread, _, err := ic.fetchNativeDM(ctx, fbid)
 		if err != nil {
 			return nil, err
