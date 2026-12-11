@@ -238,7 +238,6 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 		} else if c.socket.Load() == nil {
 			c.makeNewSocket()
 		}
-		c.lastReload = time.Now()
 		return true, nil
 	} else if time.Since(c.lastReload) < 15*time.Minute {
 		zerolog.Ctx(ctx).Debug().
@@ -311,7 +310,6 @@ func (c *Client) loadNativeInbox(ctx context.Context) (*types.PolarisViewer, *sl
 	}
 	c.seqID.Store(mailbox.UQSeqID)
 	c.seqIDTS = cmp.Or(snapshotAt, time.Now())
-	c.lastReload = time.Now()
 	return &c.configs.BrowserConfigTable.PolarisViewer, mailbox, nil
 }
 

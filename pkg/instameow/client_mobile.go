@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
@@ -130,11 +131,23 @@ func (c *Client) fetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, t
 	} else if inbox.SeqID == 0 {
 		return nil, time.Time{}, errors.New("native inbox has no seq ID")
 	}
+	// The lastReload timestamp is intentionally blank, as we don't have any state that would expire.
+	c.lastReload = time.Time{}
 	c.ownFBID.CompareAndSwap(0, inbox.Viewer.InteropMessagingUserFBID)
 	c.setNativeViewer(inbox.Viewer)
 	mailbox := &slidetypes.Mailbox{UQSeqID: inbox.SeqID, Native: true}
 	mailbox.ThreadsByFolder = nativeThreadList(ctx, inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
 	mailbox.ThreadsByFolder.PageInfo.HasNextPage = inbox.Inbox.HasOlder
+
+	state, err := c.DumpState()
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("failed to dump state: %w", err)
+	}
+	err = c.eventHandler(ctx, &slidetypes.ReconnectionStateUpdate{State: state})
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to send reconnection state update")
+	}
+
 	return mailbox, inbox.SnapshotAtMS.Time, nil
 }
 
