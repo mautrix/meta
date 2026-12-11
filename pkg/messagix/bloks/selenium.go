@@ -891,6 +891,12 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				newState = b.profile.twoStepEntrypointState(page)
 				b.profile.logTwoStepEntrypoint(log, page, newState)
 				b.MFACanGoBack = hasTryAnotherWay(page)
+				switch newState {
+				case StateTOTPPage, StateBackupCodePage, StateWhatsAppPage, StateSMSPage, StateCodeEntryPage:
+					if b.MFACanGoBack && b.State != StateChooseMFAPage {
+						newState = StateMFALandingPage
+					}
+				}
 			case "com.bloks.www.two_step_verification.enter_text_captcha_code",
 				"com.bloks.www.caa.ar.sms_captcha",
 				"com.bloks.www.ap.anti_scripting.text_captcha":
@@ -1989,6 +1995,15 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, fmt.Errorf("couldn't find any mfa types at all")
 		}
 
+		var landingMethod string
+		landingState := StateUnknown
+		if b.PreviousPageState == StateMFALandingPage {
+			landingState = b.profile.twoStepEntrypointState(b.PreviousPage)
+			if i := slices.IndexFunc(methodNames, func(name string) bool { return mfaMethodPageState(name) == landingState }); i >= 0 {
+				landingMethod = methodNames[i]
+			}
+		}
+
 		chosenMethod := userInput["mfatype"]
 		if chosenMethod == "" && len(foundMethods) == 1 && b.LastError.IsZero() {
 			chosenMethod = methodNames[0]
@@ -2004,7 +2019,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 					Fields: []bridgev2.LoginInputDataField{
 						{
 							ID: "mfatype", Name: msgFieldMFATypeName.Message(), Type: bridgev2.LoginInputFieldTypeSelect,
-							Options: bridgev2.UnlocalizedOptions(methodNames...),
+							DefaultValue: landingMethod,
+							Options:      bridgev2.UnlocalizedOptions(methodNames...),
 						},
 					},
 				},
@@ -2017,6 +2033,13 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, b.profile.invalidMFAMethodError(chosenMethod)
 		}
 		delete(userInput, "mfatype")
+		if chosenMethod == landingMethod {
+			log.Debug().Str("state", string(landingState)).Msg("Returning to the code page Meta opened first")
+			b.CurrentPage = b.PreviousPage
+			b.State = landingState
+			b.MFACanGoBack = len(foundMethods) > 1
+			break
+		}
 
 		err := foundMethods[chosenMethod].
 			FindContainingButton().
@@ -2034,11 +2057,15 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		var checkpointErr CheckpointError
-		if err != nil && (errors.As(err, &checkpointErr) || !strings.HasSuffix(err.Error(), ": Please try again.")) {
+		toast, isToast := errors.AsType[ToastError](err)
+		if err != nil && (errors.As(err, &checkpointErr) || !isToast && !strings.HasSuffix(err.Error(), ": Please try again.")) {
 			return nil, fmt.Errorf("tapping continue button: %w", err)
 		}
 		if b.PageTransitionCount == prevPageTransitionCount {
 			b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
+			if isToast {
+				b.LastError = toastMessage(toast)
+			}
 		}
 
 	case StateTOTPPage:
@@ -2272,7 +2299,16 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				continue
 			}
 			_, err := b.CurrentPage.Interpreter.Evaluate(InterpBindThis(ctx, mount), &script.AST)
-			if err != nil {
+			if toast, ok := errors.AsType[ToastError](err); ok {
+				log.Warn().Err(err).Msg("Meta couldn't send an SMS code")
+				if !b.MFACanGoBack {
+					return nil, loginerrors.WithMessage(b.profile.errors.NoSMSAvailable, toast.Error())
+				} else if err = b.tapTryAnotherWay(ctx); err != nil {
+					return nil, err
+				}
+				b.LastError = toastMessage(toast)
+				return b.DoLoginStep(ctx, userInput)
+			} else if err != nil {
 				if strings.Contains(err.Error(), "We can't send a code right now") {
 					return nil, b.profile.errors.NoSMSAvailable
 				}
@@ -2604,6 +2640,10 @@ func (b *Browser) CancelLoginStep(ctx context.Context) error {
 	default:
 		return fmt.Errorf("current login step cannot be cancelled")
 	}
+	return b.tapTryAnotherWay(ctx)
+}
+
+func (b *Browser) tapTryAnotherWay(ctx context.Context) error {
 	btn := b.CurrentPage.
 		FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).
 		FindContainingButton()
@@ -2676,7 +2716,10 @@ func (b *Browser) handleAuthenticationCodeOptions(
 		} else if b.State != StateAuthenticationCodePage {
 			return nil, true, nil
 		}
-		if tapErr != nil || b.ActionRPCCount == actionRPCCountBefore {
+		if toast, ok := errors.AsType[ToastError](tapErr); ok {
+			log.Warn().Err(tapErr).Msg("Instagram refused to resend the code")
+			b.LastError = toastMessage(toast)
+		} else if tapErr != nil || b.ActionRPCCount == actionRPCCountBefore {
 			log.Warn().Err(tapErr).Msg("Instagram resend code request did not complete")
 			b.LastError = msgErrCodeResendFailed.Message()
 		} else {
@@ -2920,20 +2963,8 @@ func (profile browserPlatformProfile) twoStepEntrypointState(page *BloksBundle) 
 	}
 	if page.FindDescendant(FilterByComponent("bk.components.TextInput")) != nil {
 		for _, span := range page.FindDescendants(FilterByComponent("bk.data.TextSpan")) {
-			label := strings.ToLower(strings.Join(strings.Fields(span.GetAttribute("text")), " "))
-			switch {
-			case strings.Contains(label, "authentication app"),
-				strings.Contains(label, "authenticator app"),
-				strings.Contains(label, "six-digit"),
-				strings.Contains(label, "6-digit"):
-				return StateTOTPPage
-			case strings.Contains(label, "backup code"):
-				return StateBackupCodePage
-			case strings.Contains(label, "whatsapp"):
-				return StateWhatsAppPage
-			case strings.Contains(label, "text message"),
-				strings.Contains(label, "sms"):
-				return StateSMSPage
+			if state := mfaMethodPageState(span.GetAttribute("text")); state != StateUnknown {
+				return state
 			}
 		}
 		return StateCodeEntryPage
@@ -2944,6 +2975,29 @@ func (profile browserPlatformProfile) twoStepEntrypointState(page *BloksBundle) 
 		return StatePasskeyPage
 	}
 	return StateMFALandingPage
+}
+
+func mfaMethodPageState(label string) BrowserState {
+	label = strings.ToLower(strings.Join(strings.Fields(label), " "))
+	switch {
+	case strings.Contains(label, "authentication app"),
+		strings.Contains(label, "authenticator app"),
+		strings.Contains(label, "six-digit"),
+		strings.Contains(label, "6-digit"):
+		return StateTOTPPage
+	case strings.Contains(label, "backup code"):
+		return StateBackupCodePage
+	case strings.Contains(label, "whatsapp"):
+		return StateWhatsAppPage
+	case strings.Contains(label, "text message"),
+		strings.Contains(label, "sms"):
+		return StateSMSPage
+	}
+	return StateUnknown
+}
+
+func toastMessage(toast ToastError) l10n.Message {
+	return l10n.Unlocalized(strings.TrimSuffix(toast.Error(), "."))
 }
 
 func hasTryAnotherWay(page *BloksBundle) bool {
