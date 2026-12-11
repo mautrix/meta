@@ -145,6 +145,13 @@ func (s *PersistentStream) SendData(ctx context.Context, payload []byte) error {
 	}
 }
 
+func (s *PersistentStream) EndData(ctx context.Context) error {
+	if s.closed.IsSet() {
+		return ErrAlreadyClosed
+	}
+	return writeFrames(ctx, s.conn, &EndOfDataFrame{StreamID: s.id})
+}
+
 func (s *PersistentStream) SendDataNoAck(ctx context.Context, payload []byte) error {
 	frame := s.formNoAckDataFrame(payload)
 	if s.closed.IsSet() {
