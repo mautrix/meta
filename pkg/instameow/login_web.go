@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -57,14 +58,36 @@ var errInstagramWebTwoFactorSMSRejected = fmt.Errorf("%w: SMS code validation fa
 var errInstagramWebTwoFactorSMSNotSent = errors.New("instagram could not send a replacement SMS code")
 var errInstagramWebTwoFactorMissingCSRF = errors.New("instagram web two-factor challenge is missing a CSRF token")
 
+type InstagramWebTwoFactorError struct {
+	Err     error
+	Message string
+}
+
+func (e *InstagramWebTwoFactorError) Error() string {
+	return fmt.Sprintf("%v: %s", e.Err, e.Message)
+}
+
+func (e *InstagramWebTwoFactorError) Unwrap() error {
+	return e.Err
+}
+
+type TwoFactorMethod string
+
+const (
+	TwoFactorMethodTOTP     TwoFactorMethod = "TOTP"
+	TwoFactorMethodSMS      TwoFactorMethod = "SMS"
+	TwoFactorMethodWhatsApp TwoFactorMethod = "WHATSAPP"
+	TwoFactorMethodEmail    TwoFactorMethod = "EMAIL"
+)
+
 type InstagramWebTwoFactorChallenge struct {
-	AuthPlatform  bool
-	TOTP          bool
-	SMS           bool
-	SMSOrWhatsApp bool
-	WhatsApp      bool
-	Email         bool
-	ChallengeURL  string
+	AuthPlatform      bool
+	Method            TwoFactorMethod
+	Methods           []TwoFactorMethod
+	SMSOrWhatsApp     bool
+	MaskedPhoneNumber string
+	ChallengeURL      string
+	SendError         error
 }
 
 type instagramWebTwoFactorInfo struct {
@@ -82,11 +105,29 @@ type instagramWebTwoFactorState struct {
 	identifier         string
 	username           string
 	encryptedContext   string
-	maskedContactPoint string
-	method             string
+	maskedPhoneNumber  string
+	method             TwoFactorMethod
+	methods            []TwoFactorMethod
+	smsOrWhatsApp      bool
 	csrfToken          string
 	smsReplacementSent bool
 	checkpointURL      string
+}
+
+func (state *instagramWebTwoFactorState) maskedContactPoint() string {
+	if state.method == TwoFactorMethodSMS || state.method == TwoFactorMethodWhatsApp {
+		return state.maskedPhoneNumber
+	}
+	return ""
+}
+
+func (state *instagramWebTwoFactorState) challenge() *InstagramWebTwoFactorChallenge {
+	return &InstagramWebTwoFactorChallenge{
+		Method:            state.method,
+		Methods:           state.methods,
+		SMSOrWhatsApp:     state.method == TwoFactorMethodSMS && state.smsOrWhatsApp,
+		MaskedPhoneNumber: state.maskedPhoneNumber,
+	}
 }
 
 type instagramWebLoginResponse struct {
@@ -163,7 +204,7 @@ func newInstagramWebTwoFactorForm(
 	if state == nil || state.identifier == "" || state.username == "" {
 		return nil, errors.New("instagram web two-factor challenge is missing state")
 	}
-	verificationMethod := map[string]string{"SMS": "1", "TOTP": "3"}[state.method]
+	verificationMethod := map[TwoFactorMethod]string{TwoFactorMethodSMS: "1", TwoFactorMethodTOTP: "3"}[state.method]
 	if verificationMethod == "" {
 		return nil, errors.New("instagram web two-factor challenge has no verification method")
 	}
@@ -184,7 +225,7 @@ func newInstagramWebTwoFactorForm(
 }
 
 func newInstagramWebTwoFactorSMSForm(state *instagramWebTwoFactorState, csrfToken string, sprinkleConfig types.SprinkleConfig) (url.Values, error) {
-	if state == nil || state.identifier == "" || state.username == "" || state.method != "SMS" {
+	if state == nil || state.identifier == "" || state.username == "" || state.method != TwoFactorMethodSMS {
 		return nil, errors.New("instagram SMS two-factor challenge is missing state")
 	}
 	sprinkleToken, err := instagramWebSprinkleToken(csrfToken, sprinkleConfig)
@@ -370,21 +411,35 @@ func (c *Client) captureInstagramWebTwoFactor(
 	if info.EncryptedContext == "" && (info.Identifier == "" || username == "") {
 		return nil, errors.New("instagram web two-factor response is missing its challenge identifier")
 	}
-	method := ""
+	var methods []TwoFactorMethod
+	if info.TOTP {
+		methods = append(methods, TwoFactorMethodTOTP)
+	}
+	if info.SMS {
+		methods = append(methods, TwoFactorMethodSMS)
+	}
+	if info.WhatsApp && info.EncryptedContext != "" {
+		methods = append(methods, TwoFactorMethodWhatsApp)
+	}
+	var method TwoFactorMethod
 	switch {
 	case info.TOTP:
-		method = "TOTP"
+		method = TwoFactorMethodTOTP
+	case info.SOWA && slices.Contains(methods, TwoFactorMethodWhatsApp):
+		method = TwoFactorMethodWhatsApp
 	case info.SMS:
-		method = "SMS"
+		method = TwoFactorMethodSMS
 	case info.WhatsApp:
-		method = "WHATSAPP"
+		method = TwoFactorMethodWhatsApp
 	}
 	if info.EncryptedContext != "" && method == "" {
 		return nil, errors.New("instagram web two-factor response uses an unsupported verification method")
 	}
-	maskedContactPoint := ""
-	if method == "SMS" || method == "WHATSAPP" {
-		maskedContactPoint = info.MaskedPhoneNumber
+	if i := slices.Index(methods, method); i > 0 {
+		methods = slices.Insert(slices.Delete(methods, i, i+1), 0, method)
+	}
+	if len(methods) > 1 {
+		method = ""
 	}
 	responseCSRFToken := c.cookies.Get(cookies.IGCookieCSRFToken)
 	csrfToken := responseCSRFToken
@@ -397,39 +452,68 @@ func (c *Client) captureInstagramWebTwoFactor(
 		return nil, errInstagramWebTwoFactorMissingCSRF
 	}
 	c.webTwoFactor = &instagramWebTwoFactorState{
-		identifier:         info.Identifier,
-		username:           username,
-		encryptedContext:   info.EncryptedContext,
-		maskedContactPoint: maskedContactPoint,
-		method:             method,
-		csrfToken:          csrfToken,
+		identifier:        info.Identifier,
+		username:          username,
+		encryptedContext:  info.EncryptedContext,
+		maskedPhoneNumber: info.MaskedPhoneNumber,
+		method:            method,
+		methods:           methods,
+		smsOrWhatsApp:     info.SOWA,
+		csrfToken:         csrfToken,
 	}
 	c.log.Debug().
 		Int("status_code", statusCode).
-		Str("challenge_type", method).
+		Str("challenge_type", string(method)).
 		Bool("csrf_pre_response_present", preResponseCSRFToken != "").
 		Bool("csrf_rotated", responseCSRFToken != "" && responseCSRFToken != preResponseCSRFToken).
 		Bool("csrf_retained", retainedCSRFToken).
 		Msg("Captured Instagram web two-factor challenge")
-	if info.EncryptedContext != "" && (method == "SMS" || method == "WHATSAPP") {
-		if err := c.sendInstagramWebTwoFactorCode(ctx, c.webTwoFactor); err != nil {
+	challenge := c.webTwoFactor.challenge()
+	if err := c.sendInstagramWebTwoFactorMethodCode(ctx, c.webTwoFactor); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		} else if info.EncryptedContext != "" {
 			return nil, err
 		}
-	} else if info.EncryptedContext == "" && method == "SMS" {
-		c.cookies.Set(cookies.IGCookieCSRFToken, c.webTwoFactor.csrfToken)
-		if err := c.requestInstagramWebTwoFactorSMS(ctx, c.webTwoFactor); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			c.log.Warn().Err(err).Msg("Failed to request Instagram web two-factor SMS")
-		}
+		c.log.Warn().Err(err).Str("challenge_type", string(method)).Msg("Failed to send Instagram web two-factor code")
+		challenge.SendError = err
 	}
-	return &InstagramWebTwoFactorChallenge{
-		TOTP:          info.TOTP,
-		SMS:           info.SMS,
-		SMSOrWhatsApp: info.SMS && info.SOWA,
-		WhatsApp:      info.WhatsApp,
-	}, nil
+	return challenge, nil
+}
+
+func (c *Client) sendInstagramWebTwoFactorMethodCode(ctx context.Context, state *instagramWebTwoFactorState) error {
+	if state.encryptedContext != "" && (state.method == TwoFactorMethodSMS || state.method == TwoFactorMethodWhatsApp) {
+		return c.sendInstagramWebTwoFactorCode(ctx, state)
+	} else if state.encryptedContext == "" && state.method == TwoFactorMethodSMS {
+		c.cookies.Set(cookies.IGCookieCSRFToken, state.csrfToken)
+		return c.requestInstagramWebTwoFactorSMS(ctx, state)
+	}
+	return nil
+}
+
+func (c *Client) SelectInstagramWebTwoFactorMethod(ctx context.Context, method TwoFactorMethod) (*InstagramWebTwoFactorChallenge, error) {
+	if c == nil {
+		return nil, ErrClientIsNil
+	}
+	state := c.webTwoFactor
+	if state == nil || !slices.Contains(state.methods, method) {
+		return nil, fmt.Errorf("instagram web two-factor challenge doesn't offer %q", method)
+	}
+	previousMethod := state.method
+	state.method = method
+	if err := c.sendInstagramWebTwoFactorMethodCode(ctx, state); err != nil {
+		state.method = previousMethod
+		return nil, err
+	}
+	return state.challenge(), nil
+}
+
+func (c *Client) ResetInstagramWebTwoFactorMethod() *InstagramWebTwoFactorChallenge {
+	if c == nil || c.webTwoFactor == nil {
+		return nil
+	}
+	c.webTwoFactor.method = ""
+	return c.webTwoFactor.challenge()
 }
 
 // CreateInstagramWebSession creates a session that can be used by Instagram's
@@ -632,7 +716,7 @@ type instagramWebTwoFactorGraphQLVariables struct {
 	EncryptedContext   string                             `json:"encryptedContext"`
 	Flow               string                             `json:"flow"`
 	MaskedContactPoint *string                            `json:"maskedContactPoint"`
-	Method             string                             `json:"method"`
+	Method             TwoFactorMethod                    `json:"method"`
 	NextURI            *string                            `json:"next_uri"`
 	SharedPrefsData    *string                            `json:"shared_prefs_data"`
 	TrustThisDevice    bool                               `json:"trust_this_device"`
@@ -655,8 +739,8 @@ func (c *Client) newInstagramWebTwoFactorGraphQLForm(
 		return nil, errors.New("instagram encrypted web two-factor challenge is missing state")
 	}
 	var maskedContactPoint *string
-	if state.maskedContactPoint != "" {
-		maskedContactPoint = &state.maskedContactPoint
+	if contactPoint := state.maskedContactPoint(); contactPoint != "" {
+		maskedContactPoint = &contactPoint
 	}
 	variables, err := json.Marshal(instagramWebTwoFactorGraphQLVariables{
 		Code: instagramWebTwoFactorSensitiveCode{
@@ -755,12 +839,19 @@ func (c *Client) requestInstagramWebTwoFactorSMS(ctx context.Context, state *ins
 			form,
 			instagramWebLoginResponseClass(result),
 		)
-		return fmt.Errorf("instagram web two-factor SMS request failed: %w", requestErr)
+		err = fmt.Errorf("instagram web two-factor SMS request failed: %w", requestErr)
+		if message := result.errorMessage(); parseErr == nil && message != "" {
+			return &InstagramWebTwoFactorError{Err: err, Message: message}
+		}
+		return err
 	} else if response == nil {
 		return errors.New("instagram web two-factor SMS request returned no response")
 	} else if parseErr != nil {
 		return fmt.Errorf("failed to parse Instagram web two-factor SMS response: %w", parseErr)
 	} else if !strings.EqualFold(result.Status, "ok") || result.TwoFactorInfo.Identifier == "" {
+		if message := result.errorMessage(); message != "" {
+			return &InstagramWebTwoFactorError{Err: errInstagramWebTwoFactorSMSNotSent, Message: message}
+		}
 		return errInstagramWebTwoFactorSMSNotSent
 	}
 	state.identifier = result.TwoFactorInfo.Identifier
@@ -841,9 +932,9 @@ func (c *Client) completeInstagramWebTwoFactorLegacy(
 
 func (c *Client) sendInstagramWebTwoFactorCode(ctx context.Context, state *instagramWebTwoFactorState) error {
 	variables, err := json.Marshal(map[string]string{
-		"challenge":          state.method,
+		"challenge":          string(state.method),
 		"encryptedContext":   state.encryptedContext,
-		"maskedContactPoint": state.maskedContactPoint,
+		"maskedContactPoint": state.maskedContactPoint(),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to marshal Instagram web verification request: %w", err)
@@ -863,10 +954,11 @@ func (c *Client) sendInstagramWebTwoFactorCode(ctx context.Context, state *insta
 	body = bytes.TrimPrefix(bytes.TrimSpace(body), httpclient.AntiJSPrefix)
 	result := gjson.GetBytes(body, "data.xfb_two_step_verification_send_notification")
 	if result.Get("is_success").Type != gjson.True {
+		err = errors.New("instagram could not send a web verification code")
 		if message := result.Get("error_message").String(); message != "" {
-			return fmt.Errorf("instagram could not send a web verification code: %s", message)
+			return &InstagramWebTwoFactorError{Err: err, Message: message}
 		}
-		return errors.New("instagram could not send a web verification code")
+		return err
 	}
 	return nil
 }
@@ -972,7 +1064,7 @@ func (c *Client) CompleteInstagramWebSessionTwoFactor(
 	}
 	if err != nil {
 		if errors.Is(err, errInstagramWebTwoFactorSMSRejected) && !state.smsReplacementSent &&
-			state.encryptedContext == "" && state.method == "SMS" {
+			state.encryptedContext == "" && state.method == TwoFactorMethodSMS {
 			c.cookies.Set(cookies.IGCookieCSRFToken, state.csrfToken)
 			if resendErr := c.resendInstagramWebTwoFactorSMS(ctx, state); resendErr != nil {
 				return nil, fmt.Errorf("failed to request a replacement Instagram SMS code: %w", resendErr)
