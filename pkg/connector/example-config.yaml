@@ -29,6 +29,9 @@ send_presence_on_typing: false
 disable_view_once: false
 # Should FB marketplace chats have a separate space inside the main Facebook space?
 marketplace_space: true
+# Should the bridge fetch the listing (item ID, price, title, image) of FB marketplace chats
+# once and store it in the portal metadata?
+fetch_marketplace_listing: false
 # Log raw Bloks payloads and login responses even at debug level, with any user identifiers or credentials redacted.
 log_redacted_login_responses: false
 # Should the bridge prompt for the encrypted backup PIN on login, then backfill from and upload sent messages to encrypted history?

@@ -174,6 +174,9 @@ func (m *MetaClient) makeMinimalChatInfo(threadID int64, threadType table.Thread
 		ParentID:    parentIDPtr,
 		ExtraUpdates: func(ctx context.Context, portal *bridgev2.Portal) (changed bool) {
 			meta := portal.Metadata.(*metaid.PortalMetadata)
+			if meta.Listing == nil && m.Main.Config.FetchMarketplaceListing && isMarketplaceThread(threadType, parentThreadKey) {
+				go m.fetchMarketplaceListing(portal.PortalKey, threadID)
+			}
 			if threadType == table.GROUP_THREAD && meta.ThreadType >= 5 {
 				// Don't trust changing more specific group types into the generic type
 				return
