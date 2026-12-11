@@ -166,7 +166,7 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 	ic.chatBackfillLock.Lock()
 	defer ic.chatBackfillLock.Unlock()
 	if since.IsZero() {
-		if ic.LoginMeta.BackfillCompleted && ic.LoginMeta.RequestsBackfillCompleted {
+		if ic.LoginMeta.BackfillCompleted {
 			return
 		}
 		cursor = ic.LoginMeta.ThreadBackfillCursor
@@ -261,23 +261,6 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		return processThreads(resp.Mailbox.ThreadsByFolder, false)
 	}
 
-	backfillRequests := func() {
-		count, err := ic.backfillMessageRequests(ctx, viewerFBID, processThread)
-		if err != nil {
-			log.Err(err).Int("request_count", count).Msg("Failed to backfill message requests")
-			return
-		}
-		log.Info().Int("request_count", count).Msg("Completed message request backfill")
-		ic.LoginMeta.RequestsBackfillCompleted = true
-		if err = ic.UserLogin.Save(ctx); err != nil {
-			log.Err(err).Msg("Failed to save user login after message request backfill")
-		}
-	}
-	if since.IsZero() && ic.LoginMeta.BackfillCompleted {
-		backfillRequests()
-		return
-	}
-
 	batchCount := 0
 	if cursor == "" || (native && !strings.HasPrefix(cursor, instameow.NativeCursorPrefix)) {
 		log.Info().Msg("No start cursor, loading from scratch")
@@ -337,14 +320,55 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 	if err != nil {
 		log.Err(err).Msg("Failed to save user login after chat backfill")
 	}
-	if !ic.LoginMeta.RequestsBackfillCompleted {
-		backfillRequests()
+}
+
+func (ic *IGClient) doMessageRequestBackfill(ctx context.Context) {
+	defer func() {
+		if v := recover(); v != nil {
+			zerolog.Ctx(ctx).Err(exerrors.RecoverToError(v)).
+				Bytes(zerolog.ErrorStackFieldName, debug.Stack()).
+				Msg("Panic in message request backfill")
+		}
+	}()
+	viewerFBID := metaid.ParseUserLoginID(ic.UserLogin.ID)
+	if viewerFBID == 0 {
+		return
+	}
+	ic.chatBackfillLock.Lock()
+	defer ic.chatBackfillLock.Unlock()
+	if !ic.LoginMeta.BackfillCompleted || ic.LoginMeta.RequestsBackfillCompleted {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ic.stopChatBackfill.Store(&cancel)
+	defer ic.stopChatBackfill.Store(nil)
+
+	log := zerolog.Ctx(ctx).With().Str("action", "message request backfill").Logger()
+	ctx = log.WithContext(ctx)
+
+	if !ic.newLogin {
+		release, err := ic.Main.waitForChatBackfillSlot(ctx)
+		if err != nil {
+			return
+		}
+		defer release()
+	}
+
+	count, err := ic.backfillMessageRequests(ctx, viewerFBID)
+	if err != nil {
+		log.Err(err).Int("request_count", count).Msg("Failed to backfill message requests")
+		return
+	}
+	log.Info().Int("request_count", count).Msg("Completed message request backfill")
+	ic.LoginMeta.RequestsBackfillCompleted = true
+	if err = ic.UserLogin.Save(ctx); err != nil {
+		log.Err(err).Msg("Failed to save user login after message request backfill")
 	}
 }
 
-func (ic *IGClient) backfillMessageRequests(
-	ctx context.Context, viewerFBID int64, processThread func(*slidetypes.ThreadInfo, bool) error,
-) (count int, err error) {
+func (ic *IGClient) backfillMessageRequests(ctx context.Context, viewerFBID int64) (count int, err error) {
 	if ic.Client.HasNativeSession() {
 		threads, err := ic.Client.FetchNativeRequests(ctx)
 		if err != nil {
@@ -375,8 +399,12 @@ func (ic *IGClient) backfillMessageRequests(
 			if edge.Node.AsIGDirectThread == nil || edge.Node.AsIGDirectThread.Users == nil {
 				continue
 			}
-			if err = processThread(edge.Node.AsIGDirectThread, false); err != nil {
-				return count, fmt.Errorf("failed to process message request %s: %w", edge.Node.AsIGDirectThread.ID, err)
+			thread := edge.Node.AsIGDirectThread
+			if err = ic.saveThreadMappings(ctx, thread); err != nil {
+				return count, fmt.Errorf("failed to save thread mappings for message request %s: %w", thread.ID, err)
+			}
+			if res := ic.UserLogin.QueueRemoteEvent(ic.wrapChatResync(thread, false, "backfill")); !res.Success {
+				return count, fmt.Errorf("failed to queue message request %s: %w", thread.ID, res.Error)
 			}
 			count++
 		}
