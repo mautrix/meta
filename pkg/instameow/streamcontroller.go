@@ -173,7 +173,7 @@ func (c *Client) streamControllerNativeHeaders() (http.Header, error) {
 	if session == nil {
 		return nil, ErrNativeSessionMissing
 	}
-	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", newStreamGroupTraceID(), ""), nil
+	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", dgw.NewStreamGroupTraceID(), ""), nil
 }
 
 func (c *Client) handleStreamControllerFrame(ctx context.Context, frame []byte) error {

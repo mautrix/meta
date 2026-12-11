@@ -9,6 +9,12 @@ variables:
   IG_BINARY_NAME: mautrix-instagram
   GOTOOLCHAIN: local
 
+workflow:
+  rules:
+  - if: $CI_COMMIT_BRANCH =~ /^(iFixRobots|indent)\//
+    when: never
+  - when: always
+
 .build: &build
   stage: build
   cache:
