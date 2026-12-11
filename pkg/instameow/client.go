@@ -238,7 +238,6 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 		} else if c.socket.Load() == nil {
 			c.makeNewSocket()
 		}
-		c.lastReload = time.Now()
 		return true, nil
 	} else if time.Since(c.lastReload) < 15*time.Minute {
 		zerolog.Ctx(ctx).Debug().
