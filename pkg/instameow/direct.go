@@ -690,6 +690,207 @@ func (c *Client) MarkVisualItemSeen(ctx context.Context, threadID, itemID string
 	return err
 }
 
+type muteThreadVariables struct {
+	OfflineThreadingID string `json:"offline_threading_id"`
+	IGThreadIGID       string `json:"ig_thread_igid"`
+	Mute               bool   `json:"mute"`
+	MuteSeconds        int    `json:"mute_seconds,omitzero"`
+}
+
+func (c *Client) MuteNativeThread(ctx context.Context, threadID, otid string, muteSeconds int) error {
+	resp, err := makeNativeMutation[struct {
+		OK bool `json:"xig_direct_mute_thread"`
+	}](ctx, c, "IGDirectMuteThread", "xig_direct_mute_thread", &muteThreadVariables{
+		OfflineThreadingID: otid,
+		IGThreadIGID:       threadID,
+		Mute:               muteSeconds != 0,
+		MuteSeconds:        max(muteSeconds, 0),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to mute thread: %w", err)
+	} else if !resp.OK {
+		return errors.New("mute response wasn't true")
+	}
+	return nil
+}
+
+type pinThreadVariables struct {
+	ThreadID string `json:"thread_id"`
+	Pin      bool   `json:"pin"`
+}
+
+func (c *Client) PinNativeThread(ctx context.Context, threadID string, pin bool) error {
+	resp, err := makeNativeMutation[struct {
+		Pin *struct{} `json:"xdt_pin_thread"`
+	}](ctx, c, "IGPinThreadMutation", "xdt_pin_thread", &pinThreadVariables{
+		ThreadID: threadID,
+		Pin:      pin,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to pin thread: %w", err)
+	} else if resp.Pin == nil {
+		return errors.New("pin response missing")
+	}
+	return nil
+}
+
+func (c *Client) makeNativeThreadAction(ctx context.Context, threadID, action string, form ...string) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	_, err := c.makeNativePostRequest(ctx, "direct_v2/threads/"+threadID+"/"+action+"/", orderedQuery(append(form, "_uuid", session.Device.DeviceID)...))
+	if err != nil {
+		return fmt.Errorf("failed to %s thread: %w", action, err)
+	}
+	return nil
+}
+
+func (c *Client) HideNativeThread(ctx context.Context, threadID string) error {
+	return c.makeNativeThreadAction(ctx, threadID, "hide", "should_move_future_requests_to_spam", "false")
+}
+
+func (c *Client) ApproveNativeThread(ctx context.Context, threadID string) error {
+	return c.makeNativeThreadAction(ctx, threadID, "approve", "folder", "0")
+}
+
+func (c *Client) LeaveNativeThread(ctx context.Context, threadID string) error {
+	return c.makeNativeThreadAction(ctx, threadID, "leave",
+		"client_context", strconv.FormatInt(methods.GenerateEpochID(), 10),
+		"send_next_group_add_to_spam_opt_in_status", "did_not_get_choice",
+	)
+}
+
+func (c *Client) UpdateNativeThreadTitle(ctx context.Context, threadID, title string) error {
+	return c.makeNativeThreadAction(ctx, threadID, "update_title", "title", strings.TrimSpace(title))
+}
+
+func (c *Client) AddNativeThreadUser(ctx context.Context, threadID, userID string) error {
+	return c.makeNativeThreadAction(ctx, threadID, "add_user", "user_ids", `["`+userID+`"]`)
+}
+
+func (c *Client) RemoveNativeThreadUser(ctx context.Context, threadID, userID string) error {
+	return c.makeNativeThreadAction(ctx, threadID, "remove_users", "user_ids", `["`+userID+`"]`)
+}
+
+type createGroupThreadPayload struct {
+	nativeUserIDs
+	ClientContext       string `json:"client_context"`
+	CreationMethod      string `json:"creation_method"`
+	EntryPoint          string `json:"entry_point"`
+	IsPartnershipFolder string `json:"is_partnership_folder"`
+	RecipientUsers      string `json:"recipient_users"`
+}
+
+func (c *Client) CreateNativeGroupThread(ctx context.Context, clientContext string, userIDs []string) (*directtypes.Thread, error) {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return nil, ErrNativeSessionMissing
+	}
+	userIDsJSON, err := json.Marshal(userIDs)
+	if err != nil {
+		return nil, err
+	}
+	body, err := c.makeNativeSignedRequest(ctx, "direct_v2/create_group_thread/", &createGroupThreadPayload{
+		nativeUserIDs:       newNativeUserIDs(session),
+		ClientContext:       clientContext,
+		CreationMethod:      "unknown",
+		EntryPoint:          "unknown",
+		IsPartnershipFolder: "false",
+		RecipientUsers:      string(userIDsJSON),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create group thread: %w", err)
+	}
+	var thread directtypes.Thread
+	if err = json.Unmarshal(body, &thread); err != nil {
+		return nil, fmt.Errorf("failed to parse created group thread: %w", err)
+	} else if thread.ThreadID == "" || thread.ThreadV2ID == "" || thread.MessagingThreadKey == 0 {
+		return nil, errors.New("created group thread has no thread IDs")
+	}
+	return &thread, nil
+}
+
+type blockUserPayload struct {
+	nativeUserIDs
+	ClientRequestID    string `json:"client_request_id"`
+	ContainerModule    string `json:"container_module"`
+	IsAutoBlockEnabled string `json:"is_auto_block_enabled,omitempty"`
+	Surface            string `json:"surface,omitempty"`
+	UserID             string `json:"user_id"`
+}
+
+func (c *Client) SetNativeUserBlocked(ctx context.Context, userID string, blocked bool) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	path := "friendships/unblock/" + userID + "/"
+	payload := &blockUserPayload{
+		nativeUserIDs:   newNativeUserIDs(session),
+		ClientRequestID: uuid.NewString(),
+		ContainerModule: "ThreadDetailsPrivacyAndSafetyFragment",
+		UserID:          userID,
+	}
+	if blocked {
+		path = "friendships/block/" + userID + "/"
+		payload.IsAutoBlockEnabled = "false"
+		payload.Surface = payload.ContainerModule
+	}
+	_, err := c.makeNativeSignedRequest(ctx, path, payload)
+	return err
+}
+
+func (c *Client) SearchNativeRecipients(ctx context.Context, query string) (*slidetypes.SearchResponse, error) {
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/ranked_recipients/", orderedQuery(
+		"query", query,
+		"mode", "default_no_interop",
+		"show_threads", "false",
+		"max_ig_results", "0",
+		"max_fb_results", "0",
+		"max_ig_bus_results", "0",
+		"max_ai_bot_results", "0",
+	), nil, types.NONE)
+	if err != nil {
+		return nil, fmt.Errorf("failed to search recipients: %w", err)
+	}
+	var recipients struct {
+		RankedRecipients []struct {
+			User *directtypes.User `json:"user"`
+		} `json:"ranked_recipients"`
+	}
+	if err = json.Unmarshal(body, &recipients); err != nil {
+		return nil, fmt.Errorf("failed to parse recipient search response: %w", err)
+	}
+	var resp slidetypes.SearchResponse
+	for _, recipient := range recipients.RankedRecipients {
+		if user := recipient.User; user != nil && user.InteropMessagingUserFBID != 0 {
+			resp.Data.Results = append(resp.Data.Results, &slidetypes.SearchResult{
+				InteropMessagingUserFBID: user.InteropMessagingUserFBID,
+				Username:                 user.Username,
+				FullName:                 user.FullName,
+				PK:                       strconv.FormatInt(user.PK, 10),
+				ProfilePicURL:            user.ProfilePicURL,
+			})
+		}
+	}
+	return &resp, nil
+}
+
+func (c *Client) FetchNativeThreadByParticipant(ctx context.Context, userID string) (*directtypes.ThreadResponse, error) {
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/threads/get_by_participants/", orderedQuery("recipient_users", `["`+userID+`"]`), nil, types.NONE)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch thread by participants: %w", err)
+	}
+	var resp directtypes.ThreadResponse
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("failed to parse thread by participants: %w", err)
+	} else if resp.Thread != nil && (resp.Thread.ThreadID == "" || resp.Thread.ThreadV2ID == "" || resp.Thread.MessagingThreadKey == 0) {
+		return nil, fmt.Errorf("thread by participants has no thread IDs: %w", ErrThreadNotFound)
+	}
+	return &resp, nil
+}
+
 type visualItemSeenPayload struct {
 	nativeUserIDs
 	ItemIDs        string `json:"item_ids"`
