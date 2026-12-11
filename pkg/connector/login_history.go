@@ -168,6 +168,9 @@ func (m *MessengerHistoryLogin) confirmHistory(ctx context.Context, client *Meta
 		return historyRestoreStep(msgStepHistoryRestoreBusyInstructions.Message()), nil
 	}
 	defer client.restoringHistory.Store(false)
+	if client.canBackfillEncrypted() {
+		return m.finishHistory(ctx)
+	}
 	cli, _, err := waitForHistoryE2EE(ctx, client)
 	if err == nil {
 		err = m.addHistoryDevice(ctx, client, cli, &securehistory.Enrollment{Device: device, Info: device.Enrollment})
@@ -224,6 +227,9 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 		return nil, errors.New("sign in before restoring Messenger history")
 	}
 	client := m.historyComplete.CompleteParams.UserLogin.Client.(*MetaClient)
+	if client.canBackfillEncrypted() {
+		return m.finishHistory(ctx)
+	}
 	if choice, ok := input["history"]; ok {
 		recoveryCode := choice == historyOptionRecoveryCode
 		switch {
@@ -357,6 +363,9 @@ func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *Meta
 		return errHistoryRestoreBusy
 	}
 	defer client.restoringHistory.Store(false)
+	if client.canBackfillEncrypted() {
+		return nil
+	}
 	cli, waDevice, err := waitForHistoryE2EE(ctx, client)
 	if err != nil {
 		return err
