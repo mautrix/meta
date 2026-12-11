@@ -18,8 +18,11 @@ package igconnector
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -27,12 +30,138 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
+	"maunium.net/go/mautrix/event"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/igconv"
 )
+
+var _ bridgev2.PollHandlingNetworkAPI = (*IGClient)(nil)
+
+var (
+	errPollHiddenVotes = bridgev2.WrapErrorInStatus(errors.New("hidden poll votes are not supported by Instagram")).
+				WithIsCertain(true).WithErrorAsMessage().WithSendNotice(true).WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
+	errPollDuplicateOption = bridgev2.WrapErrorInStatus(errors.New("duplicate poll options are not supported by Instagram")).
+				WithIsCertain(true).WithErrorAsMessage().WithSendNotice(true).WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
+	errPollUnknownOption = bridgev2.WrapErrorInStatus(errors.New("unknown poll option")).
+				WithIsCertain(true).WithErrorAsMessage().WithSendNotice(true).WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
+)
+
+func (ic *IGClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.MatrixPollStart) (*bridgev2.MatrixMessageResponse, error) {
+	if !ic.Client.HasNativeSession() {
+		return nil, bridgev2.ErrPollsNotSupported
+	}
+	content := msg.Content.PollStart
+	if content.Kind != "" && content.Kind != "org.matrix.msc3381.poll.disclosed" {
+		return nil, errPollHiddenVotes
+	}
+	options := make([]string, len(content.Answers))
+	for i, answer := range content.Answers {
+		options[i] = answer.GetText()
+		if slices.Contains(options[:i], options[i]) {
+			return nil, errPollDuplicateOption
+		}
+	}
+	portalMeta, err := ic.ensureIGID(ctx, msg.Portal)
+	if err != nil {
+		return nil, err
+	}
+	otid := strconv.FormatInt(getOTID(msg.InputTransactionID), 10)
+	txnID := networkid.TransactionID(otid)
+	msg.AddPendingToSave(nil, txnID, func(evt bridgev2.RemoteMessage, dbMsg *database.Message) (bool, error) {
+		echo, ok := evt.(*simplevent.Message[*slidetypes.Message])
+		if !ok {
+			return true, nil
+		}
+		poll, ok := echo.Data.Content.Content.(*slidetypes.MessageContentPoll)
+		if !ok {
+			return true, nil
+		}
+		aliases := make(map[string]int64, len(poll.Options))
+		for i, option := range poll.Options[:min(len(poll.Options), len(content.Answers))] {
+			aliases[content.Answers[i].ID] = option.ID
+		}
+		dbMsg.Metadata = &metaid.MessageMetadata{
+			IGItemID:        echo.Data.IGItemID,
+			IGClientContext: otid,
+			IGItemType:      echo.Data.IGItemType,
+			PollID:          poll.PollID,
+			PollQuestion:    poll.Question,
+			PollAnswers:     igconv.PollSnapshot(poll, 0).Options,
+			PollOptions:     aliases,
+			PollFetched:     true,
+			PollUpdatedMS:   echo.Data.TimestampMS.UnixMilli(),
+		}
+		return true, nil
+	})
+	if err = ic.Client.CreateNativeGroupPoll(ctx, portalMeta.IGThreadID, otid, content.Question.GetText(), options); err != nil {
+		msg.RemovePending(txnID)
+		return nil, wrapInstagramError(err)
+	}
+	return &bridgev2.MatrixMessageResponse{Pending: true}, nil
+}
+
+func (ic *IGClient) HandleMatrixPollVote(ctx context.Context, msg *bridgev2.MatrixPollVote) (*bridgev2.MatrixMessageResponse, error) {
+	if !ic.Client.HasNativeSession() {
+		return nil, bridgev2.ErrPollsNotSupported
+	}
+	meta := msg.VoteTo.Metadata.(*metaid.MessageMetadata)
+	if meta.PollID == 0 {
+		return nil, bridgev2.ErrUnknownPoll
+	}
+	portalMeta, err := ic.ensureIGID(ctx, msg.Portal)
+	if err != nil {
+		return nil, err
+	}
+	selection := make([]int64, 0, len(msg.Content.Response.Answers))
+	for _, answer := range msg.Content.Response.Answers {
+		optionID, ok := meta.PollOptions[answer]
+		if !ok {
+			optionID, _ = strconv.ParseInt(answer, 10, 64)
+		}
+		if !slices.ContainsFunc(meta.PollAnswers, func(option table.PollOption) bool { return option.OptionID == optionID }) {
+			return nil, fmt.Errorf("%w: %q", errPollUnknownOption, answer)
+		}
+		selection = append(selection, optionID)
+	}
+	slices.Sort(selection)
+	selection = slices.Compact(selection)
+	votes := make([]directtypes.GroupPollVote, len(meta.PollAnswers))
+	for i, option := range meta.PollAnswers {
+		votes[i] = directtypes.GroupPollVote{ID: option.OptionID, IsVoted: slices.Contains(selection, option.OptionID)}
+	}
+	if err = ic.Client.VoteNativeGroupPoll(ctx, portalMeta.IGThreadID, meta.PollID, votes); err != nil {
+		return nil, wrapInstagramError(err)
+	}
+	actorID := metaid.ParseUserLoginID(ic.UserLogin.ID)
+	ts := time.Now()
+	return &bridgev2.MatrixMessageResponse{
+		DB: &database.Message{
+			ID:        msg.VoteTo.ID,
+			PartID:    networkid.PartID(msgconv.PollVotePartPrefix + strconv.FormatInt(actorID, 10) + ":" + strconv.FormatInt(ts.UnixMilli(), 10)),
+			SenderID:  networkid.UserID(ic.UserLogin.ID),
+			Timestamp: ts,
+			Metadata:  &metaid.MessageMetadata{PollResponse: true},
+		},
+		StreamOrder: ts.UnixMilli(),
+		PostSave: func(ctx context.Context, _ *database.Message) {
+			updated := *meta
+			updated.PollVotes = maps.Clone(meta.PollVotes)
+			if updated.PollVotes == nil {
+				updated.PollVotes = make(map[int64]metaid.PollVote)
+			}
+			updated.PollVotes[actorID] = metaid.PollVote{OptionIDs: selection, TimestampMS: ts.UnixMilli()}
+			msg.VoteTo.Metadata = &updated
+			if err := ic.Main.Bridge.DB.Message.Update(ctx, msg.VoteTo); err != nil {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to save poll selection")
+			}
+		},
+	}, nil
+}
 
 func (ic *IGClient) handleNativePoll(
 	ctx context.Context, portalKey networkid.PortalKey, msg *slidetypes.Message, poll *slidetypes.MessageContentPoll,

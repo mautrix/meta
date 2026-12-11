@@ -55,7 +55,7 @@ func (ic *IGConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (ic *IGConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 24
+	return 1, 25
 }
 
 const MaxTextLength = 1000
@@ -200,6 +200,12 @@ func initCaps() {
 		}
 		igCapsNative[caps] = native
 	}
+	nativeGroup := igCapsNative[igCapsGroup]
+	nativeGroup.Poll = event.CapLevelPartialSupport
+	nativeGroup.PollEnd = event.CapLevelUnsupported
+	nativeGroup.PollHiddenVotes = event.CapLevelUnsupported
+	nativeGroup.PollDuplicateOptions = event.CapLevelUnsupported
+	nativeGroup.PollMultipleChoiceOnly = true
 }
 
 func (ic *IGClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
