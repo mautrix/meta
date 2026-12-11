@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"go.mau.fi/util/exerrors"
 	"maunium.net/go/mautrix/bridgev2"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
@@ -227,21 +229,34 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		return true
 	}
 
-	batchCount := 0
-	if cursor == "" {
-		log.Info().Msg("No start cursor, loading from scratch")
+	native := ic.Client.HasNativeSession()
+	loadFromScratch := func() bool {
+		if native {
+			mailbox, _, err := ic.Client.FetchNativeMailbox(ctx)
+			if err != nil {
+				log.Err(err).Msg("Failed to fetch initial native inbox")
+				return false
+			}
+			return processThreads(mailbox.ThreadsByFolder)
+		}
 		resp, err := ic.Client.GetMailbox(ctx)
 		if err != nil {
 			log.Err(err).Msg("Failed to fetch initial inbox")
-			return
+			return false
 		} else if resp.Mailbox == nil {
 			log.Warn().Msg("Initial inbox response didn't contain a mailbox")
+			return false
+		}
+		return processThreads(resp.Mailbox.ThreadsByFolder)
+	}
+
+	batchCount := 0
+	if cursor == "" || (native && !strings.HasPrefix(cursor, instameow.NativeCursorPrefix)) {
+		log.Info().Msg("No start cursor, loading from scratch")
+		if !loadFromScratch() {
 			return
 		}
-		if !processThreads(resp.Mailbox.ThreadsByFolder) {
-			return
-		}
-		if ic.Client.HasNativeSession() {
+		if native {
 			batchCount++
 		}
 	} else {
@@ -253,6 +268,18 @@ func (ic *IGClient) doChatBackfill(ctx context.Context, cursor string, since tim
 		case <-time.After(ic.Main.Config.ThreadBackfill.BatchDelay):
 		case <-ctx.Done():
 			return
+		}
+		if strings.HasPrefix(cursor, instameow.NativeCursorPrefix) {
+			threads, err := ic.Client.FetchNativeInboxPage(ctx, cursor, viewerFBID)
+			if err != nil {
+				log.Err(err).Msg("Failed to fetch more chats")
+				return
+			}
+			if !processThreads(threads) {
+				return
+			}
+			batchCount++
+			continue
 		}
 		resp, err := ic.Client.PaginateMailbox(ctx, slidetypes.MakePaginateMailboxRequest(viewerFBID, cursor, "INBOX", nil))
 		if err != nil && resp != nil && resp.Mailbox != nil {
