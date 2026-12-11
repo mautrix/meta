@@ -312,12 +312,19 @@ func (evt *FBEditEvent) GetTargetMessage() networkid.MessageID {
 
 func (evt *FBEditEvent) ConvertEdit(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, existing []*database.Message) (*bridgev2.ConvertedEdit, error) {
 	textPart := existing[0] // TODO: Figure out a better way to get the text part, esp. if there are attachments etc.
+	if evt.EditCount > 0 && int64(textPart.EditCount) >= evt.EditCount {
+		return nil, fmt.Errorf("%w: duplicate edit", bridgev2.ErrIgnoringRemoteEvent)
+	}
 	converted := evt.m.Main.mergeEditedCaption(ctx, portal, textPart, &bridgev2.ConvertedMessagePart{
 		Type:    event.EventMessage,
 		Content: evt.m.Main.MsgConv.MetaToMatrixText(ctx, evt.Text, nil),
 	})
+	editPart := converted.ToEditPart(textPart)
+	if evt.EditCount > 0 {
+		editPart.Part.EditCount = int(evt.EditCount)
+	}
 	return &bridgev2.ConvertedEdit{
-		ModifiedParts: []*bridgev2.ConvertedEditPart{converted.ToEditPart(textPart)},
+		ModifiedParts: []*bridgev2.ConvertedEditPart{editPart},
 	}, nil
 }
 
