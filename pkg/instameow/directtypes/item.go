@@ -84,11 +84,9 @@ type Item struct {
 		IsSticker bool   `json:"is_sticker"`
 		AltText   string `json:"alt_text"`
 	} `json:"animated_media"`
-	ActionLog       *ActionLog `json:"action_log"`
-	VideoCallEvent  *ActionLog `json:"video_call_event"`
-	DirectGroupPoll []*struct {
-		ActionLog *ActionLog `json:"action_log"`
-	} `json:"direct_group_poll_v1"`
+	ActionLog          *ActionLog   `json:"action_log"`
+	VideoCallEvent     *ActionLog   `json:"video_call_event"`
+	DirectGroupPoll    []*GroupPoll `json:"direct_group_poll_v1"`
 	Placeholder        *Placeholder `json:"placeholder"`
 	ExpiredPlaceholder *Placeholder `json:"expired_placeholder"`
 	Clip               *struct {
@@ -191,6 +189,83 @@ func (list *PandoMessageList) Parse() (items []*Item, olderCursor string, err er
 	return items, olderCursor, nil
 }
 
+type GroupPoll struct {
+	ListItemsID json.Number        `json:"list_items_id"`
+	Question    string             `json:"list_items_description_text"`
+	ActionLog   *ActionLog         `json:"action_log"`
+	Options     []*GroupPollOption `json:"-"`
+}
+
+type GroupPollOption struct {
+	ID         json.Number   `json:"id"`
+	Title      string        `json:"text"`
+	VoteCount  int           `json:"-"`
+	VoterIGIDs []json.Number `json:"voter_igids"`
+}
+
+type GroupPollDetails struct {
+	PollID   json.Number        `json:"poll_question_id"`
+	Question string             `json:"poll_question_text"`
+	Options  []*GroupPollOption `json:"options"`
+}
+
+func (d *GroupPollDetails) GroupPoll() *GroupPoll {
+	return &GroupPoll{ListItemsID: d.PollID, Question: d.Question, Options: d.Options}
+}
+
+func (gp *GroupPoll) UnmarshalJSON(data []byte) error {
+	type plainGroupPoll GroupPoll
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, (*plainGroupPoll)(gp)); err != nil {
+		return err
+	} else if err = json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for i := 1; fields["list_item_id_"+strconv.Itoa(i)] != nil; i++ {
+		field := func(key string, into any) error {
+			if raw, ok := fields[key+"_"+strconv.Itoa(i)]; ok {
+				return json.Unmarshal(raw, into)
+			}
+			return nil
+		}
+		var option GroupPollOption
+		err := cmp.Or(
+			field("list_item_id", &option.ID),
+			field("list_item_title_text", &option.Title),
+			field("list_item_total_votes_count", &option.VoteCount),
+			field("list_item_voter_igids", &option.VoterIGIDs),
+		)
+		if err != nil {
+			gp.Options = nil
+			return nil
+		}
+		gp.Options = append(gp.Options, &option)
+	}
+	return nil
+}
+
+func (gp *GroupPoll) ToSlide(userFBIDs map[int64]int64) *slidetypes.MessageContentPoll {
+	pollID, _ := gp.ListItemsID.Int64()
+	if pollID == 0 || len(gp.Options) == 0 {
+		return nil
+	}
+	poll := &slidetypes.MessageContentPoll{PollID: pollID, Question: gp.Question}
+	for _, option := range gp.Options {
+		optionID, _ := option.ID.Int64()
+		converted := slidetypes.PollOption{ID: optionID, Text: option.Title, Truncated: option.VoteCount > len(option.VoterIGIDs)}
+		for _, voter := range option.VoterIGIDs {
+			pk, _ := voter.Int64()
+			if fbid := userFBIDs[pk]; fbid != 0 {
+				converted.VoterFBIDs = append(converted.VoterFBIDs, fbid)
+			} else {
+				converted.Truncated = true
+			}
+		}
+		poll.Options = append(poll.Options, converted)
+	}
+	return poll
+}
+
 func ItemIDAt(ts time.Time) string {
 	return new(big.Int).Lsh(big.NewInt(ts.UnixMilli()*1000), 64).String()
 }
@@ -215,6 +290,28 @@ func ItemUserPKs(items []*Item) []int64 {
 		if item.Reactions != nil {
 			for _, react := range item.Reactions.Emojis {
 				pks = append(pks, react.SenderID)
+			}
+		}
+	}
+	return pks
+}
+
+func ItemPollVoterPKs(items []*Item) []int64 {
+	var pks []int64
+	for _, item := range items {
+		if len(item.DirectGroupPoll) > 0 && item.DirectGroupPoll[0] != nil {
+			pks = append(pks, item.DirectGroupPoll[0].VoterPKs()...)
+		}
+	}
+	return pks
+}
+
+func (gp *GroupPoll) VoterPKs() []int64 {
+	var pks []int64
+	for _, option := range gp.Options {
+		for _, voter := range option.VoterIGIDs {
+			if pk, _ := voter.Int64(); pk != 0 {
+				pks = append(pks, pk)
 			}
 		}
 	}
@@ -261,7 +358,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 	if item.IsSentByViewer {
 		msg.SenderFBID = viewerFBID
 	}
-	msg.Content.Content = item.slideContent(msg)
+	msg.Content.Content = item.slideContent(msg, userFBIDs)
 	if msg.Content.Content == nil {
 		msg.Content.Content = slidetypes.MessageContentUnknown{"item_type": item.ItemType}
 	}
@@ -295,7 +392,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 	return msg
 }
 
-func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageContent {
+func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int64) slidetypes.MessageContent {
 	switch item.ItemType {
 	case "text":
 		return &slidetypes.MessageContentText{TextBody: item.Text}
@@ -384,6 +481,9 @@ func (item *Item) slideContent(msg *slidetypes.Message) slidetypes.MessageConten
 		if len(item.DirectGroupPoll) > 0 && item.DirectGroupPoll[0] != nil && item.DirectGroupPoll[0].ActionLog != nil {
 			msg.ContentType = "GROUP_POLL_XMAT"
 			msg.IGDSnippet = item.DirectGroupPoll[0].ActionLog.Description
+			if poll := item.DirectGroupPoll[0].ToSlide(userFBIDs); poll != nil {
+				return poll
+			}
 			return &slidetypes.MessageContentAdminText{}
 		}
 	case "like":

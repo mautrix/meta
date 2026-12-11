@@ -25,6 +25,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"go.mau.fi/mautrix-meta/pkg/msgconv"
 )
 
 const (
@@ -212,15 +213,11 @@ func (evt *FBMessageEvent) PostHandle(ctx context.Context, portal *bridgev2.Port
 	if evt.PollEventType != table.PollEventCreate {
 		return
 	}
-	message, err := evt.m.Main.Bridge.DB.Message.GetPartByID(ctx, portal.Receiver, evt.GetID(), "")
+	message, err := msgconv.SavePollLookup(ctx, evt.m.Main.Bridge, evt.m.Main.DB, portal.Receiver, evt.GetID(), evt.PollID)
 	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to find saved poll")
-		return
-	} else if message == nil || message.Metadata.(*metaid.MessageMetadata).PollID != evt.PollID {
-		return
-	}
-	if err = evt.m.Main.DB.PutPollMessage(ctx, message.Room, evt.PollID, message.RowID); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to save poll lookup")
+		return
+	} else if message == nil {
 		return
 	}
 	_, pending := evt.m.pollQueries.Load(evt.PollID)

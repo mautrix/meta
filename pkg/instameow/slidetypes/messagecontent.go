@@ -26,6 +26,7 @@ type MessageContent interface {
 
 func (*MessageContentText) isMessageContent()             {}
 func (*MessageContentAdminText) isMessageContent()        {}
+func (*MessageContentPoll) isMessageContent()             {}
 func (*MessageContentImage) isMessageContent()            {}
 func (*MessageContentVideo) isMessageContent()            {}
 func (*MessageContentAudio) isMessageContent()            {}
@@ -39,6 +40,19 @@ func (*MessageContentMusicSticker) isMessageContent()     {}
 func (*MessageContentAIRichResponse) isMessageContent()   {}
 func (*MessageContentAISearchResponse) isMessageContent() {}
 func (MessageContentUnknown) isMessageContent()           {}
+
+type MessageContentPoll struct {
+	PollID   int64
+	Question string
+	Options  []PollOption
+}
+
+type PollOption struct {
+	ID         int64
+	Text       string
+	VoterFBIDs []int64
+	Truncated  bool
+}
 
 type MessageContentText struct {
 	TextBody string `json:"text_body"`

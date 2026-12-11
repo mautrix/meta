@@ -88,6 +88,8 @@ func (mc *MessageConverter) ToMatrix(
 	switch content := msg.Content.Content.(type) {
 	case *slidetypes.MessageContentText:
 		cm.Parts = append(cm.Parts, mc.wrapText(ctx, content.TextBody, msg.Mentions))
+	case *slidetypes.MessageContentPoll:
+		cm.Parts = append(cm.Parts, convertPollStart(msg, content))
 	case *slidetypes.MessageContentAdminText:
 		adminText := mc.wrapAdminText(content.TextFragments, msg.IGDSnippet)
 		mc.mutateWrappedAdminText(ctx, adminText, msg, content)

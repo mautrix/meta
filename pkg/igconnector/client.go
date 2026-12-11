@@ -52,6 +52,7 @@ type IGClient struct {
 
 	pendingGroupCreations  *exsync.Set[string]
 	recentNativeItems      *exsync.RingBuffer[string, string]
+	recentNativePolls      *exsync.RingBuffer[int64, networkid.MessageID]
 	missingThreads         *exsync.Set[string]
 	nativeUsersWithoutFBID *exsync.Map[int64, *directtypes.User]
 
@@ -94,6 +95,7 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 
 		pendingGroupCreations: exsync.NewSet[string](),
 		recentNativeItems:     exsync.NewRingBuffer[string, string](128),
+		recentNativePolls:     exsync.NewRingBuffer[int64, networkid.MessageID](128),
 		missingThreads:        exsync.NewSet[string](),
 		webPushCandidates:     exsync.NewSet[networkid.PortalID](),
 		stickerPacks:          exsync.NewMap[string, cachedStickerPack](),
