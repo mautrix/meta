@@ -102,6 +102,8 @@ type MetaClient struct {
 	requestedHybridKeys *exsync.Set[int64]
 
 	historyUploads historyUploadQueue
+
+	marketplaceFetched *exsync.Set[int64]
 }
 
 func (m *MetaConnector) getMessagixConfig() *messagix.Config {
@@ -132,6 +134,7 @@ func (m *MetaConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserL
 		requestedThreads:    exsync.NewSet[int64](),
 		requestedHybridKeys: exsync.NewSet[int64](),
 		stickerPacks:        exsync.NewMap[string, cachedStickerPack](),
+		marketplaceFetched:  exsync.NewSet[int64](),
 
 		connectBackgroundWAOfflineSync: exsync.NewEvent(),
 

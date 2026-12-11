@@ -17,6 +17,7 @@ var TaskLabels = map[string]string{
 	"DeleteMessageTask":            "33",
 	"SetThreadImageTask":           "37",
 	"SendMessageTask":              "46",
+	"FetchActivityBannersTask":     "72",
 	"ReportAppStateTask":           "123",
 	"CreateGroupTask":              "130",
 	"RemoveParticipantTask":        "140",

@@ -510,3 +510,15 @@ func (t *ReportThreadViewOpenTask) GetLabel() string {
 func (t *ReportThreadViewOpenTask) Create() (any, string) {
 	return t, fmt.Sprintf("report_thread_view_open_%d", t.ThreadKey)
 }
+
+type FetchActivityBannersTask struct {
+	ThreadKey int64 `json:"thread_key"`
+}
+
+func (t *FetchActivityBannersTask) GetLabel() string {
+	return TaskLabels["FetchActivityBannersTask"]
+}
+
+func (t *FetchActivityBannersTask) Create() (any, string) {
+	return t, "in_thread_banner_fetch_activity_banners_queue"
+}

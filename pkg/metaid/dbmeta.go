@@ -124,6 +124,14 @@ type PortalMetadata struct {
 	CheckedActivityTS         int64 `json:"checked_activity_ts,omitempty"`
 
 	CommunitySyncStale bool `json:"community_sync_stale,omitempty"`
+
+	Listing *MarketplaceListing `json:"listing,omitempty"`
+}
+
+type MarketplaceListing struct {
+	ID       string `json:"id"`
+	Text     string `json:"text,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
 }
 
 func (meta *PortalMetadata) JID(id networkid.PortalID) waTypes.JID {

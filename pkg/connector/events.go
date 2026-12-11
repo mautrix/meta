@@ -102,8 +102,12 @@ func (evt *VerifyThreadExistsEvent) ShouldCreatePortal() bool {
 }
 
 func (evt *VerifyThreadExistsEvent) isMarketplace() bool {
-	return evt.ThreadType == table.MARKETPLACE ||
-		(evt.ParentThreadKey == marketplaceFolderThreadKey && evt.ThreadType == table.GROUP_THREAD)
+	return isMarketplaceThread(evt.ThreadType, evt.ParentThreadKey)
+}
+
+func isMarketplaceThread(threadType table.ThreadType, parentThreadKey int64) bool {
+	return threadType == table.MARKETPLACE ||
+		(parentThreadKey == marketplaceFolderThreadKey && threadType == table.GROUP_THREAD)
 }
 
 func (evt *VerifyThreadExistsEvent) GetPortalKey() networkid.PortalKey {
