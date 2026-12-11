@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/exsync"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
@@ -271,17 +272,7 @@ func (sm *SyncManager) SyncDataGraphQL(ctx context.Context, dbs []int64) (*table
 			return nil, fmt.Errorf("could not find sync store for database: %d", db)
 		}
 
-		variables := &graphql.LSPlatformGraphQLLightspeedVariables{
-			Database:          int(db),
-			LastAppliedCursor: database.LastAppliedCursor,
-			Version:           sm.client.configs.VersionID,
-			EpochID:           0,
-		}
-		if database.SendSyncParams {
-			variables.SyncParams = sm.getSyncParams(db, database.SyncChannel)
-		}
-
-		lsTable, err := sm.client.http.MakeLSRequest(ctx, variables, 1)
+		lsTable, err := sm.client.http.MakeLSRequest(ctx, sm.graphQLSyncVariables(db, database), 1)
 		if err != nil {
 			return nil, err
 		}
@@ -301,6 +292,75 @@ func (sm *SyncManager) SyncDataGraphQL(ctx context.Context, dbs []int64) (*table
 		tableData.LSCreateOpenToE2EEThreadLink = append(tableData.LSCreateOpenToE2EEThreadLink, cutoverLinks...)
 	}
 	return tableData, nil
+}
+
+func (sm *SyncManager) graphQLSyncVariables(dbID int64, db *socket.QueryMetadata) *graphql.LSPlatformGraphQLLightspeedVariables {
+	variables := &graphql.LSPlatformGraphQLLightspeedVariables{
+		Database:          int(dbID),
+		LastAppliedCursor: db.LastAppliedCursor,
+		Version:           sm.client.configs.VersionID,
+		EpochID:           0,
+	}
+	if db.SendSyncParams {
+		variables.SyncParams = sm.getSyncParams(dbID, db.SyncChannel)
+	}
+	return variables
+}
+
+// Taking a GraphQL snapshot mid-session makes Meta stop pushing the database on the socket until it's resubscribed.
+func (sm *SyncManager) ResyncDatabase(
+	ctx context.Context, dbID int64, syncChannel socket.SyncChannel, beforeResubscribe func(snapshot *table.LSTable, cursor string),
+) error {
+	snapshot, err := sm.client.http.MakeLSRequest(ctx, sm.graphQLSyncVariables(dbID, &socket.QueryMetadata{
+		SendSyncParams: true,
+		SyncChannel:    syncChannel,
+	}), 1)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	} else if err != nil {
+		return fmt.Errorf("failed to fetch snapshot: %w", err)
+	}
+	var block *table.LSExecuteFirstBlockForSyncTransactionV4
+	for _, txn := range snapshot.GetLSExecuteFirstBlockForSyncTransactionV4() {
+		if txn.DatabaseID == dbID {
+			block = txn
+			break
+		}
+	}
+	hasCursor := block != nil && block.NextCursor != ""
+	if hasCursor {
+		beforeResubscribe(snapshot, block.NextCursor)
+	} else {
+		beforeResubscribe(snapshot, sm.GetCursor(dbID))
+	}
+
+	stream, ok := sm.streams.Get(dbID)
+	if !ok {
+		return fmt.Errorf("stream for database %d isn't open", dbID)
+	}
+	if hasCursor {
+		err = sm.SyncTransactions([]*table.LSExecuteFirstBlockForSyncTransactionV4{block})
+		if err != nil {
+			return err
+		}
+	} else {
+		zerolog.Ctx(ctx).Warn().
+			Int64("database_id", dbID).
+			Msg("Database snapshot didn't include a cursor, resubscribing from the last known one")
+	}
+	database, ok := sm.store[dbID]
+	if !ok {
+		return fmt.Errorf("could not find sync store for database: %d", dbID)
+	}
+	dbCopy := *database
+	if dbCopy.LastAppliedCursor == nil || *dbCopy.LastAppliedCursor == "" {
+		return fmt.Errorf("no cursor to resubscribe database %d from", dbID)
+	}
+	zerolog.Ctx(ctx).Debug().
+		Int64("database_id", dbID).
+		Str("cursor", *dbCopy.LastAppliedCursor).
+		Msg("Resubscribing to database after snapshot")
+	return sm.recursivelySyncSocketData(ctx, dbID, &dbCopy, stream, sm.client.socket)
 }
 
 func (sm *SyncManager) SyncTransactions(transactions []*table.LSExecuteFirstBlockForSyncTransactionV4) error {

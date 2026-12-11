@@ -26,6 +26,7 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
@@ -206,6 +207,20 @@ func (c *Client) checkAccountNotice(ctx context.Context) {
 	}
 }
 
+const graphQLErrorCodeRateLimited = 1675004
+
+func isGraphQLRateLimitError(resp *types.ErrorResponse) bool {
+	if resp.ErrorCode == graphQLErrorCodeRateLimited {
+		return true
+	}
+	for _, gqlErr := range resp.Errors {
+		if gqlErr != nil && gqlErr.Code == graphQLErrorCodeRateLimited {
+			return true
+		}
+	}
+	return false
+}
+
 func makeGraphQLRequest[T any](ctx context.Context, c *Client, name string, req any, allowReload bool) (resp T, err error) {
 	if c == nil {
 		err = ErrClientIsNil
@@ -246,5 +261,9 @@ func makeGraphQLRequest[T any](ctx context.Context, c *Client, name string, req 
 			zerolog.Ctx(ctx).Debug().Msg("Didn't reload index, not retrying GraphQL request")
 		}
 	}
-	return wrappedResp.Data, wrappedResp.AsError()
+	err = wrappedResp.AsError()
+	if err != nil && isGraphQLRateLimitError(&wrappedResp.ErrorResponse) {
+		err = fmt.Errorf("%w: %w", httpclient.ErrRateLimited, err)
+	}
+	return wrappedResp.Data, err
 }
