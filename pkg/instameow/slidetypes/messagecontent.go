@@ -123,6 +123,8 @@ type AudioAttachment struct {
 	PlayableDurationMS int    `json:"playable_duration_ms"`
 	AttachmentCDNURL   string `json:"attachment_cdn_url"`
 
+	IGFallbackURL string `json:"-"`
+
 	Unrecognized map[string]any `json:",unknown"`
 }
 

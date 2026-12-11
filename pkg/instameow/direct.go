@@ -312,3 +312,17 @@ func (c *Client) FetchThreadPage(ctx context.Context, igThreadID, beforeItemID s
 	}
 	return items, olderCursor, nil
 }
+
+func (c *Client) FetchMediaFallback(ctx context.Context, fallbackURL string) (string, error) {
+	resp, _, err := c.http.MakeRequestOnceNoRedirect(ctx, fallbackURL, http.MethodGet, c.instagramAccountManagerHeaders(), nil, types.NONE)
+	if err != nil {
+		c.checkResponseError(err)
+		return "", fmt.Errorf("failed to fetch media fallback: %w", err)
+	}
+	c.updateNativeSession(ctx, resp)
+	location := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusFound || location == "" {
+		return "", fmt.Errorf("unexpected media fallback response %d", resp.StatusCode)
+	}
+	return location, nil
+}

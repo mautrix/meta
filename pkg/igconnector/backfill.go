@@ -65,12 +65,7 @@ func (ic *IGClient) fetchForwardBackfill(ctx context.Context, params bridgev2.Fe
 	case *slidetypes.ThreadInfo:
 		thread, native = bundle, false
 	}
-	resp, err := ic.fetchForwardBackfillFrom(ctx, params, meta, thread, native)
-	if native && errors.Is(err, directtypes.ErrNoNativeConversion) {
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("Native thread page has unconverted item types, retrying through the web path")
-		resp, err = ic.fetchForwardBackfillFrom(ctx, params, meta, nil, false)
-	}
-	return resp, err
+	return ic.fetchForwardBackfillFrom(ctx, params, meta, thread, native)
 }
 
 func (ic *IGClient) fetchForwardBackfillFrom(
@@ -184,14 +179,7 @@ const BackfillCursorPrefix = "ig:"
 
 func (ic *IGClient) fetchBackwardBackfill(ctx context.Context, params bridgev2.FetchMessagesParams, meta *metaid.PortalMetadata) (*bridgev2.FetchMessagesResponse, error) {
 	if ic.Client.HasNativeSession() {
-		resp, err := ic.fetchNativeBackwardBackfill(ctx, params, meta, nativeBackfillCursor(params))
-		if !errors.Is(err, directtypes.ErrNoNativeConversion) {
-			return resp, err
-		} else if params.AnchorMessage == nil {
-			return nil, err
-		}
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("Native thread page has unconverted item types, retrying through the web path")
-		params.Cursor = ""
+		return ic.fetchNativeBackwardBackfill(ctx, params, meta, nativeBackfillCursor(params))
 	}
 	cursorVal, ok := strings.CutPrefix(string(params.Cursor), BackfillCursorPrefix)
 	var beforeMessageID *string
