@@ -38,6 +38,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/mediaproxy"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -137,6 +138,11 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 			if errors.Is(refreshErr, errTargetUnavailable) {
 				ic.markMediaGone(ctx, mediaInfo, msg, info)
 				return nil, ErrMediaGone
+			} else if errors.Is(refreshErr, instameow.ErrMediaNotFound) {
+				if info.StoryMediaID != "" {
+					return nil, igconv.ErrStoryUnavailable
+				}
+				return nil, igconv.ErrPostUnavailable
 			}
 			// Return the original error if refresh failed
 			return nil, mediadl.WrapDirectMediaError(err)
