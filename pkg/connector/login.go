@@ -34,6 +34,7 @@ const (
 	FlowIDMessengerCookies     = "messenger"
 	FlowIDMessengerLiteIOS     = "messenger-lite"
 	FlowIDMessengerLiteAndroid = "messenger-lite-android"
+	FlowIDMessengerHistory     = "messenger-history-restore"
 
 	LoginStepIDCookies      = "fi.mau.meta.cookies"
 	LoginStepIDPhoneCookies = "fi.mau.meta.phone_cookies"
@@ -67,6 +68,11 @@ func (m *MetaConnector) CreateLogin(ctx context.Context, user *bridgev2.User, fl
 			User: user,
 			Main: m,
 		}, nil
+	case FlowIDMessengerHistory:
+		if !m.Config.E2EEBackfill {
+			return nil, bridgev2.ErrInvalidLoginFlowID
+		}
+		return &MessengerHistoryRestore{}, nil
 	default:
 		return nil, bridgev2.ErrInvalidLoginFlowID
 	}

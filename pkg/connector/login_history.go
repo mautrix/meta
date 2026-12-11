@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"go.mau.fi/util/l10n"
 	"go.mau.fi/whatsmeow/store"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/status"
 
@@ -108,17 +110,58 @@ func (m *MessengerHistoryLogin) historySecretStep(recoveryCode bool) *bridgev2.L
 }
 
 func (m *MessengerHistoryLogin) startHistory(ctx context.Context, complete *bridgev2.LoginStep) (*bridgev2.LoginStep, error) {
+	client := complete.CompleteParams.UserLogin.Client.(*MetaClient)
+	if client.encryptedHistoryState() == encryptedHistorySkipped {
+		m.historyComplete = complete
+		return complete, nil
+	}
+	return m.offerHistory(complete), nil
+}
+
+func (m *MessengerHistoryLogin) offerHistory(complete *bridgev2.LoginStep) *bridgev2.LoginStep {
 	m.historyComplete = complete
 	client := complete.CompleteParams.UserLogin.Client.(*MetaClient)
 	if client.canBackfillEncrypted() || !client.Main.Config.E2EEBackfill {
-		return complete, nil
+		return complete
 	} else if client.historyDevice() != nil {
-		return historyRestoreStep(msgStepHistoryUnconfirmedInstructions.Message()), nil
-	} else if client.LoginMeta.HistorySkipped {
-		return complete, nil
+		return historyRestoreStep(msgStepHistoryUnconfirmedInstructions.Message())
 	}
-	return historyRestoreStep(msgStepHistoryRestoreInstructions.Message()), nil
+	return historyRestoreStep(msgStepHistoryRestoreInstructions.Message())
 }
+
+type MessengerHistoryRestore struct {
+	MessengerHistoryLogin
+}
+
+var _ bridgev2.LoginProcessWithOverride = (*MessengerHistoryRestore)(nil)
+var _ bridgev2.LoginProcessUserInput = (*MessengerHistoryRestore)(nil)
+
+var (
+	errHistoryRestoreNoLogin      = bridgev2.RespError{ErrCode: "FI.MAU.META_HISTORY_RESTORE_NO_LOGIN", Err: "Choose the Messenger account to restore encrypted chat history for", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUnsupported}
+	errHistoryRestoreUnsupported  = bridgev2.RespError{ErrCode: "FI.MAU.META_HISTORY_RESTORE_UNSUPPORTED", Err: "Encrypted chat history can only be restored for Messenger accounts", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUnsupported}
+	errHistoryRestoreDisconnected = bridgev2.RespError{ErrCode: "FI.MAU.META_HISTORY_RESTORE_DISCONNECTED", Err: "Reconnect this Messenger account before restoring encrypted chat history", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUserAccount}
+)
+
+func (m *MessengerHistoryRestore) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
+	return nil, errHistoryRestoreNoLogin
+}
+
+func (m *MessengerHistoryRestore) StartWithOverride(ctx context.Context, override *bridgev2.UserLogin) (*bridgev2.LoginStep, error) {
+	client, ok := override.Client.(*MetaClient)
+	if !ok || !client.LoginMeta.Platform.IsMessenger() {
+		return nil, errHistoryRestoreUnsupported
+	} else if !client.IsLoggedIn() {
+		return nil, errHistoryRestoreDisconnected
+	}
+	m.historyRelogin = true
+	return m.offerHistory(&bridgev2.LoginStep{
+		Type:           bridgev2.LoginStepTypeComplete,
+		StepID:         LoginStepIDComplete,
+		CompleteParams: &bridgev2.LoginCompleteParams{UserLoginID: override.ID, UserLogin: override},
+	}), nil
+}
+
+func (m *MessengerHistoryRestore) Cancel() {}
 
 func (m *MessengerHistoryLogin) confirmHistory(ctx context.Context, client *MetaClient, device *securehistory.Device) (*bridgev2.LoginStep, error) {
 	if !client.restoringHistory.CompareAndSwap(false, true) {
@@ -148,6 +191,9 @@ func (m *MessengerHistoryLogin) lookupHistory(ctx context.Context, client *MetaC
 	}
 	if errors.Is(err, securehistory.ErrNoBackup) {
 		client.UserLogin.Log.Info().Msg("Messenger account has no encrypted history backup")
+		step := *m.historyComplete
+		step.Instructions = msgStepHistoryNoBackupInstructions.Message()
+		m.historyComplete = &step
 		return m.skipHistory(ctx, client)
 	} else if err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to check Messenger encrypted history")
@@ -169,6 +215,7 @@ func (m *MessengerHistoryLogin) skipHistory(ctx context.Context, client *MetaCli
 	if err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to save skipped Messenger history")
 	}
+	client.sendEncryptedHistoryState()
 	return m.historyComplete, nil
 }
 
@@ -361,9 +408,11 @@ func (m *MessengerHistoryLogin) addHistoryDevice(ctx context.Context, client *Me
 	client.UserLogin.Log.Info().Str("history_device_id", device.ID).Msg("Enrolled Messenger encrypted history device")
 	client.backfillLock.Lock()
 	client.LoginMeta.HistoryDevice = device
+	client.LoginMeta.HistorySkipped = false
 	m.historyRestored = true
 	err = client.UserLogin.Save(ctx)
 	client.backfillLock.Unlock()
+	client.sendEncryptedHistoryState()
 	return err
 }
 

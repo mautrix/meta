@@ -802,6 +802,9 @@ func (m *MetaClient) FillBridgeState(state status.BridgeState) status.BridgeStat
 		state.Info = make(map[string]any)
 	}
 	state.Info["mode"] = m.LoginMeta.Platform.String()
+	if history := m.encryptedHistoryState(); history != "" {
+		state.Info["encrypted_history"] = history
+	}
 	if m.LoginMeta.LoginUA != "" {
 		state.Info["login_user_agent"] = m.LoginMeta.LoginUA
 	}

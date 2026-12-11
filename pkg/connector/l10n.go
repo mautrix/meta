@@ -34,6 +34,7 @@ var (
 	msgStepHistoryRecoveryCodeInvalidInstructions = L.Define("login.step.history_recovery_code_invalid.instructions", "Enter your 40-character recovery code, or leave it empty to continue without restoring history.")
 	msgStepHistoryRecoveryCodeFailedInstructions  = L.Define("login.step.history_recovery_code_failed.instructions", "Couldn't restore encrypted history with that recovery code. Check it and try again, or leave it empty to finish signing in.")
 	msgStepHistoryRestoreBusyInstructions         = L.Define("login.step.history_restore_busy.instructions", "Encrypted chat history is already being restored. Wait a moment and try again.")
+	msgStepHistoryNoBackupInstructions            = L.Define("login.step.history_no_backup.instructions", "Messenger has no encrypted chat history backup for this account.")
 	msgFieldHistoryOptionRecoveryCode             = L.Define("login.field.history.option.recovery_code", "Restore with recovery code")
 	msgFieldRecoveryCodeName                      = L.Define("login.field.recovery_code.name", "Recovery code")
 	msgFieldHistoryName                           = L.Define("login.field.history.name", "Encrypted chat history")

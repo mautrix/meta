@@ -41,6 +41,32 @@ func (m *MetaClient) canBackfillEncrypted() bool {
 	return device != nil && device.ID != ""
 }
 
+const (
+	encryptedHistoryAvailable = "available"
+	encryptedHistorySkipped   = "skipped"
+	encryptedHistoryRestored  = "restored"
+)
+
+func (m *MetaClient) encryptedHistoryState() string {
+	if !m.Main.Config.E2EEBackfill || !m.LoginMeta.Platform.IsMessenger() {
+		return ""
+	}
+	m.backfillLock.Lock()
+	defer m.backfillLock.Unlock()
+	if device := m.LoginMeta.HistoryDevice; device != nil && device.ID != "" {
+		return encryptedHistoryRestored
+	} else if device == nil && m.LoginMeta.HistorySkipped {
+		return encryptedHistorySkipped
+	}
+	return encryptedHistoryAvailable
+}
+
+func (m *MetaClient) sendEncryptedHistoryState() {
+	if m.metaState.StateEvent != "" {
+		m.sendBridgeState(m.metaState)
+	}
+}
+
 func (m *MetaClient) saveHistoryEpochs(ctx context.Context, fetchedDevice *securehistory.Device, epochs *securehistory.EpochDerivationSet) (*securehistory.Device, error) {
 	if epochs == nil || len(epochs.Edges) == 0 {
 		return fetchedDevice, nil
@@ -308,8 +334,8 @@ func (m *MetaClient) fetchEncryptedCatchup(ctx context.Context, params bridgev2.
 
 func (m *MetaClient) clearHistoryDevice(ctx context.Context, device *securehistory.Device, reason error) {
 	m.backfillLock.Lock()
-	defer m.backfillLock.Unlock()
 	if m.LoginMeta.HistoryDevice == nil || m.LoginMeta.HistoryDevice.ID != device.ID {
+		m.backfillLock.Unlock()
 		return
 	}
 	m.LoginMeta.HistoryDevice = nil
@@ -319,4 +345,6 @@ func (m *MetaClient) clearHistoryDevice(ctx context.Context, device *securehisto
 	if err := m.UserLogin.Save(ctx); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to save user login after removing history device")
 	}
+	m.backfillLock.Unlock()
+	m.sendEncryptedHistoryState()
 }
