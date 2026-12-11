@@ -241,6 +241,9 @@ func (ic *IGClient) wrapBackfillMessages(
 		if ctx.Err() != nil {
 			return nil
 		}
+		if msg.Node.IGItemID != "" {
+			ic.recentNativeItems.Push(msg.Node.IGItemID, msg.Node.ID)
+		}
 		msgID := metaid.MakeFBMessageID(msg.Node.ID)
 		sender := ic.makeMessageSender(msg.Node)
 		intent, ok := portal.GetIntentFor(ctx, sender, ic.UserLogin, bridgev2.RemoteEventBackfill)
@@ -347,26 +350,33 @@ func (ic *IGClient) fetchNativeThreadPage(ctx context.Context, meta *metaid.Port
 func (ic *IGClient) convertNativeItems(
 	ctx context.Context, items []*directtypes.Item, olderCursor string, fbids map[int64]int64,
 ) (*slidetypes.SlideMessages, error) {
+	if err := ic.resolveNativeUsers(ctx, fbids, directtypes.ItemUserPKs(items)); err != nil {
+		return nil, err
+	}
+	return directtypes.ItemsToSlide(ctx, items, fbids, metaid.ParseUserLoginID(ic.UserLogin.ID), olderCursor)
+}
+
+func (ic *IGClient) resolveNativeUsers(ctx context.Context, fbids map[int64]int64, pks []int64) error {
 	viewer := ic.nativeViewer()
 	if viewer.PK != 0 {
 		fbids[viewer.PK] = viewer.InteropMessagingUserFBID
 	}
-	for _, pk := range directtypes.ItemUserPKs(items) {
+	for _, pk := range pks {
 		if _, ok := fbids[pk]; ok || pk == 0 {
 			continue
 		}
 		igid := strconv.FormatInt(pk, 10)
 		fbid, err := ic.Main.DB.GetFBIDForIGUser(ctx, igid)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
+			return fmt.Errorf("failed to get FBID for IG user %d: %w", pk, err)
 		} else if fbid == 0 {
 			if fbid, err = ic.fetchNativeUserFBID(ctx, pk); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		fbids[pk] = fbid
 	}
-	return directtypes.ItemsToSlide(ctx, items, fbids, viewer.InteropMessagingUserFBID, olderCursor)
+	return nil
 }
 
 func (ic *IGClient) fetchNativeUserFBID(ctx context.Context, pk int64) (int64, error) {

@@ -17,6 +17,7 @@
 package igconnector
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -265,7 +266,7 @@ func (ic *IGClient) getAndResyncThread(ctx context.Context, threadIGID, source s
 	return evt.PortalKey, nil
 }
 
-func (ic *IGClient) resyncMissingThread(threadIGID string) {
+func (ic *IGClient) resyncMissingThread(threadIGID string, resync func(ctx context.Context, threadID, source string) (networkid.PortalKey, error)) {
 	if !ic.missingThreads.Add(threadIGID) {
 		return
 	}
@@ -282,7 +283,7 @@ func (ic *IGClient) resyncMissingThread(threadIGID string) {
 		delay *= 2
 		if ic.Client == nil {
 			return
-		} else if _, err := ic.getAndResyncThread(ctx, threadIGID, "missing thread"); err == nil {
+		} else if _, err := resync(ctx, threadIGID, "missing thread"); err == nil {
 			return
 		} else if !errors.Is(err, httpclient.ErrRateLimited) {
 			log.Err(err).Msg("Failed to resync missing thread")
@@ -315,7 +316,7 @@ func (ic *IGClient) ensurePortal(ctx context.Context, threadIGID string, allowCr
 
 func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retErr error) {
 	log := zerolog.Ctx(ctx).With().
-		Str("delta_type", d.TypeName).
+		Str("delta_type", cmp.Or(d.TypeName, d.IrisDeltaType)).
 		Str("thread_fbid", d.ThreadIGID).
 		Logger()
 	ctx = log.WithContext(ctx)
@@ -343,8 +344,14 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 		RawJSON("event_data", d.Raw).
 		Msg("Handling delta")
 
+	if d.ParseErr != nil {
+		log.Warn().Err(d.ParseErr).Msg("Ignoring unparseable native delta")
+		return nil
+	}
 	allowCreate := true
 	switch evt := d.Data.(type) {
+	case *slidetypes.NativePatchEvent:
+		return ic.handleNativeDelta(ctx, evt)
 	case *slidetypes.DeleteThreadEvent, *slidetypes.DeleteMessageEvent, *slidetypes.DeleteReactionEvent,
 		*slidetypes.ParticipantLeaveEvent, *slidetypes.MarkReadEvent, *slidetypes.MarkUnreadEvent,
 		*slidetypes.ReadReceiptEvent:
@@ -377,7 +384,7 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 	portalKey, didResync, err := ic.ensurePortal(ctx, d.ThreadIGID, allowCreate, fmt.Sprintf("delta %s", d.TypeName))
 	if errors.Is(err, httpclient.ErrRateLimited) {
 		log.Warn().Err(err).Msg("Failed to get info for missing thread, will retry later")
-		go ic.resyncMissingThread(d.ThreadIGID)
+		go ic.resyncMissingThread(d.ThreadIGID, ic.getAndResyncThread)
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("failed to ensure portal for thread %s: %w", d.ThreadIGID, err)
@@ -519,6 +526,12 @@ func (ic *IGClient) handleEdit(portalKey networkid.PortalKey, evt *slidetypes.Ed
 					Int("existing_count", len(existing)).
 					Msg("Multiple existing messages found for edit event, using the first one")
 			}
+			if evt.EditCount > 0 {
+				if existing[0].EditCount >= evt.EditCount {
+					return nil, bridgev2.ErrIgnoringRemoteEvent
+				}
+				existing[0].EditCount = evt.EditCount
+			}
 			return &bridgev2.ConvertedEdit{
 				ModifiedParts: []*bridgev2.ConvertedEditPart{{
 					Part:    existing[0],
@@ -531,9 +544,11 @@ func (ic *IGClient) handleEdit(portalKey networkid.PortalKey, evt *slidetypes.Ed
 }
 
 func (ic *IGClient) handleReaction(ctx context.Context, portalKey networkid.PortalKey, evt *slidetypes.CreateReactionEvent) bridgev2.EventHandlingResult {
-	err := ic.Main.DB.PutIGReaction(ctx, portalKey, evt.MessageID, evt.Reaction.SenderFBID, evt.Reaction.LogMessageID)
-	if err != nil {
-		return bridgev2.EventHandlingResultFailed.WithError(fmt.Errorf("failed to store reaction mapping in db: %w", err))
+	if evt.Reaction.LogMessageID != "" {
+		err := ic.Main.DB.PutIGReaction(ctx, portalKey, evt.MessageID, evt.Reaction.SenderFBID, evt.Reaction.LogMessageID)
+		if err != nil {
+			return bridgev2.EventHandlingResultFailed.WithError(fmt.Errorf("failed to store reaction mapping in db: %w", err))
+		}
 	}
 	reaction := &simplevent.Reaction{
 		EventMeta: simplevent.EventMeta{

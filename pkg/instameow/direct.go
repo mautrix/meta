@@ -59,13 +59,13 @@ func (c *Client) makeNativeRequest(
 	return resp, respBody, nil
 }
 
-func (c *Client) fetchInbox(ctx context.Context) (*directtypes.InboxResponse, error) {
-	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/inbox/", orderedQuery(
+func (c *Client) fetchInbox(ctx context.Context, folder, fetchReason string) (*directtypes.InboxResponse, error) {
+	_, body, err := c.makeNativeRequest(ctx, http.MethodGet, "direct_v2/"+folder+"/", orderedQuery(
 		"include_old_mrs", "false",
 		"igd_request_log_tracking_id", uuid.NewString(),
 		"thread_message_limit", "5",
 		"limit", "15",
-		"fetch_reason", "initial_snapshot",
+		"fetch_reason", fetchReason,
 	), nil, types.NONE)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch inbox: %w", err)
@@ -96,7 +96,7 @@ func (c *Client) FetchNativeThread(ctx context.Context, threadID string) (*direc
 }
 
 func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, time.Time, error) {
-	inbox, err := c.fetchInbox(ctx)
+	inbox, err := c.fetchInbox(ctx, "inbox", "initial_snapshot")
 	if err != nil {
 		return nil, time.Time{}, err
 	} else if inbox.Viewer == nil || inbox.Viewer.InteropMessagingUserFBID == 0 {
@@ -112,6 +112,14 @@ func (c *Client) FetchNativeMailbox(ctx context.Context) (*slidetypes.Mailbox, t
 	mailbox.ThreadsByFolder = nativeThreadList(ctx, inbox.Inbox.Threads, inbox.Viewer, inbox.Inbox.OldestCursor)
 	mailbox.ThreadsByFolder.PageInfo.HasNextPage = inbox.Inbox.HasOlder
 	return mailbox, inbox.SnapshotAtMS.Time, nil
+}
+
+func (c *Client) FetchNativeRequests(ctx context.Context) ([]*directtypes.Thread, error) {
+	inbox, err := c.fetchInbox(ctx, "pending_inbox", "secondary_snapshot")
+	if err != nil {
+		return nil, err
+	}
+	return inbox.Inbox.Threads, nil
 }
 
 func nativeThreadList(

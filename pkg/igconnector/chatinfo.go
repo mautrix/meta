@@ -39,6 +39,17 @@ import (
 )
 
 func (ic *IGClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+	if ic.Client.HasNativeSession() {
+		meta, err := ic.ensureIGID(ctx, portal)
+		if err != nil {
+			return nil, err
+		}
+		thread, err := ic.Client.FetchNativeThread(ctx, meta.IGThreadID)
+		if err != nil {
+			return nil, err
+		}
+		return ic.wrapChatInfo(thread.ToSlide(ctx, ic.nativeViewer())), nil
+	}
 	info, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(strconv.FormatInt(metaid.ParseFBPortalID(portal.ID), 10)))
 	if err != nil {
 		return nil, err
