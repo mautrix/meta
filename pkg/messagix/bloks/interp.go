@@ -21,6 +21,10 @@ type CheckpointError struct {
 	error
 }
 
+type ToastError struct {
+	error
+}
+
 type InterpBridge struct {
 	DeviceID               string
 	FamilyDeviceID         string
@@ -1103,6 +1107,19 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		}
 		dict[key] = val
 		return BloksNothing, nil
+	case "bk.action.mins.ContainerClone":
+		container, err := i.Evaluate(ctx, &call.Args[0])
+		if err != nil {
+			return nil, err
+		}
+		switch val := container.Value().(type) {
+		case map[string]*BloksScriptLiteral:
+			return BloksLiteralOf(maps.Clone(val)), nil
+		case []*BloksScriptLiteral:
+			return BloksLiteralOf(slices.Clone(val)), nil
+		default:
+			return nil, fmt.Errorf("expected array or map in containerclone, got %T", container.Value())
+		}
 	case "bk.action.array.Length":
 		arr, err := evalAs[[]*BloksScriptLiteral](ctx, i, &call.Args[0], "array.length")
 		if err != nil {
@@ -1718,6 +1735,19 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if bundle == nil {
 			return nil, fmt.Errorf("no such payload %q", name)
 		}
+		if len(call.Args) > 1 {
+			refs, err := i.Evaluate(ctx, &call.Args[1])
+			if err != nil {
+				return nil, err
+			}
+			refMap, ok := refs.Value().(map[string]*BloksScriptLiteral)
+			if !ok && refs.Value() != nil {
+				return nil, fmt.Errorf("expected map in getpayload, got %T", refs.Value())
+			}
+			for varname, value := range refMap {
+				i.GlobalVars[BloksVariableID(varname)] = value
+			}
+		}
 		return BloksLiteralOf(bundle), nil
 	case "bk.action.cds.PushScreen":
 		name, err := evalTreeProp35(ctx, i, &call.Args[0], "pushscreen")
@@ -1912,7 +1942,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, ToastError{fmt.Errorf("%s", msg)}
 	case "bk.action.navigation.OpenUrl", "bk.action.navigation.OpenUrlV2", "bk.action.OpenUniversalLink":
 		// V2 has a second argument which is always null in the flows we see,
 		// presumably some kind of navigation options.

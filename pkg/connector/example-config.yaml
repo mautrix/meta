@@ -34,6 +34,10 @@ log_redacted_login_responses: false
 # Should the bridge prompt for the encrypted backup PIN on login, then backfill from and upload sent messages to encrypted history?
 # Disabling this also stops backfill and uploads for logins that already entered their PIN.
 e2ee_backfill: false
+# Should Messenger Lite logins also receive their mailbox over the native app's stream?
+# Meta's open chat experiment hides new messages from the web stream, which only gets a sequence bump for them.
+# The native stream only starts for logins in that experiment.
+native_mailbox: false
 
 # Thread backfill settings for syncing older conversations
 thread_backfill:
