@@ -69,7 +69,7 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 func capID() string {
-	base := "fi.mau.instagram.capabilities.2026_11_27"
+	base := "fi.mau.instagram.capabilities.2026_12_11"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
