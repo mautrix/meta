@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net/url"
@@ -11,29 +12,40 @@ import (
 )
 
 type ErrorResponse struct {
-	ErrorCode        int            `json:"error,omitempty"`
-	ErrorSummary     string         `json:"errorSummary,omitempty"`
-	ErrorDescription FlexibleString `json:"errorDescription,omitempty"`
-	RedirectTo       string         `json:"redirectTo,omitempty"`
+	ErrorCode        int          `json:"error,omitempty"`
+	ErrorSummary     string       `json:"errorSummary,omitempty"`
+	ErrorDescription StringOrHTML `json:"errorDescription,omitempty"`
+	RedirectTo       string       `json:"redirectTo,omitempty"`
 
 	Errors []*GraphQLError `json:"errors,omitempty"`
 }
 
-type FlexibleString string
+type StringOrHTML string
 
-func (fs *FlexibleString) UnmarshalJSON(data []byte) error {
-	var str string
-	if err := json.Unmarshal(data, &str); err == nil {
-		*fs = FlexibleString(str)
-		return nil
+func (soh *StringOrHTML) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == jsontext.KindBeginObject {
+		val, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		var html struct {
+			HTML string `json:"__html"`
+		}
+		err = json.Unmarshal(val, &html)
+		*soh = StringOrHTML(html.HTML)
+		return err
 	}
-	var html struct {
-		HTML string `json:"__html"`
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return err
 	}
-	if err := json.Unmarshal(data, &html); err == nil && html.HTML != "" {
-		*fs = FlexibleString(html.HTML)
-	} else {
-		*fs = FlexibleString(data)
+	switch tok.Kind() {
+	case jsontext.KindString:
+		*soh = StringOrHTML(tok.String())
+	case jsontext.KindNull:
+		*soh = ""
+	default:
+		return fmt.Errorf("unexpected %s for string or html", tok.Kind())
 	}
 	return nil
 }
