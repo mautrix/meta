@@ -119,7 +119,7 @@ func (c *HTTPClient) SendMercuryUploadRequest(ctx context.Context, threadID int6
 		resp, err := c.parseMercuryResponse(ctx, respBody)
 		if err == nil {
 			return resp, nil
-		} else if attempts > MaxHTTPRetries || IsPermanentRequestError(err) || errors.Is(err, types.ErrPleaseReloadPage) {
+		} else if attempts > MaxHTTPRetries || IsPermanentRequestError(err) || errors.As(err, new(*types.ErrorResponse)) {
 			return nil, err
 		}
 		c.log.Err(err).

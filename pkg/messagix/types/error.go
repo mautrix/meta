@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,12 +11,31 @@ import (
 )
 
 type ErrorResponse struct {
-	ErrorCode        int    `json:"error,omitempty"`
-	ErrorSummary     string `json:"errorSummary,omitempty"`
-	ErrorDescription string `json:"errorDescription,omitempty"`
-	RedirectTo       string `json:"redirectTo,omitempty"`
+	ErrorCode        int            `json:"error,omitempty"`
+	ErrorSummary     string         `json:"errorSummary,omitempty"`
+	ErrorDescription FlexibleString `json:"errorDescription,omitempty"`
+	RedirectTo       string         `json:"redirectTo,omitempty"`
 
 	Errors []*GraphQLError `json:"errors,omitempty"`
+}
+
+type FlexibleString string
+
+func (fs *FlexibleString) UnmarshalJSON(data []byte) error {
+	var str string
+	if err := json.Unmarshal(data, &str); err == nil {
+		*fs = FlexibleString(str)
+		return nil
+	}
+	var html struct {
+		HTML string `json:"__html"`
+	}
+	if err := json.Unmarshal(data, &html); err == nil && html.HTML != "" {
+		*fs = FlexibleString(html.HTML)
+	} else {
+		*fs = FlexibleString(data)
+	}
+	return nil
 }
 
 type GraphQLError struct {
@@ -79,7 +99,7 @@ func (er *ErrorResponse) WrapGQLErrors() error {
 
 func (er *ErrorResponse) HumanError() string {
 	if er.ErrorDescription != "" {
-		return er.ErrorDescription
+		return string(er.ErrorDescription)
 	}
 	return er.ErrorSummary
 }
