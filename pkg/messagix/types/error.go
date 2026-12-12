@@ -1,8 +1,8 @@
 package types
 
 import (
-	"encoding/json"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -24,30 +24,14 @@ type StringOrHTML string
 
 func (soh *StringOrHTML) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if dec.PeekKind() == jsontext.KindBeginObject {
-		val, err := dec.ReadValue()
-		if err != nil {
-			return err
-		}
 		var html struct {
 			HTML string `json:"__html"`
 		}
-		err = json.Unmarshal(val, &html)
+		err := json.UnmarshalDecode(dec, &html)
 		*soh = StringOrHTML(html.HTML)
 		return err
 	}
-	tok, err := dec.ReadToken()
-	if err != nil {
-		return err
-	}
-	switch tok.Kind() {
-	case jsontext.KindString:
-		*soh = StringOrHTML(tok.String())
-	case jsontext.KindNull:
-		*soh = ""
-	default:
-		return fmt.Errorf("unexpected %s for string or html", tok.Kind())
-	}
-	return nil
+	return json.UnmarshalDecode(dec, (*string)(soh))
 }
 
 type GraphQLError struct {
