@@ -89,6 +89,12 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			log.Debug().Any("message_range", rng).Msg("Message range in publish response")
 		}
 		m.parseAndQueueTable(ctx, evt, false)
+	case *messagix.NativeMailboxCursorEvent:
+		m.LoginMeta.NativeMailboxCursor = evt.Cursor
+		m.LoginMeta.NativeMailboxSentinel = evt.Sentinel
+		if err := m.UserLogin.Save(ctx); err != nil {
+			log.Err(err).Msg("Failed to save native mailbox cursor")
+		}
 	case *messagix.ConnectedEvent:
 		log.Debug().Msg("Initial connect to Meta socket completed")
 		m.permanentErrored.Store(false)

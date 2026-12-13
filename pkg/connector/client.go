@@ -158,6 +158,7 @@ func (m *MetaClient) ensureMessagixClient() {
 		)
 		m.Client.SetEventHandler(m.handleMetaEvent)
 		m.Client.MessengerLite.SetNativeSession(m.LoginMeta.NativeSession)
+		m.Client.SetNativeMailboxCursor(m.LoginMeta.NativeMailboxCursor, m.LoginMeta.NativeMailboxSentinel)
 		if m.Main.Config.ProxyOther && m.Main.Bridge.Config.Proxy.IsConfigured() {
 			m.Client.GetHTTP().GetNewProxy = m.Main.Bridge.GetProxy
 		}
