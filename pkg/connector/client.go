@@ -645,7 +645,7 @@ func (m *MetaClient) saveConnectionState(ctx context.Context, state json.RawMess
 
 func (m *MetaClient) saveNativeMailboxCursor(ctx context.Context, force bool) {
 	evt := m.nativeMailboxCursor.Load()
-	if evt == nil {
+	if evt == nil || (evt.Cursor != "" && m.unhandledTables.Load() > 0) {
 		return
 	}
 	m.lastNativeCursorSaveLock.Lock()
