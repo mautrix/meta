@@ -808,6 +808,7 @@ func (t *MetaClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.
 				_, err = t.Client.ExecuteTasks(ctx, &socket.RemoveParticipantTask{
 					ThreadID:  threadID,
 					ContactID: metaid.ParseUserLoginID(t.UserLogin.ID),
+					SyncGroup: 1,
 				})
 			}
 			if err != nil {
@@ -991,6 +992,7 @@ func (m *MetaClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.M
 		task = &socket.RemoveParticipantTask{
 			ThreadID:  threadID,
 			ContactID: targetID,
+			SyncGroup: 1,
 		}
 	default:
 		return nil, nil
