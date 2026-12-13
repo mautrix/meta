@@ -17,8 +17,9 @@ import (
 )
 
 type TransientDisconnectEvent struct {
-	Err                error
-	ConnectionAttempts int
+	Err                  error
+	ConnectionAttempts   int
+	ReconnectImmediately bool
 }
 
 type PermanentErrorEvent struct {

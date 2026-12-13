@@ -118,7 +118,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 				StateEvent: status.StateTransientDisconnect,
 				Error:      MetaTransientDisconnect,
 			}
-			if !wasConnected || !errors.Is(evt.Err, dgw.ErrDrainFrame) {
+			if !wasConnected || !evt.ReconnectImmediately || !errors.Is(evt.Err, dgw.ErrDrainFrame) {
 				m.sendBridgeState(m.metaState)
 			}
 		}

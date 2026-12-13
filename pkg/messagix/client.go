@@ -283,7 +283,6 @@ func (c *Client) Connect(ctx context.Context) error {
 			c.canSendMessages.Clear() // In case we're reconnecting from a normal network error
 			connectStart := time.Now()
 			err := c.socket.Connect(ctx)
-			wasConnected := c.socketWasConnected.Swap(false)
 			c.clearSocketSyncWaiters()
 			c.canSendMessages.Clear()
 			if ctx.Err() != nil {
@@ -300,9 +299,10 @@ func (c *Client) Connect(ctx context.Context) error {
 				c.HandleEvent(ctx, &PermanentErrorEvent{Err: err})
 				return
 			}
-			c.HandleEvent(ctx, &TransientDisconnectEvent{Err: err, ConnectionAttempts: connectionAttempts})
-			if wasConnected && (time.Since(connectStart) > 2*time.Minute || errors.Is(err, dgw.ErrDrainFrame)) {
-				// Reconnect immediately after a long successful connection or a drain
+			reconnectImmediately := time.Since(connectStart) > 2*time.Minute && c.socketWasConnected.Load()
+			c.HandleEvent(ctx, &TransientDisconnectEvent{Err: err, ConnectionAttempts: connectionAttempts, ReconnectImmediately: reconnectImmediately})
+			if reconnectImmediately {
+				// Reconnect immediately after a long successful connection
 				reconnectIn = 0
 				connectionAttempts = 0
 			} else {
