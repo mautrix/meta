@@ -836,30 +836,44 @@ func (m *MetaClient) handleAddParticipant(tk handlerParams, evt *table.LSAddPart
 	}, "LSAddParticipantIdToGroupThread")
 }
 
-func (m *MetaClient) handleUpdateAdminStatus(tk handlerParams, evt *table.LSUpdateThreadParticipantAdminStatus) bridgev2.RemoteEvent {
-	power := powerDefault
-	if evt.IsAdmin {
-		power = powerGroupAdmin
+func adminStatusPowerLevel(current int, isAdmin bool) int {
+	if isAdmin {
+		return max(current, powerGroupAdmin)
+	} else if current == powerGroupModerator {
+		return current
 	}
+	return powerDefault
+}
+
+func (m *MetaClient) handleUpdateAdminStatus(tk handlerParams, evt *table.LSUpdateThreadParticipantAdminStatus) bridgev2.RemoteEvent {
 	if tk.Sync != nil {
 		if member, ok := tk.Sync.Members[evt.ContactId]; ok {
-			if member.PowerLevel == nil || (*member.PowerLevel >= powerGroupAdmin) != evt.IsAdmin {
-				member.PowerLevel = &power
+			current := ptr.Val(member.PowerLevel)
+			if current <= powerGroupAdmin {
+				member.PowerLevel = ptr.Ptr(adminStatusPowerLevel(current, evt.IsAdmin))
 				tk.Sync.Members[evt.ContactId] = member
 			}
 			return nil
 		}
 	}
-	memberMap := make(bridgev2.ChatMemberMap, 1)
-	memberMap.Add(bridgev2.ChatMember{
-		EventSender:    m.makeEventSender(evt.ContactId),
-		Membership:     event.MembershipJoin,
-		PrevMembership: event.MembershipJoin,
-		PowerLevel:     &power,
-	})
+	sender := m.makeEventSender(evt.ContactId)
+	userID := m.Main.Bridge.Matrix.FormatGhostMXID(sender.Sender)
+	if sender.IsFromMe {
+		userID = m.UserLogin.UserMXID
+	}
 	return m.wrapChatInfoChange(tk.ID, evt.ContactId, tk.AdminMessageSender, tk.Type, &bridgev2.ChatInfoChange{
 		MemberChanges: &bridgev2.ChatMemberList{
-			MemberMap: memberMap,
+			PowerLevels: &bridgev2.PowerLevelOverrides{
+				Custom: func(pl *event.PowerLevelsEventContent) bool {
+					current := pl.GetUserLevel(userID)
+					newLevel := adminStatusPowerLevel(current, evt.IsAdmin)
+					if newLevel == current {
+						return false
+					}
+					pl.SetUserLevel(userID, newLevel)
+					return true
+				},
+			},
 		},
 	}, "LSUpdateThreadParticipantAdminStatus")
 }

@@ -1010,9 +1010,11 @@ func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.
 	}
 	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
 	var tasks []socket.Task
+	var needsResync bool
 	for _, change := range msg.Users {
-		wasAdmin, isAdmin := change.OrigLevel >= powerAdmin, change.NewLevel >= powerAdmin
+		wasAdmin, isAdmin := change.OrigLevel >= powerGroupAdmin, change.NewIsSet && change.NewLevel >= powerAdmin
 		if wasAdmin == isAdmin {
+			needsResync = true
 			continue
 		}
 		var contactID int64
@@ -1034,9 +1036,6 @@ func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.
 		}
 		tasks = append(tasks, task)
 	}
-	if len(tasks) == 0 {
-		return false, nil
-	}
 	for _, task := range tasks {
 		resp, err := m.Client.ExecuteTasks(ctx, task)
 		if err == nil && len(resp.LSIssueNewError) > 0 {
@@ -1047,7 +1046,10 @@ func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.
 			return false, wrapMetaError(err)
 		}
 	}
-	return true, nil
+	if needsResync {
+		go m.resyncFBThread(threadID)
+	}
+	return len(tasks) > 0, nil
 }
 
 func (m *MetaClient) resyncFBThread(threadID int64) {
