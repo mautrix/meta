@@ -2,6 +2,7 @@ package messagix
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"reflect"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 )
@@ -17,12 +19,14 @@ const (
 	mailboxResnapshotDelay       = 3 * time.Second
 	mailboxResnapshotMinInterval = 30 * time.Second
 	mailboxResubscribeEchoWindow = 5 * time.Second
+	mailboxResnapshotMaxBackoff  = 15 * time.Minute
 )
 
 type mailboxResnapshotState struct {
 	sync.Mutex
 	pending      bool
 	last         time.Time
+	backoff      time.Duration
 	lastActivity map[int64]int64
 	echoCursor   string
 	echoUntil    time.Time
@@ -131,7 +135,7 @@ func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 		return
 	}
 	c.mailboxResnapshot.pending = true
-	delay := max(mailboxResnapshotDelay, mailboxResnapshotMinInterval-time.Since(c.mailboxResnapshot.last))
+	delay := max(mailboxResnapshotDelay, mailboxResnapshotMinInterval+c.mailboxResnapshot.backoff-time.Since(c.mailboxResnapshot.last))
 	time.AfterFunc(delay, func() {
 		c.resnapshotMailbox(ctx)
 	})
@@ -166,7 +170,15 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 			c.mailboxResnapshot.expectEcho(cursor)
 		}
 	})
+	c.mailboxResnapshot.Lock()
+	if errors.Is(err, httpclient.ErrRateLimited) {
+		c.mailboxResnapshot.backoff = min(max(c.mailboxResnapshot.backoff*2, mailboxResnapshotMinInterval), mailboxResnapshotMaxBackoff)
+	} else if err == nil {
+		c.mailboxResnapshot.backoff = 0
+	}
+	backoff := c.mailboxResnapshot.backoff
+	c.mailboxResnapshot.Unlock()
 	if err != nil && ctx.Err() == nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to resync mailbox")
+		zerolog.Ctx(ctx).Err(err).Dur("backoff", backoff).Msg("Failed to resync mailbox")
 	}
 }
