@@ -113,11 +113,14 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		log.Debug().Err(evt.Err).Msg("Disconnected from Meta socket")
 		m.connectWaiter.Clear()
 		if m.metaState.StateEvent != status.StateBadCredentials {
+			wasConnected := m.metaState.StateEvent == status.StateConnected
 			m.metaState = status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      MetaTransientDisconnect,
 			}
-			m.sendBridgeState(m.metaState)
+			if !wasConnected || !errors.Is(evt.Err, dgw.ErrDrainFrame) {
+				m.sendBridgeState(m.metaState)
+			}
 		}
 		if errors.Is(evt.Err, messagix.ErrFatalSocketSyncError) && m.canReconnect() {
 			// Retrying the socket reuses the sync state from the last page load, so it

@@ -125,9 +125,11 @@ func (c *Client) Connect(ctx context.Context) {
 			_ = c.eventHandler(ctx, &slidetypes.ResnapshotRequired{})
 			return
 		}
-		if dispatchErr := c.eventHandler(ctx, &slidetypes.Disconnected{Error: err, FailureCount: sequentialFailures}); dispatchErr != nil {
-			sock.Log.Err(dispatchErr).Msg("Failed to dispatch disconnected event, not reconnecting")
-			return
+		if !wasConnected || !errors.Is(err, dgw.ErrDrainFrame) {
+			if dispatchErr := c.eventHandler(ctx, &slidetypes.Disconnected{Error: err, FailureCount: sequentialFailures}); dispatchErr != nil {
+				sock.Log.Err(dispatchErr).Msg("Failed to dispatch disconnected event, not reconnecting")
+				return
+			}
 		}
 		c.socketRetries++
 		var deltaErr *deltaHandlingError
