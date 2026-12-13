@@ -25,6 +25,7 @@ const (
 type mailboxResnapshotState struct {
 	sync.Mutex
 	pending      bool
+	running      bool
 	last         time.Time
 	backoff      time.Duration
 	lastActivity map[int64]int64
@@ -135,6 +136,12 @@ func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 		return
 	}
 	c.mailboxResnapshot.pending = true
+	if !c.mailboxResnapshot.running {
+		c.armMailboxResnapshot(ctx)
+	}
+}
+
+func (c *Client) armMailboxResnapshot(ctx context.Context) {
 	delay := max(mailboxResnapshotDelay, mailboxResnapshotMinInterval+c.mailboxResnapshot.backoff-time.Since(c.mailboxResnapshot.last))
 	time.AfterFunc(delay, func() {
 		c.resnapshotMailbox(ctx)
@@ -144,11 +151,13 @@ func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 func (c *Client) resnapshotMailbox(ctx context.Context) {
 	c.mailboxResnapshot.Lock()
 	c.mailboxResnapshot.pending = false
-	c.mailboxResnapshot.last = time.Now()
-	c.mailboxResnapshot.Unlock()
 	if ctx.Err() != nil {
+		c.mailboxResnapshot.Unlock()
 		return
 	}
+	c.mailboxResnapshot.running = true
+	c.mailboxResnapshot.last = time.Now()
+	c.mailboxResnapshot.Unlock()
 	err := c.syncManager.ResyncDatabase(ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) {
 		changed := c.mailboxResnapshot.updateActivity(tbl.LSDeleteThenInsertThread)
 		changedKeys := make([]int64, 0, len(changed))
@@ -177,6 +186,10 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 		c.mailboxResnapshot.backoff = 0
 	}
 	backoff := c.mailboxResnapshot.backoff
+	c.mailboxResnapshot.running = false
+	if c.mailboxResnapshot.pending {
+		c.armMailboxResnapshot(ctx)
+	}
 	c.mailboxResnapshot.Unlock()
 	if err != nil && ctx.Err() == nil {
 		zerolog.Ctx(ctx).Err(err).Dur("backoff", backoff).Msg("Failed to resync mailbox")

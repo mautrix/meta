@@ -254,6 +254,16 @@ func (c *HTTPClient) MakeGraphQLRequest(ctx context.Context, name string, variab
 
 const graphQLErrorCodeRateLimited = 1675004
 
+type graphQLRateLimitError int
+
+func (e graphQLRateLimitError) Error() string {
+	return fmt.Sprintf("lightspeed request returned graphql rate limit error %d", int(e))
+}
+
+func (e graphQLRateLimitError) Is(target error) bool {
+	return target == ErrRateLimited
+}
+
 func (c *HTTPClient) MakeLSRequest(ctx context.Context, variables *graphql.LSPlatformGraphQLLightspeedVariables, reqType int) (*table.LSTable, error) {
 	strPayload, err := json.Marshal(&variables)
 	if err != nil {
@@ -302,7 +312,7 @@ func (c *HTTPClient) MakeLSRequest(ctx context.Context, variables *graphql.LSPla
 	} else if graphQLData.Data == nil {
 		for _, gqlErr := range graphQLData.Errors {
 			if gqlErr != nil && gqlErr.Code == graphQLErrorCodeRateLimited {
-				return nil, fmt.Errorf("%w: lightspeed request returned graphql error %d", ErrRateLimited, gqlErr.Code)
+				return nil, graphQLRateLimitError(gqlErr.Code)
 			}
 		}
 		c.log.Debug().RawJSON("respBody", respBody).Msg("LS response with no data and no error")
