@@ -843,8 +843,10 @@ func (m *MetaClient) handleUpdateAdminStatus(tk handlerParams, evt *table.LSUpda
 	}
 	if tk.Sync != nil {
 		if member, ok := tk.Sync.Members[evt.ContactId]; ok {
-			member.PowerLevel = &power
-			tk.Sync.Members[evt.ContactId] = member
+			if member.PowerLevel == nil || (*member.PowerLevel >= powerGroupAdmin) != evt.IsAdmin {
+				member.PowerLevel = &power
+				tk.Sync.Members[evt.ContactId] = member
+			}
 			return nil
 		}
 	}
