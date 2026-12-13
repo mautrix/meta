@@ -48,9 +48,12 @@ const (
 	powerAdmin      = 50
 	powerSuperAdmin = 75
 
+	powerGroupDefault    = 0
 	powerGroupModerator  = 50
 	powerGroupAdmin      = 75
 	powerGroupSuperAdmin = 95
+	// Beeper clients send 50 for "make admin" in bridged rooms (BridgedPlatformAPI.ts)
+	powerGroupAdminRequest = 50
 )
 
 func (m *MetaClient) wrapWAGroupInfo(chatInfo *types.GroupInfo) *bridgev2.ChatInfo {

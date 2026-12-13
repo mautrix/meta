@@ -1011,8 +1011,9 @@ func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.
 	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
 	var tasks []socket.Task
 	var needsResync bool
-	for _, change := range msg.Users {
-		wasAdmin, isAdmin := change.OrigLevel >= powerGroupAdmin, change.NewIsSet && change.NewLevel >= powerAdmin
+	for userID, change := range msg.Users {
+		wasAdmin := change.OrigLevel >= powerGroupAdmin
+		isAdmin := change.NewIsSet && change.NewLevel >= powerGroupAdminRequest
 		if wasAdmin == isAdmin {
 			needsResync = true
 			continue
@@ -1025,6 +1026,11 @@ func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.
 			contactID = metaid.ParseUserLoginID(target.ID)
 		}
 		if contactID == 0 {
+			zerolog.Ctx(ctx).Warn().
+				Stringer("target_user_id", userID).
+				Type("target_type", change.Target).
+				Msg("Can't change admin status of unknown power level target")
+			needsResync = true
 			continue
 		}
 		task := &socket.UpdateAdminTask{
@@ -1036,8 +1042,8 @@ func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.
 		}
 		tasks = append(tasks, task)
 	}
-	for _, task := range tasks {
-		resp, err := m.Client.ExecuteTasks(ctx, task)
+	if len(tasks) > 0 {
+		resp, err := m.Client.ExecuteTasks(ctx, tasks...)
 		if err == nil && len(resp.LSIssueNewError) > 0 {
 			err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
 		}
@@ -1054,15 +1060,25 @@ func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.
 
 func (m *MetaClient) resyncFBThread(threadID int64) {
 	log := m.UserLogin.Log.With().Str("action", "resync thread").Int64("thread_id", threadID).Logger()
-	resp, err := m.Client.ExecuteTasks(log.WithContext(m.Main.Bridge.BackgroundCtx), &socket.CreateThreadTask{
-		ThreadFBID: threadID,
-		SyncGroup:  1,
+	if err := m.requestThreadInfo(log.WithContext(m.Main.Bridge.BackgroundCtx), threadID); err != nil {
+		log.Err(err).Msg("Failed to request thread info")
+	}
+}
+
+func (m *MetaClient) requestThreadInfo(ctx context.Context, threadID int64) error {
+	resp, err := m.Client.ExecuteTasks(ctx, &socket.CreateThreadTask{
+		ThreadFBID:                threadID,
+		ForceUpsert:               0,
+		UseOpenMessengerTransport: 0,
+		SyncGroup:                 1,
+		MetadataOnly:              0,
+		PreviewOnly:               0,
 	})
 	if err != nil {
-		log.Err(err).Msg("Failed to request thread info")
-		return
+		return err
 	}
-	log.Trace().Any("response", resp).Msg("Requested thread info")
+	zerolog.Ctx(ctx).Trace().Any("response", resp).Msg("Requested full thread info")
+	return nil
 }
 
 var _ bridgev2.UserBlockingNetworkAPI = (*MetaClient)(nil)

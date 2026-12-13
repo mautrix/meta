@@ -842,7 +842,7 @@ func adminStatusPowerLevel(current int, isAdmin bool) int {
 	} else if current == powerGroupModerator {
 		return current
 	}
-	return powerDefault
+	return powerGroupDefault
 }
 
 func (m *MetaClient) handleUpdateAdminStatus(tk handlerParams, evt *table.LSUpdateThreadParticipantAdminStatus) bridgev2.RemoteEvent {
