@@ -385,6 +385,15 @@ type Browser struct {
 	ActionRPCCount      uint64
 }
 
+func (b *Browser) trimScreenHistory() {
+	for i := len(b.screenHistory) - 1; i >= 0; i-- {
+		if b.screenHistory[i].page == b.CurrentPage {
+			b.screenHistory = b.screenHistory[:i+1]
+			return
+		}
+	}
+}
+
 func (b *Browser) passwordResetRequiredError() error {
 	if !b.PasswordResetRequested || b.State == StateSuccess {
 		return nil
@@ -978,6 +987,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				return err
 			}
 
+			b.trimScreenHistory()
 			b.PreviousPage = b.CurrentPage
 			b.PreviousPageState = b.State
 			b.CurrentPage = page
@@ -1075,8 +1085,9 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			return nil
 		},
 		UnwindToScreen: func(ctx context.Context, tag string) error {
+			b.trimScreenHistory()
 			idx := -1
-			for j := len(b.screenHistory) - 2; j >= 0; j-- {
+			for j := len(b.screenHistory) - 1; j >= 0; j-- {
 				if b.screenHistory[j].tag == tag {
 					idx = j
 					break
@@ -1084,6 +1095,9 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			}
 			if idx < 0 {
 				return fmt.Errorf("can't unwind to screen %s that isn't in page history", tag)
+			}
+			if b.screenHistory[idx].page == b.CurrentPage {
+				return nil
 			}
 			zerolog.Ctx(ctx).Debug().
 				Str("state", string(b.State)).
