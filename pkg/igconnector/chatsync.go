@@ -88,6 +88,9 @@ func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slide
 		if ctx.Err() != nil {
 			return
 		}
+		if resyncSince != nil {
+			ic.checkMailboxWebPushStale(ctx, mailbox, *resyncSince)
+		}
 		edges := mailbox.ThreadsByFolder.Edges
 		if resyncSince != nil && !backfilling && !ic.Main.Bridge.Background &&
 			mailbox.ThreadsByFolder.PageInfo.HasNextPage && len(edges) > 0 &&
