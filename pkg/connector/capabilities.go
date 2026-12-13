@@ -57,7 +57,7 @@ func (m *MetaConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (m *MetaConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 23
+	return 1, 24
 }
 
 const MaxTextLength = 20000
@@ -72,7 +72,7 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 func capID() string {
-	base := "fi.mau.meta.capabilities.2026_12_08"
+	base := "fi.mau.meta.capabilities.2026_12_13"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
@@ -202,6 +202,7 @@ func initCaps() {
 	metaCapsWithE2EGroup.MemberActions = map[event.MemberAction]event.CapabilitySupportLevel{
 		event.MemberActionInvite: event.CapLevelFullySupported,
 		event.MemberActionKick:   event.CapLevelFullySupported,
+		event.MemberActionLeave:  event.CapLevelFullySupported,
 	}
 	metaCapsWithE2E.State = event.StateFeatureMap{
 		event.StateBeeperDisappearingTimer.Type: {Level: event.CapLevelFullySupported},
