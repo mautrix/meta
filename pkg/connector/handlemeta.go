@@ -90,10 +90,9 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		}
 		m.parseAndQueueTable(ctx, evt, false)
 	case *messagix.NativeMailboxCursorEvent:
-		m.LoginMeta.NativeMailboxCursor = evt.Cursor
-		m.LoginMeta.NativeMailboxSentinel = evt.Sentinel
-		if err := m.UserLogin.Save(ctx); err != nil {
-			log.Err(err).Msg("Failed to save native mailbox cursor")
+		m.nativeMailboxCursor.Store(evt)
+		if evt.Cursor == "" {
+			m.saveNativeMailboxCursor(ctx, true)
 		}
 	case *messagix.ConnectedEvent:
 		log.Debug().Msg("Initial connect to Meta socket completed")
@@ -237,6 +236,7 @@ func (m *MetaClient) handleTableLoop(ctx context.Context) {
 		m.handleParsedTable(ctx, evt.IsInitial, evt.Table, evt.Events)
 		if m.unhandledTables.Load() == 0 {
 			m.saveConnectionState(ctx, nil)
+			m.saveNativeMailboxCursor(ctx, false)
 		}
 		m.notifyBackgroundConnAboutEvent(false)
 	}
