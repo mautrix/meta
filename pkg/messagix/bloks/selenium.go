@@ -345,6 +345,12 @@ type BrowserConfig struct {
 	AttestationKey   *ecdsa.PrivateKey
 }
 
+type browserScreen struct {
+	tag   string
+	page  *BloksBundle
+	state BrowserState
+}
+
 type Browser struct {
 	State         BrowserState
 	PreviousState BrowserState
@@ -352,6 +358,7 @@ type Browser struct {
 	CurrentPage       *BloksBundle
 	PreviousPage      *BloksBundle
 	PreviousPageState BrowserState
+	screenHistory     []browserScreen
 
 	Config  *BrowserConfig
 	Bridge  *InterpBridge
@@ -867,7 +874,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			}
 			return action, nil
 		},
-		DisplayNewScreen: func(ctx context.Context, name string, page *BloksBundle) error {
+		DisplayNewScreen: func(ctx context.Context, name, tag string, page *BloksBundle) error {
 			log := zerolog.Ctx(ctx)
 			log.Debug().Str("state", string(b.State)).Str("screen", name).Msg("Displaying new screen from Bloks")
 			newState := StateUnknown
@@ -975,6 +982,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			b.PreviousPageState = b.State
 			b.CurrentPage = page
 			b.State = newState
+			b.screenHistory = append(b.screenHistory, browserScreen{tag: tag, page: page, state: newState})
 			b.PageTransitionCount += 1
 			b.AuthCodeEntryChosen = false
 			return nil
@@ -1064,6 +1072,31 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Msg("Popping native Bloks screen")
 			b.CurrentPage, b.PreviousPage = b.PreviousPage, b.CurrentPage
 			b.State, b.PreviousPageState = b.PreviousPageState, b.State
+			return nil
+		},
+		UnwindToScreen: func(ctx context.Context, tag string) error {
+			idx := -1
+			for j := len(b.screenHistory) - 2; j >= 0; j-- {
+				if b.screenHistory[j].tag == tag {
+					idx = j
+					break
+				}
+			}
+			if idx < 0 {
+				return fmt.Errorf("can't unwind to screen %s that isn't in page history", tag)
+			}
+			zerolog.Ctx(ctx).Debug().
+				Str("state", string(b.State)).
+				Str("tag", tag).
+				Str("new_state", string(b.screenHistory[idx].state)).
+				Msg("Unwinding to native Bloks screen")
+			b.CurrentPage, b.State = b.screenHistory[idx].page, b.screenHistory[idx].state
+			b.PreviousPage, b.PreviousPageState = nil, StateUnknown
+			if idx > 0 {
+				b.PreviousPage, b.PreviousPageState = b.screenHistory[idx-1].page, b.screenHistory[idx-1].state
+			}
+			b.screenHistory = b.screenHistory[:idx+1]
+			b.PageTransitionCount += 1
 			return nil
 		},
 		HandleVariableChange: func(ctx context.Context, name string, value *BloksScriptLiteral) error {
@@ -1368,7 +1401,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if err != nil {
 			return nil, fmt.Errorf("rpc %s: %w", rpc, err)
 		}
-		if err = b.Bridge.DisplayNewScreen(ctx, rpc, page); err != nil {
+		if err = b.Bridge.DisplayNewScreen(ctx, rpc, "", page); err != nil {
 			return nil, fmt.Errorf("displaying initial Instagram login screen: %w", err)
 		}
 
