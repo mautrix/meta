@@ -476,6 +476,7 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 
 	// Handle events that are merged into thread resyncs before dispatching the resyncs
 	collectPortalEvents(params, tbl.LSAddParticipantIdToGroupThread, m.handleAddParticipant, &innerQueue)
+	collectPortalEvents(params, tbl.LSUpdateThreadParticipantAdminStatus, m.handleUpdateAdminStatus, &innerQueue)
 	collectPortalEvents(params, tbl.LSUpdateThreadMuteSetting, m.handleUpdateMuteSetting, &innerQueue)
 	collectPortalEvents(params, tbl.LSMoveThreadToE2EECutoverFolder, m.handleMoveThreadToE2EE, &innerQueue)
 	upsert, insert := tbl.WrapMessages()
@@ -833,6 +834,32 @@ func (m *MetaClient) handleAddParticipant(tk handlerParams, evt *table.LSAddPart
 			MemberMap: memberMap,
 		},
 	}, "LSAddParticipantIdToGroupThread")
+}
+
+func (m *MetaClient) handleUpdateAdminStatus(tk handlerParams, evt *table.LSUpdateThreadParticipantAdminStatus) bridgev2.RemoteEvent {
+	power := powerDefault
+	if evt.IsAdmin {
+		power = powerGroupAdmin
+	}
+	if tk.Sync != nil {
+		if member, ok := tk.Sync.Members[evt.ContactId]; ok {
+			member.PowerLevel = &power
+			tk.Sync.Members[evt.ContactId] = member
+			return nil
+		}
+	}
+	memberMap := make(bridgev2.ChatMemberMap, 1)
+	memberMap.Add(bridgev2.ChatMember{
+		EventSender:    m.makeEventSender(evt.ContactId),
+		Membership:     event.MembershipJoin,
+		PrevMembership: event.MembershipJoin,
+		PowerLevel:     &power,
+	})
+	return m.wrapChatInfoChange(tk.ID, evt.ContactId, tk.AdminMessageSender, tk.Type, &bridgev2.ChatInfoChange{
+		MemberChanges: &bridgev2.ChatMemberList{
+			MemberMap: memberMap,
+		},
+	}, "LSUpdateThreadParticipantAdminStatus")
 }
 
 func (m *MetaClient) handleSelfLeaveThread(tk handlerParams, evt *table.LSRemoveParticipantFromThread) bridgev2.RemoteEvent {

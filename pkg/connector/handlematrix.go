@@ -1002,6 +1002,67 @@ func (m *MetaClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.M
 	return &bridgev2.MatrixMembershipResult{}, nil
 }
 
+var _ bridgev2.PowerLevelHandlingNetworkAPI = (*MetaClient)(nil)
+
+func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (bool, error) {
+	if !m.LoginMeta.Platform.IsMessenger() || msg.Portal.Metadata.(*metaid.PortalMetadata).ThreadType != table.GROUP_THREAD {
+		return false, bridgev2.ErrPowerLevelsNotSupported
+	}
+	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
+	var tasks []socket.Task
+	for _, change := range msg.Users {
+		wasAdmin, isAdmin := change.OrigLevel >= powerAdmin, change.NewLevel >= powerAdmin
+		if wasAdmin == isAdmin {
+			continue
+		}
+		var contactID int64
+		switch target := change.Target.(type) {
+		case *bridgev2.Ghost:
+			contactID = metaid.ParseUserID(target.ID)
+		case *bridgev2.UserLogin:
+			contactID = metaid.ParseUserLoginID(target.ID)
+		}
+		if contactID == 0 {
+			continue
+		}
+		task := &socket.UpdateAdminTask{
+			ThreadKey: threadID,
+			ContactID: contactID,
+		}
+		if isAdmin {
+			task.IsAdmin = 1
+		}
+		tasks = append(tasks, task)
+	}
+	if len(tasks) == 0 {
+		return false, nil
+	}
+	for _, task := range tasks {
+		resp, err := m.Client.ExecuteTasks(ctx, task)
+		if err == nil && len(resp.LSIssueNewError) > 0 {
+			err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
+		}
+		if err != nil {
+			go m.resyncFBThread(threadID)
+			return false, wrapMetaError(err)
+		}
+	}
+	return true, nil
+}
+
+func (m *MetaClient) resyncFBThread(threadID int64) {
+	log := m.UserLogin.Log.With().Str("action", "resync thread").Int64("thread_id", threadID).Logger()
+	resp, err := m.Client.ExecuteTasks(log.WithContext(m.Main.Bridge.BackgroundCtx), &socket.CreateThreadTask{
+		ThreadFBID: threadID,
+		SyncGroup:  1,
+	})
+	if err != nil {
+		log.Err(err).Msg("Failed to request thread info")
+		return
+	}
+	log.Trace().Any("response", resp).Msg("Requested thread info")
+}
+
 var _ bridgev2.UserBlockingNetworkAPI = (*MetaClient)(nil)
 
 func (m *MetaClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {
