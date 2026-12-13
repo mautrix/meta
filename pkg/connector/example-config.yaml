@@ -45,3 +45,21 @@ thread_backfill:
   batch_count: -1
   # Delay between fetching each batch of threads (to avoid rate limiting)
   batch_delay: 2s
+
+# Fetch old messages when a portal room is created, for homeservers without batch sending.
+#
+# Old messages are normally bridged afterwards by the backfill queue, which only works on servers
+# that can insert events into the past. On other servers this option makes the initial backfill of
+# a new room page backwards through the chat history instead, including the encrypted archive and
+# the unencrypted history of chats that were migrated to end-to-end encryption.
+# The total is still limited by backfill -> max_initial_messages.
+history_on_create:
+  # Has no effect if the homeserver supports batch sending.
+  enabled: false
+  # Number of messages to request per page.
+  batch_size: 100
+  # Delay between pages (to avoid rate limiting)
+  batch_delay: 1s
+  # Maximum number of rooms fetching their history at the same time (0 for no limit). Matters
+  # when a login syncs its whole chat list and many rooms are created at once.
+  max_parallel: 1
