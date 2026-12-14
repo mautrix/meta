@@ -425,6 +425,41 @@ func findTreePropNode(
 	return nil, nil
 }
 
+func evalScreenTag(ctx context.Context, i *Interpreter, form *BloksScriptNode) string {
+	makeCall, ok := form.Content.(*BloksScriptFuncall)
+	if !ok || makeCall.Function != "bk.action.tree.Make" || len(makeCall.Args) < 1 || len(makeCall.Args)%2 != 1 {
+		return ""
+	}
+	treeID, err := evalAs[int64](ctx, i, &makeCall.Args[0], "tree.make")
+	if err != nil {
+		return ""
+	}
+	var tagAttr int64
+	switch treeID {
+	case 13647:
+		tagAttr = 40
+	case 13784:
+		tagAttr = 45
+	case 16237, 16338:
+		tagAttr = 38
+	default:
+		return ""
+	}
+	prop, err := findTreePropNode(ctx, i, form, tagAttr, "screen tag")
+	if err != nil || prop == nil {
+		return ""
+	}
+	if subCall, ok := prop.Content.(*BloksScriptFuncall); ok && subCall.Function == "bk.action.tree.Make" {
+		return ""
+	}
+	value, err := i.Evaluate(ctx, prop)
+	if err != nil || value == nil {
+		return ""
+	}
+	tag, _ := value.Value().(string)
+	return tag
+}
+
 func evalOptionalTreeStringProp(
 	ctx context.Context,
 	i *Interpreter,
@@ -1726,10 +1761,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		tag, err := evalOptionalTreeStringProp(ctx, i, &call.Args[0], 38, "opensyncscreen")
-		if err != nil {
-			return nil, err
-		}
+		tag := evalScreenTag(ctx, i, &call.Args[0])
 		bundle, err := evalAs[*BloksBundleRef](ctx, i, &call.Args[1], "opensyncscreen")
 		if err != nil {
 			return nil, err
@@ -1767,10 +1799,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		tag, err := evalOptionalTreeStringProp(ctx, i, &call.Args[0], 45, "pushscreen")
-		if err != nil {
-			return nil, err
-		}
+		tag := evalScreenTag(ctx, i, &call.Args[0])
 		params, err := evalAs[map[string]*BloksScriptLiteral](ctx, i, &call.Args[2], "pushscreen")
 		if err != nil {
 			return nil, err
