@@ -26,9 +26,9 @@ const (
 type mailboxResnapshotState struct {
 	sync.Mutex
 	session      uint64
-	active       bool
+	sessionCtx   context.Context
+	pending      bool
 	running      bool
-	pendingCtx   context.Context
 	timer        *time.Timer
 	timerGen     uint64
 	cancelRun    context.CancelFunc
@@ -49,14 +49,14 @@ func (st *mailboxResnapshotState) clearLocked() {
 		st.cancelRun()
 		st.cancelRun = nil
 	}
-	st.pendingCtx = nil
+	st.pending = false
 }
 
-func (st *mailboxResnapshotState) startSession() uint64 {
+func (st *mailboxResnapshotState) startSession(ctx context.Context) uint64 {
 	st.Lock()
 	defer st.Unlock()
 	st.session++
-	st.active = true
+	st.sessionCtx = ctx
 	st.clearLocked()
 	return st.session
 }
@@ -68,7 +68,7 @@ func (st *mailboxResnapshotState) stopSession(session uint64) {
 		return
 	}
 	st.session++
-	st.active = false
+	st.sessionCtx = nil
 	st.clearLocked()
 }
 
@@ -76,7 +76,7 @@ func (st *mailboxResnapshotState) stop() {
 	st.Lock()
 	defer st.Unlock()
 	st.session++
-	st.active = false
+	st.sessionCtx = nil
 	st.clearLocked()
 }
 
@@ -202,20 +202,21 @@ func (c *Client) scheduleMailboxResnapshotSession(ctx context.Context, session u
 }
 
 func (c *Client) scheduleMailboxResnapshotLocked(ctx context.Context) {
-	if !c.mailboxResnapshot.active || ctx.Err() != nil {
+	if c.mailboxResnapshot.sessionCtx == nil || c.mailboxResnapshot.sessionCtx.Err() != nil || ctx.Err() != nil {
 		return
 	}
-	wasPending := c.mailboxResnapshot.pendingCtx != nil
-	c.mailboxResnapshot.pendingCtx = ctx
-	if !wasPending && !c.mailboxResnapshot.running {
+	if c.mailboxResnapshot.pending {
+		return
+	}
+	c.mailboxResnapshot.pending = true
+	if !c.mailboxResnapshot.running {
 		c.armMailboxResnapshotLocked()
 	}
 }
 
 func (c *Client) armMailboxResnapshotLocked() {
-	ctx := c.mailboxResnapshot.pendingCtx
-	if !c.mailboxResnapshot.active || ctx == nil || ctx.Err() != nil {
-		c.mailboxResnapshot.pendingCtx = nil
+	if c.mailboxResnapshot.sessionCtx == nil || c.mailboxResnapshot.sessionCtx.Err() != nil {
+		c.mailboxResnapshot.pending = false
 		return
 	}
 	interval := max(mailboxResnapshotMinInterval, c.mailboxResnapshot.backoff)
@@ -229,13 +230,13 @@ func (c *Client) armMailboxResnapshotLocked() {
 
 func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.Lock()
-	if c.mailboxResnapshot.timerGen != gen || !c.mailboxResnapshot.active {
+	if c.mailboxResnapshot.timerGen != gen {
 		c.mailboxResnapshot.Unlock()
 		return
 	}
-	ctx := c.mailboxResnapshot.pendingCtx
+	ctx := c.mailboxResnapshot.sessionCtx
 	c.mailboxResnapshot.timer = nil
-	c.mailboxResnapshot.pendingCtx = nil
+	c.mailboxResnapshot.pending = false
 	if ctx == nil || ctx.Err() != nil {
 		c.mailboxResnapshot.Unlock()
 		return
@@ -284,13 +285,11 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 		c.mailboxResnapshot.last = time.Now()
 		if !snapshotOK && errors.Is(err, httpclient.ErrRateLimited) {
 			c.mailboxResnapshot.backoff = min(max(c.mailboxResnapshot.backoff*2, mailboxResnapshotInitialBackoff), mailboxResnapshotMaxBackoff)
-			if c.mailboxResnapshot.pendingCtx == nil {
-				c.mailboxResnapshot.pendingCtx = ctx
-			}
+			c.mailboxResnapshot.pending = true
 		}
 	}
 	backoff := c.mailboxResnapshot.backoff
-	if c.mailboxResnapshot.active && c.mailboxResnapshot.pendingCtx != nil {
+	if c.mailboxResnapshot.sessionCtx != nil && c.mailboxResnapshot.pending {
 		c.armMailboxResnapshotLocked()
 	}
 	c.mailboxResnapshot.Unlock()

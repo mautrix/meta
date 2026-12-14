@@ -290,7 +290,7 @@ func (c *Client) Connect(ctx context.Context) error {
 			}
 			c.canSendMessages.Clear() // In case we're reconnecting from a normal network error
 			connectStart := time.Now()
-			resnapshotSession := c.mailboxResnapshot.startSession()
+			resnapshotSession := c.mailboxResnapshot.startSession(ctx)
 			err := c.socket.Connect(ctx)
 			c.mailboxResnapshot.stopSession(resnapshotSession)
 			c.clearSocketSyncWaiters()
