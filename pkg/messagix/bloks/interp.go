@@ -19,6 +19,9 @@ import (
 
 type CheckpointError struct {
 	error
+	URL                         string
+	UID                         int64
+	StartInternalWebviewFromURL bool
 }
 
 type ToastError struct {
@@ -572,15 +575,15 @@ func InterpBindArgs(ctx context.Context, args ...any) context.Context {
 }
 
 type checkpointsFlowErrorData struct {
-	URL                         string `json:"url"`
-	FlowID                      int64  `json:"flow_id"`
-	UID                         int64  `json:"uid"`
-	ShowNativeCheckpoints       bool   `json:"show_native_checkpoints"`
-	StartInternalWebviewFromURL bool   `json:"start_internal_webview_from_url"`
+	URL                         string      `json:"url"`
+	FlowID                      json.Number `json:"flow_id"`
+	UID                         json.Number `json:"uid"`
+	ShowNativeCheckpoints       bool        `json:"show_native_checkpoints"`
+	StartInternalWebviewFromURL bool        `json:"start_internal_webview_from_url"`
 }
 
 type checkpointsFlowError struct {
-	UID              int64                    `json:"uid"`
+	UID              json.Number              `json:"uid"`
 	Code             int                      `json:"code"`
 	Message          any                      `json:"message"`
 	ErrorUserTitle   string                   `json:"error_user_title"`
@@ -1866,7 +1869,16 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		return nil, CheckpointError{fmt.Errorf("%s: %s", flow.Error.ErrorUserTitle, flow.Error.ErrorUserMessage)}
+		uid, _ := flow.Error.ErrorData.UID.Int64()
+		if uid == 0 {
+			uid, _ = flow.Error.UID.Int64()
+		}
+		return nil, CheckpointError{
+			error:                       fmt.Errorf("%s: %s", flow.Error.ErrorUserTitle, flow.Error.ErrorUserMessage),
+			URL:                         flow.Error.ErrorData.URL,
+			UID:                         uid,
+			StartInternalWebviewFromURL: flow.Error.ErrorData.StartInternalWebviewFromURL,
+		}
 	case "ig.action.cdsdialog.OpenDialog":
 		if len(call.Args) < 1 {
 			return nil, fmt.Errorf("instagram dialog has no model argument")
