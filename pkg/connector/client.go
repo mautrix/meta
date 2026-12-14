@@ -191,6 +191,7 @@ func (m *MetaClient) connect(ctx context.Context) {
 const (
 	MaxConnectRetries          = 10
 	MaxInboxServerErrorRetries = 16
+	MaxRateLimitConnectRetries = 16
 	MaxConnectRetryDelay       = time.Hour
 )
 
@@ -209,6 +210,9 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 			StateEvent: status.StateBadCredentials,
 			Error:      MetaNoNativeSession,
 		})
+		return
+	}
+	if retryCtx.Err() != nil {
 		return
 	}
 	m.ensureMessagixClient()
@@ -248,7 +252,10 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 	} else {
 		zerolog.Ctx(ctx).Debug().Msg("No saved reconnection state")
 	}
-	if !cli.GetHTTP().UpdateProxy(ctx, "connect") {
+	if !cli.GetHTTP().UpdateProxy(retryCtx, "connect") {
+		if retryCtx.Err() != nil {
+			return
+		}
 		m.UserLogin.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateUnknownError,
 			Error:      MetaProxyUpdateFail,
@@ -257,8 +264,12 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 	}
 	m.initialTableHandled.Store(false)
 	m.permanentErrored.Store(false)
-	currentUser, initialTable, err := cli.LoadMessagesPage(ctx)
+	currentUser, initialTable, err := cli.LoadMessagesPage(retryCtx)
 	if err != nil {
+		if retryCtx.Err() != nil {
+			zerolog.Ctx(ctx).Err(retryCtx.Err()).Msg("Connection cancelled during load")
+			return
+		}
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to load messages page")
 		if stopPeriodicReconnect := m.stopPeriodicReconnect.Swap(nil); stopPeriodicReconnect != nil {
 			(*stopPeriodicReconnect)()
@@ -314,6 +325,21 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				UserAction: status.UserActionRestart,
 				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
 			})
+		} else if errors.Is(err, httpclient.ErrRateLimited) {
+			stateEvt := status.StateUnknownError
+			if attempts < MaxRateLimitConnectRetries {
+				stateEvt = status.StateTransientDisconnect
+			}
+			m.UserLogin.BridgeState.Send(status.BridgeState{
+				StateEvent: stateEvt,
+				Error:      MetaConnectError,
+				Info: map[string]any{
+					"go_error": err.Error(),
+				},
+			})
+			if stateEvt == status.StateTransientDisconnect {
+				m.connectWithRetry(retryCtx, ctx, attempts+1)
+			}
 		} else if lsErr := (&types.ErrorResponse{}); errors.As(err, &lsErr) {
 			stateEvt := status.StateUnknownError
 			if lsErr.ErrorCode == 1357053 {
@@ -332,12 +358,18 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				m.connectWithRetry(retryCtx, ctx, attempts+1)
 			}
 		} else if gqlErr := (&types.GraphQLError{}); errors.As(err, &gqlErr) {
-			// TODO determine if this should retry
+			stateEvt := status.StateUnknownError
+			if gqlErr.IsTransient && attempts < MaxConnectRetries {
+				stateEvt = status.StateTransientDisconnect
+			}
 			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent: status.StateUnknownError,
+				StateEvent: stateEvt,
 				Error:      MetaGraphQLError,
 				Message:    gqlErr.Message,
 			})
+			if stateEvt == status.StateTransientDisconnect {
+				m.connectWithRetry(retryCtx, ctx, attempts+1)
+			}
 		} else if m.LoginMeta.Platform.IsMessengerLite() && errors.Is(err, httpclient.ErrPageInternalServerError) && attempts < MaxInboxServerErrorRetries {
 			m.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,

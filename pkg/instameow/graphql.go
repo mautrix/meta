@@ -232,20 +232,6 @@ func (c *Client) checkAccountNotice(ctx context.Context) {
 	}
 }
 
-const graphQLErrorCodeRateLimited = 1675004
-
-func isGraphQLRateLimitError(resp *types.ErrorResponse) bool {
-	if resp.ErrorCode == graphQLErrorCodeRateLimited {
-		return true
-	}
-	for _, gqlErr := range resp.Errors {
-		if gqlErr != nil && gqlErr.Code == graphQLErrorCodeRateLimited {
-			return true
-		}
-	}
-	return false
-}
-
 func makeGraphQLRequest[T any](ctx context.Context, c *Client, name string, req any, allowReload bool) (resp T, err error) {
 	if c == nil {
 		err = ErrClientIsNil
@@ -263,7 +249,8 @@ func makeGraphQLRequest[T any](ctx context.Context, c *Client, name string, req 
 		err = fmt.Errorf("failed to unmarshal %T: %w", resp, err)
 		return
 	}
-	if wrappedResp.AsError() != nil {
+	err = wrappedResp.AsError()
+	if err != nil {
 		zerolog.Ctx(ctx).Warn().
 			Str("graphql_method", name).
 			Int("error_code", wrappedResp.ErrorCode).
@@ -275,7 +262,7 @@ func makeGraphQLRequest[T any](ctx context.Context, c *Client, name string, req 
 	if allowReload && wrappedResp.ErrorCode == types.ErrContentUnavailable.ErrorCode {
 		c.checkAccountNotice(ctx)
 	} else if allowReload && wrappedResp.ErrorCode == types.ErrPleaseReloadPage.ErrorCode {
-		zerolog.Ctx(ctx).Warn().Err(wrappedResp.AsError()).
+		zerolog.Ctx(ctx).Warn().Err(err).
 			Msg("Got please reload page error, reloading index and retrying")
 		didReload, reloadErr := c.ReloadIndex(context.WithoutCancel(ctx))
 		if reloadErr != nil {
@@ -287,8 +274,7 @@ func makeGraphQLRequest[T any](ctx context.Context, c *Client, name string, req 
 			zerolog.Ctx(ctx).Debug().Msg("Didn't reload index, not retrying GraphQL request")
 		}
 	}
-	err = wrappedResp.AsError()
-	if err != nil && isGraphQLRateLimitError(&wrappedResp.ErrorResponse) {
+	if err != nil && wrappedResp.IsRateLimited() {
 		err = fmt.Errorf("%w: %w", httpclient.ErrRateLimited, err)
 	}
 	return wrappedResp.Data, err
