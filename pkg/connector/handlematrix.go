@@ -858,6 +858,41 @@ func (m *MetaClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *
 	return wrapMetaError(err)
 }
 
+var _ bridgev2.MuteHandlingNetworkAPI = (*MetaClient)(nil)
+
+func (m *MetaClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) error {
+	portalMeta := msg.Portal.Metadata.(*metaid.PortalMetadata)
+	threadKey := metaid.ParseFBPortalID(msg.Portal.ID)
+	syncGroup := int64(1)
+	if portalMeta.ThreadType.IsWhatsApp() {
+		if portalMeta.FBThreadKey == 0 {
+			return fmt.Errorf("encrypted chat has no Messenger thread key")
+		}
+		threadKey = portalMeta.FBThreadKey
+		syncGroup = 95
+	}
+	var muteExpireTimeMS int64
+	if mutedUntil := msg.Content.GetMutedUntilTime(); mutedUntil == event.MutedForever {
+		muteExpireTimeMS = -1
+	} else if mutedUntil.After(time.Now()) {
+		muteExpireTimeMS = mutedUntil.UnixMilli()
+	}
+	resp, err := m.Client.ExecuteTasks(ctx, &socket.MuteThreadTask{
+		ThreadKey:        threadKey,
+		MuteExpireTimeMS: muteExpireTimeMS,
+		SyncGroup:        syncGroup,
+	}, &socket.MuteCallsFromThreadTask{
+		ThreadKey:             threadKey,
+		MuteCallsExpireTimeMS: muteExpireTimeMS,
+		RequestID:             uuid.NewString(),
+		SyncGroup:             syncGroup,
+	})
+	if err == nil && len(resp.LSIssueNewError) > 0 {
+		err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
+	}
+	return wrapMetaError(err)
+}
+
 func (m *MetaClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.MatrixRoomName) (bool, error) {
 	if msg.Portal.RoomType == database.RoomTypeDM {
 		return false, fmt.Errorf("renaming not supported in DMs")

@@ -254,6 +254,22 @@ func (t *MuteThreadTask) Create() (any, string) {
 	return t, strconv.FormatInt(t.ThreadKey, 10)
 }
 
+type MuteCallsFromThreadTask struct {
+	ThreadKey             int64  `json:"thread_key"`
+	MailboxType           int64  `json:"mailbox_type"`
+	MuteCallsExpireTimeMS int64  `json:"mute_calls_expire_time_ms"`
+	RequestID             string `json:"request_id"`
+	SyncGroup             int64  `json:"sync_group"`
+}
+
+func (t *MuteCallsFromThreadTask) GetLabel() string {
+	return TaskLabels["MuteCallsFromThreadTask"]
+}
+
+func (t *MuteCallsFromThreadTask) Create() (any, string) {
+	return t, strconv.FormatInt(t.ThreadKey, 10)
+}
+
 type RenameThreadTask struct {
 	ThreadKey  int64  `json:"thread_key"`
 	ThreadName string `json:"thread_name"`
