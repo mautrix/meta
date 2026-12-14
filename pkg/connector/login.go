@@ -146,8 +146,9 @@ func cookieListToFields(cookies []cookies.MetaCookieName, domain string) []bridg
 }
 
 const facebookCookiesWaitForURLPattern = `^https://www\.facebook\.com/(?:messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
+const facebookCheckpointWaitForURLPattern = `^https://(?:www|web|m)\.facebook\.com/(?:home\.php|messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
 
-var facebookCookiesWaitForURLRegexp = regexp.MustCompile(facebookCookiesWaitForURLPattern)
+var facebookCheckpointWaitForURLRegexp = regexp.MustCompile(facebookCheckpointWaitForURLPattern)
 
 func isAllowedFacebookCheckpointURL(rawURL string) bool {
 	parsed, err := url.Parse(rawURL)
@@ -163,7 +164,7 @@ func isAllowedFacebookCheckpointURL(rawURL string) bool {
 	if parsed.Path == "" || parsed.Path == "/" {
 		return false
 	}
-	return !facebookCookiesWaitForURLRegexp.MatchString(rawURL)
+	return !facebookCheckpointWaitForURLRegexp.MatchString(rawURL)
 }
 
 func facebookWebviewCookies(c *cookies.Cookies) []bridgev2.LoginCookie {
@@ -193,6 +194,7 @@ func facebookWebviewCookies(c *cookies.Cookies) []bridgev2.LoginCookie {
 func facebookCheckpointCookieStep(checkpointURL string, initialCookies []bridgev2.LoginCookie) *bridgev2.LoginStep {
 	step := facebookCookieStep(LoginStepIDCheckpointCookies, msgStepCheckpointCookiesInstructions.Message())
 	step.CookiesParams.URL = checkpointURL
+	step.CookiesParams.WaitForURLPattern = facebookCheckpointWaitForURLPattern
 	step.CookiesParams.InitialCookies = initialCookies
 	return step
 }
