@@ -49,13 +49,14 @@ type InterpBridge struct {
 	DeleteSecureNonce      func(ctx context.Context, nonceType, userID string)
 	DoPageRPC              func(ctx context.Context, name string, params map[string]string) (*BloksBundle, error)
 	DoActionRPC            func(ctx context.Context, name string, params map[string]string) (*BloksScriptNode, error)
-	DisplayNewScreen       func(context.Context, string, *BloksBundle) error
+	DisplayNewScreen       func(ctx context.Context, name, tag string, page *BloksBundle) error
 	HandleLoginResponse    func(ctx context.Context, data string) error
 	StartTimer             func(name string, interval time.Duration, callback func(context.Context) error) error
 	CancelTimer            func(name string) error
 	OpenURL                func(url string) error
 	OpenDialog             func(context.Context, *BloksDialog) error
 	PopScreen              func(context.Context, string) error
+	UnwindToScreen         func(ctx context.Context, tag string) error
 	HandleVariableChange   func(ctx context.Context, name string, value *BloksScriptLiteral) error
 
 	ShowLoggedInResetPassword func(ctx context.Context) error
@@ -203,7 +204,7 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 		}
 	}
 	if br.DisplayNewScreen == nil {
-		br.DisplayNewScreen = func(ctx context.Context, name string, bb *BloksBundle) error {
+		br.DisplayNewScreen = func(ctx context.Context, name, tag string, bb *BloksBundle) error {
 			return fmt.Errorf("unhandled new screen %s", name)
 		}
 	}
@@ -235,6 +236,11 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 	if br.PopScreen == nil {
 		br.PopScreen = func(context.Context, string) error {
 			return fmt.Errorf("unhandled screen pop")
+		}
+	}
+	if br.UnwindToScreen == nil {
+		br.UnwindToScreen = func(_ context.Context, tag string) error {
+			return fmt.Errorf("unhandled screen unwind to %s", tag)
 		}
 	}
 	if br.HandleVariableChange == nil {
@@ -1720,11 +1726,15 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
+		tag, err := evalOptionalTreeStringProp(ctx, i, &call.Args[0], 38, "opensyncscreen")
+		if err != nil {
+			return nil, err
+		}
 		bundle, err := evalAs[*BloksBundleRef](ctx, i, &call.Args[1], "opensyncscreen")
 		if err != nil {
 			return nil, err
 		}
-		err = i.Bridge.DisplayNewScreen(ctx, name, bundle.Bundle)
+		err = i.Bridge.DisplayNewScreen(ctx, name, tag, bundle.Bundle)
 		if err != nil {
 			return nil, err
 		}
@@ -1757,6 +1767,10 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
+		tag, err := evalOptionalTreeStringProp(ctx, i, &call.Args[0], 45, "pushscreen")
+		if err != nil {
+			return nil, err
+		}
 		params, err := evalAs[map[string]*BloksScriptLiteral](ctx, i, &call.Args[2], "pushscreen")
 		if err != nil {
 			return nil, err
@@ -1773,7 +1787,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		err = i.Bridge.DisplayNewScreen(ctx, name, page)
+		err = i.Bridge.DisplayNewScreen(ctx, name, tag, page)
 		if err != nil {
 			return nil, err
 		}
@@ -1903,6 +1917,18 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			style = "default"
 		}
 		if err = i.Bridge.PopScreen(ctx, style); err != nil {
+			return nil, err
+		}
+		return BloksNothing, nil
+	case "bk.action.cds.UnwindToScreen":
+		if len(call.Args) < 1 {
+			return nil, fmt.Errorf("unwind to screen has no screen id argument")
+		}
+		tag, err := evalAs[string](ctx, i, &call.Args[0], "unwind to screen")
+		if err != nil {
+			return nil, err
+		}
+		if err = i.Bridge.UnwindToScreen(ctx, tag); err != nil {
 			return nil, err
 		}
 		return BloksNothing, nil
