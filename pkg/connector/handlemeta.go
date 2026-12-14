@@ -89,6 +89,11 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			log.Debug().Any("message_range", rng).Msg("Message range in publish response")
 		}
 		m.parseAndQueueTable(ctx, evt, false)
+	case *messagix.NativeMailboxCursorEvent:
+		m.nativeMailboxCursor.Store(evt)
+		if evt.Cursor == "" {
+			m.saveNativeMailboxCursor(ctx, true)
+		}
 	case *messagix.ConnectedEvent:
 		log.Debug().Msg("Initial connect to Meta socket completed")
 		m.permanentErrored.Store(false)
@@ -231,6 +236,7 @@ func (m *MetaClient) handleTableLoop(ctx context.Context) {
 		m.handleParsedTable(ctx, evt.IsInitial, evt.Table, evt.Events)
 		if m.unhandledTables.Load() == 0 {
 			m.saveConnectionState(ctx, nil)
+			m.saveNativeMailboxCursor(ctx, false)
 		}
 		m.notifyBackgroundConnAboutEvent(false)
 	}
