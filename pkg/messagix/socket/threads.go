@@ -270,7 +270,7 @@ func (t *RenameThreadTask) Create() (any, string) {
 
 type SetThreadImageTask struct {
 	ThreadKey int64 `json:"thread_key"`
-	ImageID   int64 `json:"image_id"`
+	ImageID   int64 `json:"image_id,omitempty"`
 	SyncGroup int64 `json:"sync_group"` // 1
 }
 

@@ -905,10 +905,7 @@ func (m *MetaClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.M
 	}
 	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
 	var imageID int64
-	if msg.Content.URL == "" {
-		// TODO: handle removing avatar. Messenger web doesn't have a remove option?
-		return false, fmt.Errorf("removing avatar not implemented")
-	} else {
+	if msg.Content.URL != "" {
 		var err error
 		imageID, err = mediadl.ReuploadFileToMeta(ctx, m.Client.GetHTTP(), m.Client.MessengerLite.GetNativeSession(), msg.Portal, &event.MessageEventContent{
 			MsgType:  event.MsgImage,
@@ -923,11 +920,14 @@ func (m *MetaClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.M
 			return false, fmt.Errorf("no image ID received from upload")
 		}
 	}
-	_, err := m.Client.ExecuteTasks(ctx, &socket.SetThreadImageTask{
+	resp, err := m.Client.ExecuteTasks(ctx, &socket.SetThreadImageTask{
 		ThreadKey: threadID,
 		ImageID:   imageID,
 		SyncGroup: 1,
 	})
+	if err == nil && len(resp.LSIssueNewError) > 0 {
+		err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
+	}
 	if err != nil {
 		return false, wrapMetaError(err)
 	}
