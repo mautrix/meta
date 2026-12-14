@@ -312,6 +312,7 @@ func (t *UpdateAdminTask) Create() (any, string) {
 type RemoveParticipantTask struct {
 	ThreadID  int64 `json:"thread_id"`
 	ContactID int64 `json:"contact_id"`
+	SyncGroup int64 `json:"sync_group"`
 }
 
 func (t *RemoveParticipantTask) GetLabel() string {
