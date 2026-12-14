@@ -462,6 +462,14 @@ func (db *MetaDB) GetIGChatForFBID(ctx context.Context, fbid int64, login networ
 	return
 }
 
+func (db *MetaDB) GetIGThreadForFBID(ctx context.Context, fbid int64, login networkid.UserLoginID) (igid string, err error) {
+	err = db.QueryRow(ctx, "SELECT igid FROM meta_instagram_thread_id WHERE fbid = $1 AND login = $2 AND bridge_id = $3", fbid, login, db.BridgeID).Scan(&igid)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return
+}
+
 func (db *MetaDB) GetFBIDForIGThread(ctx context.Context, igid string, login networkid.UserLoginID) (fbid int64, err error) {
 	var ok bool
 	fbid, ok = db.igThreadMap.Get(keyWithLogin{igid, login})
