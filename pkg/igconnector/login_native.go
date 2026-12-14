@@ -317,6 +317,10 @@ func (m *MetaNativeLogin) SubmitUserInput(
 				), nil
 			} else if errors.Is(err, instameow.ErrInstagramWebCheckpointUnsupported) {
 				return nil, errInstagramWebCheckpointUnsupported
+			} else if errors.Is(err, instameow.ErrInstagramPasskeyRequired) {
+				return nil, errInstagramPasskeyRequired
+			} else if errors.Is(err, instameow.ErrInstagramWebCheckpointCAPTCHA) {
+				return nil, errInstagramWebCheckpointCAPTCHA
 			} else if errors.Is(err, instameow.ErrInstagramWebTwoFactorCodeResent) {
 				return instagramWebTwoFactorStep(
 					m.webTwoFactor,
@@ -525,7 +529,7 @@ func (m *MetaNativeLogin) instagramWebChallengeStep(challengeURL string) (*bridg
 		switch strings.Trim(parsed.Path, "/") {
 		case "accounts/update_risky_contactpoint":
 			return nil, errInstagramRiskyContactPoint
-		case "auth_platform/no_challenge":
+		case "auth_platform/no_challenge", "auth_platform/lrr_limbo":
 			return nil, errInstagramNoChallenge
 		case "auth_platform/reset_password":
 			return nil, errInstagramPasswordReset
