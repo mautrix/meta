@@ -1052,11 +1052,11 @@ func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.
 	}
 	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
 	tasks := make([]socket.Task, 0, len(msg.Users))
-	for userID, change := range msg.Users {
+	for _, change := range msg.Users {
 		wasAdmin := change.OrigLevel >= powerGroupAdmin
 		isAdmin := change.NewIsSet && change.NewLevel >= powerGroupModerator
 		if wasAdmin == isAdmin {
-			return false, fmt.Errorf("%w (%s: %d -> %d)", ErrUnsupportedPowerLevelChange, userID, change.OrigLevel, change.NewLevel)
+			return false, ErrUnsupportedPowerLevelChange
 		}
 		var contactID int64
 		switch target := change.Target.(type) {
@@ -1066,7 +1066,7 @@ func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.
 			contactID = metaid.ParseUserLoginID(target.ID)
 		}
 		if contactID == 0 {
-			return false, fmt.Errorf("%w: unknown target %s", ErrUnsupportedPowerLevelChange, userID)
+			return false, ErrUnsupportedPowerLevelChange
 		}
 		task := &socket.UpdateAdminTask{
 			ThreadKey: threadID,
