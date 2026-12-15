@@ -96,7 +96,9 @@ var (
 		Description: msgFlowMessengerDescription.Message(),
 		ID:          FlowIDMessengerCookies,
 
-		RequiredClientCapabilities: []bridgev2.ClientCapability{bridgev2.ClientCapabilityWebviewThirdPartyCookies},
+		// TODO: re-enable once Beeper Desktop and Android declare webview_third_party_cookies.
+		// Released clients already hide flows with unmet requirements, so requiring it now hides this flow everywhere.
+		//RequiredClientCapabilities: []bridgev2.ClientCapability{bridgev2.ClientCapabilityWebviewThirdPartyCookies},
 	}
 	loginFlowMessengerLiteIOS = bridgev2.LoginFlow{
 		Name:        msgFlowMessengerLiteIOSName.Message(),
@@ -650,10 +652,11 @@ func (m *MetaNativeLogin) handleLoginError(ctx context.Context, err error) (*bri
 	if !errors.Is(err, httpclient.ErrPageInternalServerError) {
 		return nil, err
 	}
-	caps := m.startParams.ClientCapabilities
-	if len(caps) > 0 && !caps.Has(bridgev2.ClientCapabilityWebviewThirdPartyCookies) {
-		return nil, err
-	}
+	// TODO: re-enable together with the messenger flow's RequiredClientCapabilities.
+	//caps := m.startParams.ClientCapabilities
+	//if len(caps) > 0 && !caps.Has(bridgev2.ClientCapabilityWebviewThirdPartyCookies) {
+	//	return nil, err
+	//}
 	zerolog.Ctx(ctx).Warn().Err(err).Msg("Continuing Messenger Lite login on messenger.com after inbox load failure")
 	m.phoneCookieFallback = false
 	m.inboxCookieFallback = true
