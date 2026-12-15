@@ -600,7 +600,8 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 }
 
 func (m *MetaNativeLogin) handleLoginError(ctx context.Context, err error) (*bridgev2.LoginStep, error) {
-	if !errors.Is(err, httpclient.ErrPageInternalServerError) {
+	if !errors.Is(err, httpclient.ErrPageInternalServerError) ||
+		!m.startParams.ClientCapabilities.Has(bridgev2.ClientCapabilityWebviewThirdPartyCookies) {
 		return nil, err
 	}
 	zerolog.Ctx(ctx).Warn().Err(err).Msg("Continuing Messenger Lite login on messenger.com after inbox load failure")
