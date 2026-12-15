@@ -13,6 +13,7 @@ import (
 	"go.mau.fi/util/ptr"
 	"golang.org/x/exp/maps"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -263,6 +264,13 @@ func (m *MetaClient) handleParsedTable(ctx context.Context, isInitial bool, tbl 
 			return
 		}
 	}
+	if ctx.Err() == nil && !isInitial && m.LoginMeta.Platform.IsMessenger() &&
+		len(tbl.LSDeleteThenInsertContact) > 0 &&
+		len(tbl.LSDeleteThenInsertThread) == 0 &&
+		len(tbl.LSUpdateOrInsertThread) == 0 &&
+		len(tbl.LSVerifyThreadExists) == 0 {
+		m.queueContactOnlyDMReadOnly(ctx, tbl)
+	}
 	if ctx.Err() == nil {
 		if isInitial {
 			m.initialTableHandled.Store(true)
@@ -270,6 +278,22 @@ func (m *MetaClient) handleParsedTable(ctx context.Context, isInitial bool, tbl 
 			m.Client.PostHandlePublishResponse(tbl)
 		}
 		m.unhandledTables.Add(-1)
+	}
+}
+
+func (m *MetaClient) queueContactOnlyDMReadOnly(ctx context.Context, tbl *table.LSTable) {
+	for contactID, readOnly := range collectContactDMReadOnly(tbl.LSDeleteThenInsertContact) {
+		if ctx.Err() != nil {
+			return
+		}
+		if metaid.MakeUserLoginID(contactID) == m.UserLogin.ID {
+			continue
+		}
+		portal, err := m.Main.Bridge.GetExistingPortalByKey(ctx, m.makeFBPortalKey(contactID, table.ONE_TO_ONE))
+		if err != nil || portal == nil || portal.MXID == "" {
+			continue
+		}
+		m.UserLogin.QueueRemoteEvent(m.makeDMReadOnlyChangeEvent(portal.PortalKey, contactID, nil, readOnly, "LSDeleteThenInsertContact"))
 	}
 }
 
@@ -377,6 +401,26 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	for _, contact := range tbl.LSVerifyContactRowExists {
 		blocks[contact.GetFBID()] = new(contact.IsBlocked || contact.BlockedByViewerStatus != 0)
 	}
+	var dmReadOnly map[int64]bool
+	if m.LoginMeta.Platform.IsMessenger() {
+		dmReadOnly = collectContactDMReadOnly(tbl.LSDeleteThenInsertContact)
+	}
+	e2eeCutoverThreads := make(exmaps.Set[int64], len(tbl.LSMoveThreadToE2EECutoverFolder))
+	for _, move := range tbl.LSMoveThreadToE2EECutoverFolder {
+		e2eeCutoverThreads.Add(move.ThreadKey)
+	}
+	blockedInTable := make(map[int64]bool)
+	for _, update := range tbl.LSChangeViewerStatus {
+		if update.CannotReplyReason == "" || update.CannotReplyReason == "blocked" {
+			blockedInTable[update.ThreadKey] = update.CannotReplyReason == "blocked"
+		}
+	}
+	for _, update := range tbl.LSUpdateCommunityMemberBlockStatus {
+		blockedInTable[update.ContactID] = update.IsBlocked
+	}
+	for _, update := range tbl.LSUpdatePublicChannelMemberBlockStatus {
+		blockedInTable[update.ContactID] = update.IsBlocked
+	}
 	leftThreads := make(exmaps.Set[int64])
 	for _, thread := range tbl.LSDeleteThenInsertThread {
 		fbKey := thread.ThreadKey
@@ -398,6 +442,10 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 		if info.UserBlocked == nil {
 			info.UserBlocked = blocks[thread.ThreadKey]
 		}
+		var threadReadOnly *bool
+		if fbKey == thread.ThreadKey && !e2eeCutoverThreads.Has(thread.ThreadKey) {
+			threadReadOnly = m.dmReadOnlyForThread(thread.ThreadKey, thread.ThreadType, thread.FolderName, thread.CannotReplyReason, ptr.Val(info.UserBlocked) || blockedInTable[thread.ThreadKey], dmReadOnly)
+		}
 		threadResyncs[thread.ThreadKey] = &FBChatResync{
 			PortalKey: m.makeFBPortalKey(thread.ThreadKey, thread.ThreadType),
 			Info:      info,
@@ -406,6 +454,7 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 			m:         m,
 
 			UncertainReceiver: thread.ThreadType == table.UNKNOWN_THREAD_TYPE,
+			DMReadOnly:        threadReadOnly,
 		}
 	}
 	for _, thread := range tbl.LSUpdateOrInsertThread {
@@ -434,6 +483,10 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 		if info.UserBlocked == nil {
 			info.UserBlocked = blocks[thread.ThreadKey]
 		}
+		var threadReadOnly *bool
+		if fbKey == thread.ThreadKey && !e2eeCutoverThreads.Has(thread.ThreadKey) {
+			threadReadOnly = m.dmReadOnlyForThread(thread.ThreadKey, thread.ThreadType, thread.FolderName, thread.CannotReplyReason, ptr.Val(info.UserBlocked) || blockedInTable[thread.ThreadKey], dmReadOnly)
+		}
 		threadResyncs[thread.ThreadKey] = &FBChatResync{
 			PortalKey: m.makeFBPortalKey(thread.ThreadKey, thread.ThreadType),
 			Info:      info,
@@ -442,6 +495,7 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 			m:         m,
 
 			UncertainReceiver: thread.ThreadType == table.UNKNOWN_THREAD_TYPE,
+			DMReadOnly:        threadReadOnly,
 		}
 	}
 
@@ -469,7 +523,15 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 		} else if _, folder := folderResyncs[verifyExists.ThreadKey]; folder {
 			continue
 		}
-		innerQueue = append(innerQueue, &VerifyThreadExistsEvent{LSVerifyThreadExists: verifyExists, m: m})
+		var threadReadOnly *bool
+		if _, isHybrid := waThreadMap[verifyExists.ThreadKey]; !isHybrid && !e2eeCutoverThreads.Has(verifyExists.ThreadKey) {
+			threadReadOnly = m.dmReadOnlyForThread(verifyExists.ThreadKey, verifyExists.ThreadType, verifyExists.FolderName, "", ptr.Val(blocks[verifyExists.ThreadKey]) || blockedInTable[verifyExists.ThreadKey], dmReadOnly)
+		}
+		innerQueue = append(innerQueue, &VerifyThreadExistsEvent{
+			LSVerifyThreadExists: verifyExists,
+			DMReadOnly:           threadReadOnly,
+			m:                    m,
+		})
 	}
 
 	// Handle events that are merged into thread resyncs before dispatching the resyncs
@@ -829,12 +891,20 @@ func (m *MetaClient) handleUpdateMuteSetting(tk handlerParams, evt *table.LSUpda
 }
 
 func (m *MetaClient) handleAddParticipant(tk handlerParams, evt *table.LSAddParticipantIdToGroupThread) bridgev2.RemoteEvent {
+	member := m.wrapChatMember(evt)
 	if tk.Sync != nil {
-		tk.Sync.Members[evt.ContactId] = m.wrapChatMember(evt)
+		tk.Sync.Members[evt.ContactId] = member
 		return nil
 	}
+	if tk.Type.IsOneToOne() {
+		member.PowerLevel = nil
+	} else if tk.Type == table.UNKNOWN_THREAD_TYPE && ptr.Val(member.PowerLevel) == powerDefault {
+		if portal, err := m.Main.Bridge.GetExistingPortalByKey(tk.ctx, tk.Portal); err == nil && portal != nil && portal.RoomType == database.RoomTypeDM {
+			member.PowerLevel = nil
+		}
+	}
 	memberMap := make(bridgev2.ChatMemberMap, 1)
-	memberMap.Add(m.wrapChatMember(evt))
+	memberMap.Add(member)
 	return m.wrapChatInfoChange(tk.ID, evt.ContactId, tk.AdminMessageSender, tk.Type, &bridgev2.ChatInfoChange{
 		MemberChanges: &bridgev2.ChatMemberList{
 			MemberMap: memberMap,
