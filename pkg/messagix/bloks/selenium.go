@@ -373,9 +373,12 @@ type Browser struct {
 	PasswordResetRequested bool
 	SubmittedPassword      string
 
-	LastError           l10n.Message
-	PageTransitionCount uint64
-	ActionRPCCount      uint64
+	LastError                l10n.Message
+	PageTransitionCount      uint64
+	ActionRPCCount           uint64
+	pendingIncorrectPassword bool
+	mfaSessionStorePage      *BloksBundle
+	mfaSessionStoreSnapshot  map[string]*BloksScriptLiteral
 }
 
 func (b *Browser) passwordResetRequiredError() error {
@@ -397,6 +400,53 @@ func isInvalidCredentialsError(err error) bool {
 	message := err.Error()
 	return strings.Contains(message, "Invalid username or password") ||
 		strings.Contains(message, "The password you entered is incorrect")
+}
+
+func hasVisibleIncorrectPasswordText(ctx context.Context, page *BloksBundle) bool {
+	if page == nil {
+		return false
+	}
+	return page.FindDescendant(func(comp *BloksTreeComponent) bool {
+		if comp.ComponentID != "bk.data.TextSpan" || !strings.Contains(comp.GetAttribute("text"), "The password you entered is incorrect") {
+			return false
+		}
+		return comp.FindAncestor(func(anc *BloksTreeComponent) bool {
+			vis := anc.GetAttribute("visibility")
+			if vis == "" && page.Interpreter != nil {
+				vis = anc.GetDynamicAttribute(ctx, page.Interpreter, "visibility")
+			}
+			return vis == "gone" || vis == "invisible"
+		}) == nil
+	}) != nil
+}
+
+func cloneBloksLiteral(lit *BloksScriptLiteral, depth int) *BloksScriptLiteral {
+	if lit == nil || depth > 16 {
+		return lit
+	}
+	switch val := lit.Value().(type) {
+	case map[string]*BloksScriptLiteral:
+		return BloksLiteralOf(cloneBloksLiteralMap(val, depth+1))
+	case []*BloksScriptLiteral:
+		cloned := make([]*BloksScriptLiteral, len(val))
+		for i, item := range val {
+			cloned[i] = cloneBloksLiteral(item, depth+1)
+		}
+		return BloksLiteralOf(cloned)
+	default:
+		return lit
+	}
+}
+
+func cloneBloksLiteralMap(src map[string]*BloksScriptLiteral, depth int) map[string]*BloksScriptLiteral {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]*BloksScriptLiteral, len(src))
+	for k, v := range src {
+		dst[k] = cloneBloksLiteral(v, depth)
+	}
+	return dst
 }
 
 func IsUnsupportedFlowError(err error) bool {
@@ -971,12 +1021,17 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				return err
 			}
 
+			incorrectPassword := newState == StateChooseMFAPage &&
+				(hasVisibleIncorrectPasswordText(ctx, page) ||
+					(b.State == StateMFALandingPage && hasVisibleIncorrectPasswordText(ctx, b.CurrentPage)))
+
 			b.PreviousPage = b.CurrentPage
 			b.PreviousPageState = b.State
 			b.CurrentPage = page
 			b.State = newState
 			b.PageTransitionCount += 1
 			b.AuthCodeEntryChosen = false
+			b.pendingIncorrectPassword = incorrectPassword
 			return nil
 		},
 		HandleLoginResponse: func(ctx context.Context, data string) error {
@@ -1064,6 +1119,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Msg("Popping native Bloks screen")
 			b.CurrentPage, b.PreviousPage = b.PreviousPage, b.CurrentPage
 			b.State, b.PreviousPageState = b.PreviousPageState, b.State
+			b.pendingIncorrectPassword = false
 			return nil
 		},
 		HandleVariableChange: func(ctx context.Context, name string, value *BloksScriptLiteral) error {
@@ -1963,6 +2019,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 	case StateMFALandingPage:
 		if b.profile.hasMFAMethodsOnLanding(b.CurrentPage) {
+			b.pendingIncorrectPassword = hasVisibleIncorrectPasswordText(ctx, b.CurrentPage)
 			b.State = StateChooseMFAPage
 			break
 		}
@@ -2004,6 +2061,21 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			}
 		}
 
+		if b.pendingIncorrectPassword {
+			b.pendingIncorrectPassword = false
+			if b.LastError.IsZero() {
+				b.LastError = msgErrIncorrectPassword.Message()
+			}
+		}
+		if b.mfaSessionStoreSnapshot != nil {
+			if b.CurrentPage == b.mfaSessionStorePage && b.CurrentPage.Interpreter != nil && b.CurrentPage.Interpreter.SessionStore != nil {
+				clear(b.CurrentPage.Interpreter.SessionStore)
+				maps.Copy(b.CurrentPage.Interpreter.SessionStore, cloneBloksLiteralMap(b.mfaSessionStoreSnapshot, 0))
+			}
+			b.mfaSessionStorePage = nil
+			b.mfaSessionStoreSnapshot = nil
+		}
+
 		chosenMethod := userInput["mfatype"]
 		if chosenMethod == "" && len(foundMethods) == 1 && b.LastError.IsZero() {
 			chosenMethod = methodNames[0]
@@ -2041,6 +2113,10 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			break
 		}
 
+		if b.CurrentPage.Interpreter != nil {
+			b.mfaSessionStorePage = b.CurrentPage
+			b.mfaSessionStoreSnapshot = cloneBloksLiteralMap(b.CurrentPage.Interpreter.SessionStore, 0)
+		}
 		err := foundMethods[chosenMethod].
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
