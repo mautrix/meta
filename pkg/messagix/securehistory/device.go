@@ -84,6 +84,7 @@ type Device struct {
 	MailboxRootKey    []byte           `json:"mailbox_root_key"`
 	OCMFClientState   []byte           `json:"ocmf_client_state"`
 	Epochs            map[string]Epoch `json:"epochs"`
+	Enrollment        *DeviceInfo      `json:"enrollment,omitempty"`
 }
 
 func (d *VirtualDevice) decryptSecret(ciphertext []byte, name string) ([]byte, error) {

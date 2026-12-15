@@ -26,9 +26,11 @@ type MessageContent interface {
 
 func (*MessageContentText) isMessageContent()             {}
 func (*MessageContentAdminText) isMessageContent()        {}
+func (*MessageContentPoll) isMessageContent()             {}
 func (*MessageContentImage) isMessageContent()            {}
 func (*MessageContentVideo) isMessageContent()            {}
 func (*MessageContentAudio) isMessageContent()            {}
+func (*MessageContentFile) isMessageContent()             {}
 func (*MessageContentRavenImage) isMessageContent()       {}
 func (*MessageContentRavenVideo) isMessageContent()       {}
 func (*MessageContentAnimatedMedia) isMessageContent()    {}
@@ -39,6 +41,19 @@ func (*MessageContentMusicSticker) isMessageContent()     {}
 func (*MessageContentAIRichResponse) isMessageContent()   {}
 func (*MessageContentAISearchResponse) isMessageContent() {}
 func (MessageContentUnknown) isMessageContent()           {}
+
+type MessageContentPoll struct {
+	PollID   int64
+	Question string
+	Options  []PollOption
+}
+
+type PollOption struct {
+	ID         int64
+	Text       string
+	VoterFBIDs []int64
+	Truncated  bool
+}
 
 type MessageContentText struct {
 	TextBody string `json:"text_body"`
@@ -108,7 +123,14 @@ type Attachment struct {
 	// Only for videos
 	DashManifest string `json:"dash_manifest"`
 
+	IGFallbackURL string `json:"-"`
+
 	Unrecognized map[string]any `json:",unknown"`
+}
+
+type MessageContentFile struct {
+	Attachment *Attachment
+	FileName   string
 }
 
 type MessageContentAudio struct {
@@ -122,6 +144,8 @@ type AudioAttachment struct {
 	WaveformData       []any  `json:"waveform_data"`
 	PlayableDurationMS int    `json:"playable_duration_ms"`
 	AttachmentCDNURL   string `json:"attachment_cdn_url"`
+
+	IGFallbackURL string `json:"-"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }

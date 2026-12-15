@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/lightspeed"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -47,7 +48,7 @@ type SocketLSRequestPayload struct {
 
 var ErrFatalSocketSyncError = errors.New("failed to ensure db 1 is synced")
 
-func (c *Client) onSocketConnect(ctx context.Context, _ func(error)) error {
+func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(error)) error {
 	c.canSendMessages.Set()
 
 	reconnect := c.socketWasSynced.Load()
@@ -58,18 +59,22 @@ func (c *Client) onSocketConnect(ctx context.Context, _ func(error)) error {
 		}
 	}
 
-	err := c.syncManager.ensureSyncedSocket(ctx, minimalFBSync)
+	err := c.syncManager.ensureSyncedSocket(ctx, minimalFBSync, s)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrFatalSocketSyncError, err)
 	}
 
 	if reconnect {
 		c.HandleEvent(ctx, &ReconnectedEvent{})
+		if c.configs.MessengerOpenWrite {
+			c.scheduleMailboxResnapshot(ctx)
+		}
 	} else {
 		c.HandleEvent(ctx, &ConnectedEvent{})
 	}
 	c.socketWasSynced.Store(true)
 	c.socketWasConnected.Store(true)
+	go c.runNativeMailbox(ctx)
 
 	return nil
 }
@@ -158,6 +163,9 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 	} else {
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
+		if isSequenceOnlyMailboxTransaction(tbl) {
+			c.handleMailboxSequenceBump(ctx, tbl)
+		}
 	}
 	return nil
 }
@@ -171,6 +179,7 @@ func (c *Client) PostHandlePublishResponse(tbl *table.LSTable) {
 		c.Logger.Debug().
 			Any("LSExecuteFirstBlockForSyncTransaction", tbl.GetLSExecuteFirstBlockForSyncTransactionV4()).
 			Any("LSUpsertSyncGroupThreadsRange", tbl.LSUpsertSyncGroupThreadsRange).
+			Any("LSExecuteFinallyBlockForSyncTransaction", tbl.LSExecuteFinallyBlockForSyncTransaction).
 			Msg("Updating sync groups")
 		err := c.syncManager.updateSyncGroupCursors(tbl)
 		if err != nil {

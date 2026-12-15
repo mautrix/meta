@@ -9,15 +9,16 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 	"maunium.net/go/mautrix/bridgev2"
+
+	"go.mau.fi/util/shape"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
@@ -294,17 +295,27 @@ type SessionForAppResponse struct {
 	ErrorSubcode int    `json:"error_subcode"`
 	ErrorMsg     string `json:"error_msg"`
 	// ...while the graph API uses the usual graph error object
-	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-		Code    int    `json:"code"`
-		Subcode int    `json:"error_subcode"`
-	} `json:"error"`
+	Error *SessionForAppError `json:"error"`
+}
+
+type SessionForAppError struct {
+	Message        string          `json:"message"`
+	Type           string          `json:"type"`
+	Code           int             `json:"code"`
+	Subcode        int             `json:"error_subcode"`
+	ErrorUserTitle string          `json:"error_user_title"`
+	ErrorUserMsg   string          `json:"error_user_msg"`
+	ErrorData      json.RawMessage `json:"error_data"`
+	FBTraceID      string          `json:"fbtrace_id"`
 }
 
 func (resp *SessionForAppResponse) Err() error {
 	if resp.Error != nil {
-		return fmt.Errorf("session-for-app error %d/%d: %s", resp.Error.Code, resp.Error.Subcode, resp.Error.Message)
+		err := fmt.Errorf("session-for-app error %d/%d: %s", resp.Error.Code, resp.Error.Subcode, resp.Error.Message)
+		if resp.Error.Code == 405 {
+			return fmt.Errorf("%w: %w", httpclient.ErrCheckpointRequired, err)
+		}
+		return err
 	} else if resp.ErrorCode != 0 {
 		return fmt.Errorf("session-for-app error %d/%d: %s", resp.ErrorCode, resp.ErrorSubcode, resp.ErrorMsg)
 	}
@@ -521,14 +532,25 @@ func (m *MessengerLiteMethods) DoLoginSteps(ctx context.Context, userInput map[s
 			m.client.Logger.Warn().Err(err).
 				Str("credential_type", loginRespPayload.CredentialType).
 				Msg("Failed to exchange access token for session cookies")
-			return nil, nil, loginerrors.TokenExchange
+			switch {
+			case errors.Is(err, httpclient.ErrCheckpointRequired):
+				return nil, nil, loginerrors.Checkpoint
+			case errors.Is(err, httpclient.ErrTokenInvalidated):
+				return nil, nil, loginerrors.TokenInvalidated
+			case errors.Is(err, httpclient.ErrRateLimited):
+				return nil, nil, loginerrors.RateLimited
+			case httpclient.IsClientHTTPError(err):
+				return nil, nil, loginerrors.ClientHTTPFailed.WithInternalError(err)
+			default:
+				return nil, nil, loginerrors.TokenExchange
+			}
 		}
 		if loginRespPayload.UID != 0 && newCookies.GetUserID() != loginRespPayload.UID {
 			return nil, nil, loginerrors.TokenExchange
 		}
 		m.client.Logger.Debug().
 			Str("credential_type", loginRespPayload.CredentialType).
-			Any("cookie_names", slices.Collect(maps.Keys(newCookies.GetAll()))).
+			Strs("cookie_names", shape.Keys(newCookies.GetAll())).
 			Msg("Exchanged access token for session cookies")
 		return nil, newCookies, nil
 	}

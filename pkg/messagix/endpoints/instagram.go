@@ -36,12 +36,11 @@ var InstagramEndpoints = map[string]string{
 	"dgw_streamcontroller_native": instaDGWBase + "/streamcontroller",
 
 	"e2ee_ws_url":   "wss://web-chat-e2ee.instagram.com/ws/chat",
-	"icdc_fetch":    "https://reg-e2ee.instagram.com/v2/fb_icdc_fetch",
 	"icdc_register": "https://reg-e2ee.instagram.com/v2/fb_register_v2",
 
 	"media_upload": instaBaseUrl + "/ajax/mercury/upload.php?",
 	"rupload":      "https://rupload." + instaBaseHost + "/",
-	"rupload_ig":   "https://rupload.facebook.com/messenger_image/",
+	"rupload_ig":   "https://rupload.facebook.com/",
 	"i_graphql":    "https://i.instagram.com/graphql_www",
 
 	"navigation":            instaBaseUrl + "/ajax/navigation/",

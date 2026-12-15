@@ -17,6 +17,7 @@
 package instameow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,6 +104,7 @@ func (c *Client) Connect(ctx context.Context) {
 	defer c.socketStopped.Set()
 	c.streamControllerStopped.Clear()
 	go c.connectStreamController(ctx)
+	go c.ensureRegionHint(ctx)
 	c.socketRetries = 0
 	sequentialFailures := 0
 	ctx = sock.Log.WithContext(ctx)
@@ -118,7 +120,7 @@ func (c *Client) Connect(ctx context.Context) {
 			return
 		} else if errors.Is(err, errResnapshotRequired) {
 			sock.Log.Debug().Msg("Socket closed due to resnapshot requirement, dispatching event")
-			c.seqID = 0
+			c.seqID.Store(0)
 			c.seqIDTS = time.Time{}
 			_ = c.eventHandler(ctx, &slidetypes.ResnapshotRequired{})
 			return
@@ -175,6 +177,7 @@ func (c *Client) ForceReconnect() {
 }
 
 var ErrMainStreamClosed = errors.New("main stream closed")
+var ErrMainStreamRejected = fmt.Errorf("%w with parsing error", ErrMainStreamClosed)
 var ErrUserIDMissing = errors.New("native messaging user ID is missing")
 
 func (c *Client) getSocketOptions() dgw.SocketOptions {
@@ -188,19 +191,27 @@ func (c *Client) getSocketOptions() dgw.SocketOptions {
 		AppID:      c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		UserID:     c.configs.BrowserConfigTable.PolarisViewer.Data.Fbid,
 		DeviceID:   c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
-		OnConnect: func(ctx context.Context, fatalError func(error)) error {
-			payload, err := c.makeStreamInitPayload(c.socketRetries)
+		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
+			payload, params, err := c.makeStreamInitPayload(c.socketRetries)
 			if err != nil {
 				return err
 			}
-			_, err = c.socket.Load().EstablishStream(ctx, dgw.StreamInit{
+			if expectedSocket := c.socket.Load(); s != expectedSocket {
+				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
+			}
+			_, err = s.EstablishStream(ctx, dgw.StreamInit{
+				Parameters:   params,
 				InitPayload:  payload,
 				FrameHandler: c.handleDataFrame,
-				OnClose: func() {
+				OnClose: func(reason dgw.EndOfDataReason) {
 					go func() {
 						// Slightly hacky sleep to allow other kinds of errors to take priority over this one
 						time.Sleep(3 * time.Second)
-						fatalError(ErrMainStreamClosed)
+						if reason == dgw.EndOfDataReasonParsingError {
+							fatalError(ErrMainStreamRejected)
+						} else {
+							fatalError(ErrMainStreamClosed)
+						}
 					}()
 				},
 			})
@@ -230,33 +241,34 @@ type syncParams struct {
 	UserAgent                string             `json:"user_agent"`
 	SnapshotAtMS             jsontime.UnixMilli `json:"snapshot_at_ms"`
 	SnapshotAppVersion       string             `json:"snapshot_app_version,omitempty"`
-	PrevalidatedGraphQLDocID string             `json:"prevalidated_graphql_doc_id"`
+	PrevalidatedGraphQLDocID string             `json:"prevalidated_graphql_doc_id,omitempty"`
+	GraphQLDocID             string             `json:"graphql_doc_id,omitempty"`
 }
 
 type seqIDCursor struct {
 	SeqID int64 `json:"seq_id"`
 }
 
-func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) {
+func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.RawMessage, error) {
 	native := c.mobileSession.Load() != nil
-	params := syncParams{
-		UserAgent:                useragent.IGDUserAgent,
-		SnapshotAtMS:             jsontime.UM(c.seqIDTS),
-		PrevalidatedGraphQLDocID: graphql.IGDSlideDeltaProcessorQuery,
-	}
+	params := syncParams{SnapshotAtMS: jsontime.UM(c.seqIDTS)}
 	if native {
 		params.UserAgent = useragent.IGAndroidUserAgent
 		params.SnapshotAppVersion = useragent.IGAndroidAppVersion
+		params.GraphQLDocID = graphql.IGDirectRealtimeDeltasQuery
+	} else {
+		params.UserAgent = useragent.IGDUserAgent
+		params.PrevalidatedGraphQLDocID = graphql.IGDSlideDeltaProcessorQuery
 	}
 	marshaledSyncParams, err := json.Marshal(&params)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	marshaledCursor, err := json.Marshal(seqIDCursor{
-		SeqID: c.seqID,
+		SeqID: c.seqID.Load(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if native {
 		return c.makeNativeStreamInitPayload(retryCount, marshaledSyncParams, marshaledCursor)
@@ -270,15 +282,16 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, error) 
 		FailureCount:      retryCount,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return json.Marshal(&connectPayload{
+	payload, err := json.Marshal(&connectPayload{
 		AppID:     c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		DeviceID:  c.socket.Load().DeviceID,
 		Payload:   string(marshaledDatabaseQuery),
 		RequestID: 4 + retryCount,
 		Type:      2,
 	})
+	return payload, nil, err
 }
 
 type IGFrame struct {
@@ -337,7 +350,7 @@ func (c *Client) handleOperation(ctx context.Context, rawOp *mdCoreSync.Operatio
 		}
 		var saveSeqID bool
 		for _, deltas := range deltaWrappers {
-			for _, delta := range deltas.Data.SlideDeltaProcessor {
+			for _, delta := range slices.Concat(deltas.Data.SlideDeltaProcessor, deltas.Data.MIRealtimeMessagingPayloads) {
 				err = c.eventHandler(ctx, delta)
 				if err != nil {
 					attempts, skip := c.trackFailedDelta(ctx, delta, err)
@@ -345,8 +358,8 @@ func (c *Client) handleOperation(ctx context.Context, rawOp *mdCoreSync.Operatio
 						return &deltaHandlingError{attempts: attempts, err: err}
 					}
 				}
-				if c.seqID < delta.UQSeqID {
-					c.seqID = delta.UQSeqID
+				if c.seqID.Load() < delta.UQSeqID {
+					c.seqID.Store(delta.UQSeqID)
 					c.seqIDTS = time.Now()
 					saveSeqID = true
 				}
@@ -354,7 +367,7 @@ func (c *Client) handleOperation(ctx context.Context, rawOp *mdCoreSync.Operatio
 		}
 		if saveSeqID {
 			err = c.eventHandler(ctx, &slidetypes.SeqIDUpdate{
-				SeqID:     c.seqID,
+				SeqID:     c.seqID.Load(),
 				Timestamp: c.seqIDTS,
 			})
 			if err != nil {
@@ -386,7 +399,7 @@ func (c *Client) trackFailedDelta(ctx context.Context, delta *slidetypes.Delta, 
 	}
 	c.log.Err(err).
 		Int64("uq_seq_id", delta.UQSeqID).
-		Str("delta_type", delta.TypeName).
+		Str("delta_type", cmp.Or(delta.TypeName, delta.IrisDeltaType)).
 		Int("attempts", c.failedDeltaCount).
 		Msg("Skipping delta that failed repeatedly")
 	return c.failedDeltaCount, true

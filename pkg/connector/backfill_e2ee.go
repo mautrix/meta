@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waArmadilloBackupMessage"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
@@ -34,9 +35,9 @@ func (m *MetaClient) decodeArchiveMessage(portal *bridgev2.Portal, message *waAr
 			return nil, err
 		}
 	case *waArmadilloBackupMessage.BackupMessage_EncryptedTransportEvent,
-		*waArmadilloBackupMessage.BackupMessage_EncryptedTransportLocallyTransformedMessage:
+		*waArmadilloBackupMessage.BackupMessage_EncryptedTransportLocallyTransformedMessage,
+		*waArmadilloBackupMessage.BackupMessage_MiTransportAdminMessage:
 		return nil, nil
-	case *waArmadilloBackupMessage.BackupMessage_MiTransportAdminMessage:
 	default:
 		return nil, errors.New("missing Messenger archive message payload")
 	}
@@ -78,9 +79,11 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
 	reactions := make(map[string]archiveReaction)
 	var latestEdit *waConsumerApplication.ConsumerApplication_EditMessage
 	var editTimestampMS int64
-	for _, supplemental := range message.Supplementals {
-		if supplemental == nil {
-			return nil, errors.New("missing Messenger archive supplemental")
+	log := zerolog.Ctx(ctx).With().Str("message_id", message.ID).Logger()
+	for key, supplemental := range message.Supplementals {
+		if supplemental == nil || supplemental.Message == nil {
+			log.Warn().Str("supplemental_key", key).Msg("Skipping missing Messenger archive supplemental")
+			continue
 		}
 		switch supplemental.Message.GetPayload().(type) {
 		case *waArmadilloBackupMessage.BackupMessage_EncryptedTransportEvent,
@@ -89,19 +92,22 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
 			continue
 		}
 		if supplemental.Message.GetMetadata() == nil || supplemental.Message.GetMetadata().TimestampMS == nil {
-			return nil, errors.New("missing Messenger archive supplemental metadata")
+			log.Warn().Str("supplemental_key", key).Msg("Skipping Messenger archive supplemental without metadata")
+			continue
 		}
 		timestampMS := supplemental.Message.GetMetadata().GetTimestampMS()
 		decoded, err := m.decodeArchiveMessage(portal, supplemental.Message, timestampMS)
 		if err != nil {
-			return nil, err
+			log.Warn().Err(err).Str("supplemental_key", key).Msg("Skipping undecodable Messenger archive supplemental")
+			continue
 		} else if decoded == nil {
 			continue
 		}
 		content := decoded.GetConsumerApplication().GetPayload().GetContent()
 		if reaction := content.GetReactionMessage(); reaction != nil {
 			if target := reaction.GetKey().GetID(); target != "" && target != parent.Info.ID {
-				return nil, errors.New("archive reaction references a different message")
+				log.Debug().Str("supplemental_key", key).Str("target_id", target).Msg("Skipping Messenger archive reaction for a different message")
+				continue
 			}
 			actor := decoded.Info.Sender.User
 			previous, exists := reactions[actor]
@@ -110,36 +116,57 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
 			}
 		} else if edit := content.GetEditMessage(); edit != nil {
 			if target := edit.GetKey().GetID(); target != "" && target != parent.Info.ID {
-				return nil, errors.New("archive edit references a different message")
+				log.Debug().Str("supplemental_key", key).Str("target_id", target).Msg("Skipping Messenger archive edit for a different message")
+				continue
 			} else if decoded.Info.Sender != parent.Info.Sender || edit.GetMessage() == nil {
-				return nil, errors.New("invalid Messenger archive edit")
+				log.Warn().Str("supplemental_key", key).Msg("Skipping invalid Messenger archive edit")
+				continue
 			}
 			if latestEdit == nil || timestampMS > editTimestampMS {
 				latestEdit = edit
 				editTimestampMS = timestampMS
 			}
+		} else if revoke := decoded.GetConsumerApplication().GetPayload().GetApplicationData().GetRevoke(); revoke != nil {
+			target := revoke.GetKey().GetID()
+			if target == "" || target == parent.Info.ID {
+				return nil, nil
+			}
+			log.Debug().Str("supplemental_key", key).Str("target_id", target).Msg("Skipping Messenger archive revoke for a different message")
 		} else if content.GetPollUpdateMessage() != nil && parent.GetConsumerApplication().GetPayload().GetContent().GetPollCreationMessage() != nil {
 			continue
 		} else if armadillo := decoded.GetArmadillo(); armadillo != nil && (armadillo.GetPayload().GetContent() == nil || armadillo.GetPayload().GetContent().GetRavenActionNotifMessage() != nil) {
 			continue
 		} else {
 			consumerPayload := decoded.GetConsumerApplication().GetPayload()
-			return nil, fmt.Errorf(
-				"unsupported Messenger archive supplemental (message %T, payload %T, content %T, application data %T, armadillo content %T)",
-				decoded.Message, consumerPayload.GetPayload(), content.GetContent(), consumerPayload.GetApplicationData().GetApplicationContent(),
-				decoded.GetArmadillo().GetPayload().GetContent().GetContent(),
-			)
+			log.Warn().
+				Str("supplemental_key", key).
+				Str("message_type", fmt.Sprintf("%T", decoded.Message)).
+				Str("payload_type", fmt.Sprintf("%T", consumerPayload.GetPayload())).
+				Str("content_type", fmt.Sprintf("%T", content.GetContent())).
+				Str("application_data_type", fmt.Sprintf("%T", consumerPayload.GetApplicationData().GetApplicationContent())).
+				Str("armadillo_content_type", fmt.Sprintf("%T", decoded.GetArmadillo().GetPayload().GetContent().GetContent())).
+				Msg("Skipping unsupported Messenger archive supplemental")
 		}
 	}
 	if latestEdit != nil {
-		parent.Message = &waConsumerApplication.ConsumerApplication{
-			Payload: &waConsumerApplication.ConsumerApplication_Payload{
-				Payload: &waConsumerApplication.ConsumerApplication_Payload_Content{
-					Content: &waConsumerApplication.ConsumerApplication_Content{
-						Content: &waConsumerApplication.ConsumerApplication_Content_MessageText{MessageText: latestEdit.GetMessage()},
+		parentContent := parent.GetConsumerApplication().GetPayload().GetContent()
+		if image := parentContent.GetImageMessage(); image != nil {
+			image.Caption = latestEdit.GetMessage()
+		} else if video := parentContent.GetVideoMessage(); video != nil {
+			video.Caption = latestEdit.GetMessage()
+		} else if parentContent.GetMessageText() == nil && parentContent.GetExtendedTextMessage() == nil {
+			log.Debug().Str("content_type", fmt.Sprintf("%T", parentContent.GetContent())).Msg("Ignoring Messenger archive edit for non-text message")
+			latestEdit = nil
+		} else {
+			parent.Message = &waConsumerApplication.ConsumerApplication{
+				Payload: &waConsumerApplication.ConsumerApplication_Payload{
+					Payload: &waConsumerApplication.ConsumerApplication_Payload_Content{
+						Content: &waConsumerApplication.ConsumerApplication_Content{
+							Content: &waConsumerApplication.ConsumerApplication_Content_MessageText{MessageText: latestEdit.GetMessage()},
+						},
 					},
 				},
-			},
+			}
 		}
 	}
 	sender := parent.GetSender()
@@ -156,6 +183,7 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
 		}
 		ctx = context.WithValue(ctx, mediadl.ContextKeyWAMediaPaths, paths)
 	}
+	ctx = context.WithValue(ctx, mediadl.ContextKeyBackfill, true)
 	converted := m.Main.MsgConv.WhatsAppToMatrix(ctx, portal, m.Client, m.E2EEClient, m.UserLogin, intent, parent.GetID(), parent.FBMessage)
 	if latestEdit != nil && len(converted.Parts) > 0 {
 		metadata, ok := converted.Parts[0].DBMetadata.(*metaid.MessageMetadata)

@@ -225,7 +225,11 @@ func (ic *IGClient) ensurePushMessageReceived(ctx context.Context, pd *pushcrypt
 		return
 	}
 
-	_, err = ic.getAndResyncThread(ctx, meta.IGID, "push message")
+	if ic.Client.HasNativeSession() {
+		_, err = ic.resyncNativeThread(ctx, meta.IGThreadID, "push message")
+	} else {
+		_, err = ic.getAndResyncThread(ctx, meta.IGID, "push message")
+	}
 	if err != nil {
 		log.Err(err).
 			Int64("chat_id", chatID).
@@ -361,6 +365,33 @@ func (ic *IGClient) checkWebPushStale(portalKey networkid.PortalKey, msg *slidet
 	}
 	ic.webPushCandidates.Add(portalKey.ID)
 	ic.startWebPushCheck()
+}
+
+func (ic *IGClient) checkMailboxWebPushStale(ctx context.Context, mailbox *slidetypes.Mailbox, since time.Time) {
+	if !ic.usesWebPush() {
+		return
+	}
+	lastReceived, stale, err := ic.Main.DB.GetIGWebPush(ctx, ic.UserLogin.ID)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to get web push state")
+		return
+	} else if lastReceived.IsZero() || stale {
+		return
+	} else if lastReceived.After(since) {
+		since = lastReceived
+	}
+	for _, edge := range mailbox.ThreadsByFolder.Edges {
+		info := edge.Node.AsIGDirectThread
+		if info == nil || info.SlideMessages == nil || len(info.SlideMessages.Edges) == 0 {
+			continue
+		}
+		msg := info.SlideMessages.Edges[0].Node
+		if msg == nil || !msg.TimestampMS.After(since) {
+			continue
+		} else if _, isAdmin := msg.Content.Content.(*slidetypes.MessageContentAdminText); !isAdmin {
+			ic.checkWebPushStale(ic.makePortalKey(info.ThreadKey, info.IsGroup), msg)
+		}
+	}
 }
 
 func (ic *IGClient) startWebPushCheck() {

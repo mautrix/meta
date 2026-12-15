@@ -47,6 +47,9 @@ type MetaClient struct {
 	tableLoopLock        sync.Mutex
 	backfillCollectors   map[int64]*BackfillCollector
 	historyReadStates    *exsync.Map[int64, historyReadState]
+	communitySync        map[int64]communitySyncState
+	communitySyncLock    sync.Mutex
+	communityStaleLock   exsync.KeyedMutex[int64]
 	backfillLock         sync.Mutex
 	mediaRefreshLock     exsync.KeyedMutex[int64]
 	connectLock          sync.Mutex
@@ -56,6 +59,13 @@ type MetaClient struct {
 	reconnecting         atomic.Bool
 
 	editChannels *exsync.Map[string, chan *FBEditEvent]
+
+	stickerLock          sync.Mutex
+	stickerTray          []messagix.StickerPack
+	stickerTrayErr       error
+	stickerTrayFetchedAt time.Time
+	stickerPacks         *exsync.Map[string, cachedStickerPack]
+	stickerPackLock      exsync.KeyedMutex[string]
 
 	connectBackgroundEvt           chan connectBackgroundEvent
 	connectBackgroundWAOfflineSync *exsync.Event
@@ -88,13 +98,17 @@ type MetaClient struct {
 
 	pollQueries sync.Map
 
-	requestedThreads *exsync.Set[int64]
+	requestedThreads    *exsync.Set[int64]
+	requestedHybridKeys *exsync.Set[int64]
+
+	historyUploads historyUploadQueue
 }
 
 func (m *MetaConnector) getMessagixConfig() *messagix.Config {
 	return &messagix.Config{
 		ClientSettings:            m.Bridge.GetHTTPClientSettings(),
 		LogRedactedLoginResponses: m.Config.LogRedactedLoginResponses,
+		NativeMailbox:             m.Config.NativeMailbox,
 	}
 }
 
@@ -111,10 +125,13 @@ func (m *MetaConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserL
 		LoginMeta: loginMetadata,
 		UserLogin: login,
 
-		parsedTablesWake:   make(chan struct{}, 1),
-		backfillCollectors: make(map[int64]*BackfillCollector),
-		historyReadStates:  exsync.NewMap[int64, historyReadState](),
-		requestedThreads:   exsync.NewSet[int64](),
+		parsedTablesWake:    make(chan struct{}, 1),
+		backfillCollectors:  make(map[int64]*BackfillCollector),
+		historyReadStates:   exsync.NewMap[int64, historyReadState](),
+		communitySync:       make(map[int64]communitySyncState),
+		requestedThreads:    exsync.NewSet[int64](),
+		requestedHybridKeys: exsync.NewSet[int64](),
+		stickerPacks:        exsync.NewMap[string, cachedStickerPack](),
 
 		connectBackgroundWAOfflineSync: exsync.NewEvent(),
 
@@ -157,7 +174,6 @@ func (m *MetaClient) Connect(ctx context.Context) {
 }
 
 func (m *MetaClient) connect(ctx context.Context) {
-	m.historyReadStates.Clear()
 	if m.metaState.StateEvent == "" && m.waState.StateEvent == "" {
 		// Ensure both states start at CONNECTING now
 		m.metaState.StateEvent = status.StateConnecting
@@ -172,7 +188,11 @@ func (m *MetaClient) connect(ctx context.Context) {
 	m.connectWithRetry(retryCtx, ctx, 0)
 }
 
-const MaxConnectRetries = 10
+const (
+	MaxConnectRetries          = 10
+	MaxInboxServerErrorRetries = 16
+	MaxConnectRetryDelay       = time.Hour
+)
 
 func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts int) {
 	if m.LoginMeta.Platform == types.Instagram {
@@ -201,7 +221,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 		return
 	}
 	if attempts > 0 {
-		retryIn := time.Duration(1<<attempts) * time.Second
+		retryIn := min(time.Duration(1<<attempts)*time.Second, MaxConnectRetryDelay)
 		zerolog.Ctx(ctx).Debug().Stringer("retry_in", retryIn).Msg("Sleeping before retrying connection")
 		select {
 		case <-time.After(retryIn):
@@ -318,6 +338,12 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				Error:      MetaGraphQLError,
 				Message:    gqlErr.Message,
 			})
+		} else if m.LoginMeta.Platform.IsMessengerLite() && errors.Is(err, httpclient.ErrPageInternalServerError) && attempts < MaxInboxServerErrorRetries {
+			m.UserLogin.BridgeState.Send(status.BridgeState{
+				StateEvent: status.StateTransientDisconnect,
+				Error:      MetaConnectError,
+			})
+			m.connectWithRetry(retryCtx, ctx, attempts+1)
 		} else if attempts < MaxConnectRetries && !errors.Is(err, httpclient.ErrVersionIDNotFound) {
 			m.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
@@ -325,10 +351,10 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 			})
 			m.connectWithRetry(retryCtx, ctx, attempts+1)
 		} else if m.LoginMeta.Platform.IsMessengerLite() && errors.Is(err, httpclient.ErrPageInternalServerError) {
+			m.permanentErrored.Store(true)
 			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent:         status.StateUnknownError,
-				Error:              MetaInboxLoadFailed,
-				BlockAutoReconnect: true,
+				StateEvent: status.StateBadCredentials,
+				Error:      MetaInboxLoadFailed,
 				Info: map[string]any{
 					"go_error": err.Error(),
 				},
@@ -555,6 +581,18 @@ func (m *MetaClient) connectE2EE() error {
 			return fmt.Errorf("failed to register e2ee device: %w", err)
 		}
 		m.LoginMeta.WADeviceID = m.WADevice.ID.Device
+		staleDevice, err := m.Main.DeviceStore.GetDevice(ctx, *m.WADevice.ID)
+		if err != nil {
+			return fmt.Errorf("failed to check for existing whatsmeow device: %w", err)
+		} else if staleDevice != nil {
+			log.Warn().
+				Stringer("jid", m.WADevice.ID).
+				Msg("Meta reissued an existing device ID, deleting old device keys from store")
+			err = m.Main.DeviceStore.DeleteDevice(ctx, staleDevice)
+			if err != nil {
+				return fmt.Errorf("failed to delete old whatsmeow device: %w", err)
+			}
+		}
 		err = m.WADevice.Save(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to save whatsmeow device store: %w", err)
@@ -659,6 +697,7 @@ func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
 	if stopE2EEReconnect := m.stopE2EEReconnect.Swap(nil); stopE2EEReconnect != nil {
 		(*stopE2EEReconnect)()
 	}
+	m.historyUploads.Stop()
 	m.e2eeReconnectAttempts.Store(0)
 	m.e2eeLogoutRetried.Store(false)
 	return
@@ -678,6 +717,12 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 		m.ensureMessagixClient()
 		if cli = m.Client; !cli.GetHTTP().UpdateProxy(ctx, "logout") {
 			cli = nil
+		}
+	}
+	if ecli := m.E2EEClient; ecli != nil && ecli.IsConnected() {
+		ecli.RemoveEventHandlers()
+		if err := ecli.Logout(ctx); err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to remove encrypted chat device")
 		}
 	}
 	m.disconnect(false)

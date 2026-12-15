@@ -44,6 +44,15 @@ type instagramNativeSessionClient interface {
 	GetInstagramNativeSession() *types.InstagramNativeSession
 }
 
+func (c *HTTPClient) GetRUploadRUR() string {
+	if native, ok := c.parent.(instagramNativeSessionClient); ok {
+		if session := native.GetInstagramNativeSession(); session != nil && session.RUR != "" {
+			return session.RUR
+		}
+	}
+	return c.parent.GetCookies().Get(cookies.IGCookieRUR)
+}
+
 func (c *HTTPClient) GetRUploadToken() string {
 	if native, ok := c.parent.(instagramNativeSessionClient); ok {
 		if session := native.GetInstagramNativeSession(); session != nil && session.Authorization != "" {

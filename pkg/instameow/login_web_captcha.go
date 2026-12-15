@@ -166,19 +166,22 @@ func (c *Client) SubmitInstagramWebCaptcha(ctx context.Context, token, userAgent
 		s.captcha = pending
 		return c.instagramAuthPlatformCaptchaStep(msgStepWebCaptchaRejectedInstructions)
 	}
-	if data.Get("is_success").Type != gjson.True || data.Get("redirect_uri").Type != gjson.String || data.Get("redirect_uri").String() == "" {
+	redirectField := data.Get("redirect_uri")
+	var redirect string
+	if redirectField.Type == gjson.String {
+		redirect = strings.TrimSpace(redirectField.String())
+	} else if redirectField.Type != gjson.Null {
 		return nil, ErrInstagramWebCheckpointUnsupported
 	}
-	if err = c.advanceInstagramAuthPlatform(ctx, data.Get("redirect_uri").String()); err != nil {
-		return nil, err
+	if data.Get("is_success").Type == gjson.True && redirect == "" {
+		pending.instance = uuid.NewString()
+		s.captcha = pending
+		return c.instagramAuthPlatformCaptchaStep(msgStepWebCaptchaFreshInstructions)
 	}
-	if c.webAuthPlatform == nil {
-		return nil, nil
+	if data.Get("is_success").Type != gjson.True {
+		return nil, ErrInstagramWebCheckpointUnsupported
 	}
-	if c.HasInstagramWebCaptcha() {
-		return c.instagramAuthPlatformCaptchaStep(msgStepWebCaptchaInstructions)
-	}
-	return c.webAuthPlatform.step(), nil
+	return c.followInstagramAuthPlatformRedirect(ctx, redirect)
 }
 
 type instagramUABrand struct {

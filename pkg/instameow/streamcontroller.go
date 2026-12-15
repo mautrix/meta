@@ -22,11 +22,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/rs/zerolog"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/thrift"
 	"go.mau.fi/mautrix-meta/pkg/instameow/thrift/requeststream"
@@ -51,7 +51,7 @@ func (c *Client) connectStreamController(ctx context.Context) {
 		} else if ctx.Err() != nil {
 			sock.Log.Debug().Err(err).Msg("Context canceled, stopping socket reconnect attempts")
 			return
-		} else if dgw.IsUnauthorized(err) {
+		} else if dgw.IsUnauthorized(err) || errors.Is(err, ErrNativeSessionMissing) {
 			sock.Log.Err(err).Msg("Unauthorized error, not reconnecting")
 			return
 		}
@@ -60,7 +60,7 @@ func (c *Client) connectStreamController(ctx context.Context) {
 			sock.Log.Warn().Err(err).
 				Int("sequential_failures", sequentialFailures).
 				Msg("Connection failed, reconnecting...")
-			if c.cookies.IsLoggedIn() && !c.IsAuthenticated() {
+			if !c.HasNativeSession() && c.cookies.IsLoggedIn() && !c.IsAuthenticated() {
 				if _, reloadErr := c.ReloadIndex(ctx); reloadErr != nil {
 					sock.Log.Err(reloadErr).Msg("Failed to reload index for typing stream without logged-in viewer")
 				}
@@ -109,7 +109,7 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 		AppID:          c.configs.BrowserConfigTable.DGWWebConfig.AppID,
 		UserID:         c.configs.BrowserConfigTable.PolarisViewer.ID,
 		DeviceID:       c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
-		OnConnect: func(ctx context.Context, fatalError func(error)) error {
+		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
 			// Note: the official web app subscribes to multiple streams like presence and other realtime events,
 			// but we only support typing for now
 			params, err := json.Marshal(&typingSubscribeParameters{
@@ -123,10 +123,13 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 			if err != nil {
 				return fmt.Errorf("failed to marshal typing subscribe parameters: %w", err)
 			}
-			stream, err := c.streamControllerSocket.Load().EstablishStream(ctx, dgw.StreamInit{
+			if expectedSocket := c.streamControllerSocket.Load(); s != expectedSocket {
+				return fmt.Errorf("socket changed during stream init, expected %p, got %p", expectedSocket, s)
+			}
+			stream, err := s.EstablishStream(ctx, dgw.StreamInit{
 				Parameters:   params,
 				FrameHandler: c.handleStreamControllerFrame,
-				OnClose: func() {
+				OnClose: func(dgw.EndOfDataReason) {
 					fatalError(errors.New("typing stream closed"))
 				},
 			})
@@ -135,7 +138,11 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 				return err
 			}
 			var tsp typingSubscribePayload
-			tsp.InputData.UserID = c.configs.BrowserConfigTable.PolarisViewer.ID
+			if session := c.mobileSession.Load(); session != nil {
+				tsp.InputData.UserID = session.UserID
+			} else {
+				tsp.InputData.UserID = c.configs.BrowserConfigTable.PolarisViewer.ID
+			}
 			tsp.Options.UseOSSResponseFormat = true
 			tsp.Options.ClientHasODSUsecaseCounters = true
 			tspMarshaled, err := json.Marshal(tsp)
@@ -161,12 +168,13 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 	return options
 }
 
-func (c *Client) streamControllerNativeHeaders() http.Header {
+func (c *Client) streamControllerNativeHeaders() (http.Header, error) {
 	session := c.mobileSession.Load()
-	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc")
+	if session == nil {
+		return nil, ErrNativeSessionMissing
+	}
+	return nativeStreamHeaders(session, session.Authorization, session.UserID, "all_sc", dgw.NewStreamGroupTraceID(), ""), nil
 }
-
-var typingPathRegex = regexp.MustCompile(`^/direct_v2/threads/(\d+)/activity_indicator_id/.+$`)
 
 func (c *Client) handleStreamControllerFrame(ctx context.Context, frame []byte) error {
 	var payload requeststream.Payload
@@ -216,15 +224,15 @@ func (c *Client) handleStreamControllerFrame(ctx context.Context, frame []byte) 
 				var realEvt slidetypes.TypingNotification
 				if p.Op != "add" {
 					unexpectedData = true
-				} else if match := typingPathRegex.FindStringSubmatch(p.Path); len(match) != 2 {
+				} else if target := directtypes.ParsePatchPath(p.Path); target.Kind != directtypes.PatchTargetTyping {
 					unexpectedData = true
-				} else if err = json.Unmarshal([]byte(p.Value), &realEvt); err != nil {
+				} else if err = json.Unmarshal(p.Value, &realEvt); err != nil {
 					zerolog.Ctx(ctx).Err(err).
 						Str("path", p.Path).
-						Str("value", p.Value).
+						RawJSON("value", p.Value).
 						Msg("Failed to unmarshal typing notification event")
 				} else {
-					realEvt.ThreadID = match[1]
+					realEvt.ThreadID = target.ThreadID
 					err = c.eventHandler(ctx, &realEvt)
 					if err != nil {
 						return fmt.Errorf("failed to handle typing notification event: %w", err)

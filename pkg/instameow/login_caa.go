@@ -196,6 +196,7 @@ func (c *Client) registerInstagramUSDID(ctx context.Context, state *mobileLoginS
 			return nil
 		}
 	}
+	c.logRedactedLoginResponse("usdid_registration", nil, body)
 	return errors.New("instagram rejected USDID registration")
 }
 
@@ -249,7 +250,7 @@ func instagramCAACredentialParams(
 			"blocked_uids": []any{}, "aac": state.AAC, "sim_phones": []any{}, "aymh_accounts": []any{},
 			"network_bssid": nil, "secure_family_device_id": "", "has_granted_read_contacts_permissions": 0,
 			"auth_secure_device_id": "", "has_whatsapp_installed": 0, "si_device_param_network_info": instagramDeviceNetworkInfo(),
-			"password": password, "sso_token_map_json_string": "", "block_store_machine_id": "", "ig_vetted_device_nonces": nil,
+			"password": password, "sso_token_map_json_string": "", "block_store_machine_id": "", "ig_vetted_device_nonces": legacyClient["ig_vetted_device_nonces"],
 			"cloud_trust_token": nil, "event_flow": "login_manual", "password_contains_non_ascii": passwordContainsNonASCII,
 			"client_known_key_hash": "", "sso_accounts_auth_data": []any{}, "encrypted_msisdn": "",
 			"has_granted_read_phone_permissions": 0, "app_manager_id": "", "should_show_nested_nta_from_aymh": 0,
@@ -308,7 +309,7 @@ func instagramCAAValue(bundle *bloks.BloksBundle, replacement string) string {
 
 func (c *Client) prepareInstagramCAAPreflight(ctx context.Context, state *instagramCAALoginState, username string) error {
 	if err := c.registerInstagramUSDID(ctx, state.Mobile); err != nil {
-		return err
+		c.log.Warn().Err(err).Msg("Failed to register Instagram USDID")
 	}
 	process, err := c.makeInstagramBloksRequest(ctx, &bloks.BloksActionDocInstagram,
 		instagramCAALoginEntrypoint, instagramCAAProcessParams(state), "", "")
@@ -396,9 +397,9 @@ func (c *Client) prepareInstagramCAALogin(ctx context.Context, username string) 
 	}
 	waterfallID := uuid.NewString()
 	browser.Bridge.DeviceNetworkInfo = instagramDeviceNetworkInfo()
-	browser.Bridge.GetSecureNoncesForUser = func(string) any {
-		return nil
-	}
+	browser.Bridge.GetSecureNoncesForUser = c.getSecureNonces
+	browser.Bridge.WriteSecureNonce = c.writeSecureNonce
+	browser.Bridge.DeleteSecureNonce = c.deleteSecureNonce
 	c.caaLogin = &instagramCAALoginState{
 		Browser:     browser,
 		Mobile:      mobile,
@@ -463,6 +464,7 @@ func (c *Client) doInstagramCAALoginSteps(ctx context.Context, userInput map[str
 		}
 		delete(userInput, "username")
 		delete(userInput, "password")
+		state.Browser.SubmittedPassword = password
 		encryptedPassword, encryptErr := state.Browser.Config.EncryptPassword(ctx, password)
 		if encryptErr != nil {
 			return nil, encryptErr
@@ -471,6 +473,7 @@ func (c *Client) doInstagramCAALoginSteps(ctx context.Context, userInput map[str
 			"client_input_params": map[string]any{
 				"contact_point": username, "password": encryptedPassword,
 				"password_contains_non_ascii": strings.IndexFunc(password, func(r rune) bool { return r > 127 }) >= 0,
+				"ig_vetted_device_nonces":     c.getSecureNonces(instagramVettedDeviceNonceType),
 			},
 		})
 		if paramsErr != nil {
@@ -615,7 +618,7 @@ func (c *Client) makeInstagramBloksRequest(
 		}
 		return nil, fmt.Errorf("failed to parse Instagram Bloks response: %w", err)
 	}
-	if appID == instagramCAALegacyHomepage && state != nil && instagramCAAValue(&bundle, state.AAC) == "" {
+	if requestErr == nil && appID == instagramCAALegacyHomepage && state != nil && instagramCAAValue(&bundle, state.AAC) == "" {
 		return nil, errors.New("instagram login page did not expose its CAA account access context")
 	}
 	if c.logRedactedLoginResponses {

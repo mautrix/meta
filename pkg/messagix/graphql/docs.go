@@ -13,6 +13,7 @@ type GraphQLDoc struct {
 }
 
 const IGDSlideDeltaProcessorQuery = "27931342966497053"
+const IGDirectRealtimeDeltasQuery = "282349697915770536482741491576"
 const IGDTypingIndicatorClientSubscription = "27563068933278040"
 
 var GraphQLDocs = map[string]GraphQLDoc{
@@ -24,6 +25,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		DocID:        "26934669346130743",
 		FriendlyName: "EBAddDeviceMutation",
 		NoRetry:      true,
+	},
+	"EBBatchRequestResignCdnUrlQuery": {
+		DocID:        "24784488421147370",
+		FriendlyName: "EBBatchRequestResignCdnUrlQuery",
 	},
 	"EBMessageRangeQueryForThreadsQuery": {
 		DocID:        "28543107645309813",
@@ -87,6 +92,22 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		CallerClass:  "DeidentifiedRelayEnvironment",
 		FriendlyName: "MSGRMediaReceiverFetchDeidentifiedQuery",
 	},
+	"CometStickerPickerCardQuery": {
+		DocID:        "28475074195489368",
+		FriendlyName: "CometStickerPickerCardQuery",
+	},
+	"useCometStickerPickerTrayPacksPaginationQuery": {
+		DocID:        "28388851920775024",
+		FriendlyName: "useCometStickerPickerTrayPacksPaginationQuery",
+	},
+	"CometStickerPickerPackContentRootQuery": {
+		DocID:        "25236323532672635",
+		FriendlyName: "CometStickerPickerPackContentRootQuery",
+	},
+	"CometStickerPickerPackContentPaginationQuery": {
+		DocID:        "32176334508681942",
+		FriendlyName: "CometStickerPickerPackContentPaginationQuery",
+	},
 	"IGDEditThreadNameDialogOffMsysMutation": {
 		DocID:        "26508340268868683",
 		FriendlyName: "IGDEditThreadNameDialogOffMsysMutation",
@@ -103,9 +124,49 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		ClientDocID:  "55765673517595645442718111522",
 		FriendlyName: "IGDirectUpdateThreadImageMutation",
 	},
+	"IGVettedDeviceNonces": {
+		ClientDocID:  "342079645311071320684241591031",
+		FriendlyName: "IGVettedDeviceNonces",
+	},
 	"IGDirectRemoveThreadImageMutation": {
 		ClientDocID:  "50027745113490480796280284264",
 		FriendlyName: "IGDirectRemoveThreadImageMutation",
+	},
+	"IGDirectGetInboxQuery": {
+		ClientDocID:  "342229998415342029751635190159",
+		FriendlyName: "IGDirectGetInboxQuery",
+	},
+	"IGDirectGetThreadAndPaginatedMessageListQuery": {
+		ClientDocID:  "415714540813850839888087885558",
+		FriendlyName: "IGDirectGetThreadAndPaginatedMessageListQuery",
+	},
+	"IGDirectEditMessageMutationPando": {
+		ClientDocID:  "230942130613574727333027324333",
+		FriendlyName: "IGDirectEditMessageMutation",
+	},
+	"IGDirectStoreStickerSendMutationPando": {
+		ClientDocID:  "39628187887122850888307863755",
+		FriendlyName: "IGDirectStoreStickerSendMutation",
+	},
+	"IGDirectItemSeenMutation": {
+		ClientDocID:  "421890028716509129940137474254",
+		FriendlyName: "IGDirectItemSeenMutation",
+	},
+	"IGDirectMuteThread": {
+		ClientDocID:  "327424623113876385440784900803",
+		FriendlyName: "IGDirectMuteThread",
+	},
+	"IGPinThreadMutation": {
+		ClientDocID:  "14536838318695625646166582129",
+		FriendlyName: "IGPinThreadMutation",
+	},
+	"IGRealtimeRegionHintQuery": {
+		ClientDocID:  "52232106014967282544118369806",
+		FriendlyName: "IGRealtimeRegionHintQuery",
+	},
+	"IGStickerConsolidatedQuery": {
+		ClientDocID:  "33864784116382645727617285904",
+		FriendlyName: "IGStickerConsolidatedQuery",
 	},
 	"PolarisDirectInboxQuery": {
 		DocID:        "27262915580045003",

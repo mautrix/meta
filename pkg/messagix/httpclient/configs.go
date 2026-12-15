@@ -22,6 +22,8 @@ type Configs struct {
 	Bitmap             *crypto.Bitmap
 	CSRBitmap          *crypto.Bitmap
 	ParentThreadKeys   []int64
+
+	MessengerOpenWrite bool
 }
 
 func NewConfigs(client Client) *Configs {
@@ -88,6 +90,7 @@ func (c *Configs) ParseFormInputs(inputs []InputTag, reflectedMs reflect.Value) 
 func (c *Configs) LoadBitmaps() (*crypto.Bitmap, *crypto.Bitmap) {
 	bitmap := crypto.NewBitmap().Update(c.Bitmap.BMap).ToCompressedString()
 	csrBitmap := crypto.NewBitmap().Update(c.CSRBitmap.BMap).ToCompressedString()
+	bitmap.BMap, csrBitmap.BMap = nil, nil
 
 	return bitmap, csrBitmap
 }
