@@ -95,6 +95,8 @@ var (
 		Name:        msgFlowMessengerName.Message(),
 		Description: msgFlowMessengerDescription.Message(),
 		ID:          FlowIDMessengerCookies,
+
+		RequiredClientCapabilities: []bridgev2.ClientCapability{bridgev2.ClientCapabilityWebviewThirdPartyCookies},
 	}
 	loginFlowMessengerLiteIOS = bridgev2.LoginFlow{
 		Name:        msgFlowMessengerLiteIOSName.Message(),
@@ -646,6 +648,10 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 
 func (m *MetaNativeLogin) handleLoginError(ctx context.Context, err error) (*bridgev2.LoginStep, error) {
 	if !errors.Is(err, httpclient.ErrPageInternalServerError) {
+		return nil, err
+	}
+	caps := m.startParams.ClientCapabilities
+	if len(caps) > 0 && !caps.Has(bridgev2.ClientCapabilityWebviewThirdPartyCookies) {
 		return nil, err
 	}
 	zerolog.Ctx(ctx).Warn().Err(err).Msg("Continuing Messenger Lite login on messenger.com after inbox load failure")
