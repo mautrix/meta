@@ -255,15 +255,13 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		otidStr := strconv.FormatInt(otid, 10)
 
 		var resp *table.LSTable
-		client := m.Client
-		if client == nil {
-			return nil, ErrNotConnected
-		}
+		var client *messagix.Client
 
 		// An attempt that fails after the tasks were written may still have been delivered, so later
 		// failures can't be certain either.
 		maybeSent := false
 		for retries := 0; retries < 5; retries++ {
+			client = m.Client
 			if err = client.WaitUntilCanSendMessages(ctx, 15*time.Second); err != nil {
 				log.Err(err).Msg("Error waiting to be able to send messages, retrying")
 			} else {

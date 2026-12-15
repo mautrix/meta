@@ -445,6 +445,9 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 	}
 	if tbl.GetFolderName() == folderE2EECutover {
 		chatInfo.ExtraUpdates = bridgev2.MergeExtraUpdaters(chatInfo.ExtraUpdates, markPortalAsEncrypted)
+		if m.LoginMeta.Platform.IsMessenger() && *chatInfo.Type == database.RoomTypeDM && chatInfo.Members.OtherUserID != "" {
+			m.applyDMReadOnlyPowerLevels(chatInfo.Members, chatInfo.Members.OtherUserID, false)
+		}
 	}
 	if tbl.GetCannotReplyReason() == "broadcast_chat_read_only" {
 		chatInfo.Members.PowerLevels = &bridgev2.PowerLevelOverrides{

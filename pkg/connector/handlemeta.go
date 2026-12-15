@@ -810,13 +810,24 @@ func setFBThreadKey(fbKey int64) func(context.Context, *bridgev2.Portal) bool {
 func (m *MetaClient) handleMoveThreadToE2EE(tk handlerParams, msg *table.LSMoveThreadToE2EECutoverFolder) bridgev2.RemoteEvent {
 	if tk.Sync != nil {
 		tk.Sync.Info.ExtraUpdates = bridgev2.MergeExtraUpdaters(tk.Sync.Info.ExtraUpdates, markPortalAsEncrypted)
+		if m.LoginMeta.Platform.IsMessenger() && tk.Sync.Info.Members != nil && tk.Sync.Info.Members.OtherUserID != "" {
+			m.applyDMReadOnlyPowerLevels(tk.Sync.Info.Members, tk.Sync.Info.Members.OtherUserID, false)
+		}
 		return nil
 	}
-	return m.wrapChatInfoChange(tk.ID, 0, 0, tk.Type, &bridgev2.ChatInfoChange{
+	change := &bridgev2.ChatInfoChange{
 		ChatInfo: &bridgev2.ChatInfo{
 			ExtraUpdates: markPortalAsEncrypted,
 		},
-	}, "LSMoveThreadToE2EECutoverFolder")
+	}
+	if m.LoginMeta.Platform.IsMessenger() && (tk.Type.IsOneToOne() || tk.Type == table.UNKNOWN_THREAD_TYPE) && metaid.MakeUserLoginID(tk.ID) != m.UserLogin.ID {
+		otherUserID := metaid.MakeUserID(tk.ID)
+		change.MemberChanges = &bridgev2.ChatMemberList{
+			OtherUserID: otherUserID,
+		}
+		m.applyDMReadOnlyPowerLevels(change.MemberChanges, otherUserID, false)
+	}
+	return m.wrapChatInfoChange(tk.ID, 0, 0, tk.Type, change, "LSMoveThreadToE2EECutoverFolder")
 }
 
 func (m *MetaClient) wrapReaction(portalKey networkid.PortalKey, uncertainReceiver bool, sender int64, messageID, emoji string) *simplevent.Reaction {
