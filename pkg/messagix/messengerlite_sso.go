@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -25,6 +26,8 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
+
+var ErrMRegNonceRejected = errors.New("mreg nonce was rejected")
 
 func isAllowedFacebookWebHost(host string) bool {
 	return host == "m.facebook.com" || host == "www.facebook.com"
@@ -327,10 +330,14 @@ func (m *MessengerLiteMethods) exchangeMRegNonce(
 	}
 	switch {
 	case unmarshalErr == nil && authResp.Err() != nil:
-		if reqErr != nil {
-			return nil, nil, fmt.Errorf("%w: %w", reqErr, authResp.Err())
+		err := authResp.Err()
+		if authResp.Error != nil && authResp.Error.Code == 401 {
+			err = fmt.Errorf("%w: %w", ErrMRegNonceRejected, err)
 		}
-		return nil, nil, authResp.Err()
+		if reqErr != nil {
+			return nil, nil, fmt.Errorf("%w: %w", reqErr, err)
+		}
+		return nil, nil, err
 	case reqErr != nil:
 		return nil, nil, fmt.Errorf("exchanging mreg nonce for native session: %w", reqErr)
 	case unmarshalErr != nil:
