@@ -59,18 +59,17 @@ const instagramExtractJS = `(() => {
 		const dialogs = shown ? [...document.querySelectorAll("div[role=dialog]")].filter(dialog => /cookie/i.test(dialog.textContent)) : []
 		const controls = dialogs.flatMap(dialog => [...dialog.querySelectorAll("button, [role=button]")])
 		const label = control => (control.getAttribute("aria-label") || control.textContent || "").trim().toLowerCase()
-		let decline = controls.find(control => ["decline optional cookies", "only allow essential cookies"].includes(label(control)))
-		if (!decline) {
-			const buttons = dialogs
-				.map(dialog => dialog.querySelectorAll("button"))
-				.find(buttons => buttons.length > 1)
-			decline = buttons?.[buttons.length - 1]
-		}
+		const decline = controls.find(control => ["decline optional cookies", "only allow essential cookies"].includes(label(control)))
+		const fallback = !decline && !clicked.size && dialogs
+			.map(dialog => dialog.querySelectorAll("button"))
+			.find(buttons => buttons.length > 1)
 		if (decline && !clicked.has(decline)) {
 			clicked.add(decline)
 			decline.click()
+		} else if (fallback) {
+			fallback[fallback.length - 1].click()
 		}
-		if ((clicked.size && !decline) || (initial && polaris && !shown) || Date.now() - started > 30000) {
+		if (fallback || (clicked.size && !decline) || (initial && polaris && !shown) || Date.now() - started > 30000) {
 			clearInterval(declineCookies)
 		}
 	}, 500)
