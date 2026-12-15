@@ -52,32 +52,49 @@ func (st *mailboxResnapshotState) clearLocked() {
 	st.pending = false
 }
 
-func (st *mailboxResnapshotState) startSession(ctx context.Context) uint64 {
-	st.Lock()
-	defer st.Unlock()
+func (st *mailboxResnapshotState) stopLocked() {
 	st.session++
-	st.sessionCtx = ctx
+	st.sessionCtx = nil
 	st.clearLocked()
-	return st.session
+}
+
+func (c *Client) startMailboxResnapshotSession(owner *context.CancelFunc, ctx context.Context) uint64 {
+	c.mailboxResnapshot.Lock()
+	defer c.mailboxResnapshot.Unlock()
+	if ctx == nil || ctx.Err() != nil || c.stopCurrentConnections.Load() != owner {
+		return 0
+	}
+	c.mailboxResnapshot.session++
+	c.mailboxResnapshot.sessionCtx = ctx
+	c.mailboxResnapshot.clearLocked()
+	return c.mailboxResnapshot.session
+}
+
+func (c *Client) stopMailboxResnapshotIfCurrent(owner *context.CancelFunc) {
+	c.mailboxResnapshot.Lock()
+	defer c.mailboxResnapshot.Unlock()
+	if c.stopCurrentConnections.Load() != owner {
+		return
+	}
+	c.mailboxResnapshot.stopLocked()
 }
 
 func (st *mailboxResnapshotState) stopSession(session uint64) {
+	if session == 0 {
+		return
+	}
 	st.Lock()
 	defer st.Unlock()
 	if st.session != session {
 		return
 	}
-	st.session++
-	st.sessionCtx = nil
-	st.clearLocked()
+	st.stopLocked()
 }
 
 func (st *mailboxResnapshotState) stop() {
 	st.Lock()
 	defer st.Unlock()
-	st.session++
-	st.sessionCtx = nil
-	st.clearLocked()
+	st.stopLocked()
 }
 
 func (st *mailboxResnapshotState) currentSession() uint64 {
@@ -86,20 +103,49 @@ func (st *mailboxResnapshotState) currentSession() uint64 {
 	return st.session
 }
 
-func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenInsertThread) map[int64]struct{} {
+func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenInsertThread) {
 	st.Lock()
 	defer st.Unlock()
 	if st.lastActivity == nil {
 		st.lastActivity = make(map[int64]int64, len(threads))
 	}
-	changed := make(map[int64]struct{})
 	for _, thread := range threads {
 		if thread.LastActivityTimestampMs > st.lastActivity[thread.ThreadKey] {
 			st.lastActivity[thread.ThreadKey] = thread.LastActivityTimestampMs
-			changed[thread.ThreadKey] = struct{}{}
+		}
+	}
+}
+
+func (st *mailboxResnapshotState) changedActivity(threads []*table.LSDeleteThenInsertThread) map[int64]int64 {
+	st.Lock()
+	defer st.Unlock()
+	changed := make(map[int64]int64)
+	for _, thread := range threads {
+		prev := st.lastActivity[thread.ThreadKey]
+		if cur, ok := changed[thread.ThreadKey]; ok && cur > prev {
+			prev = cur
+		}
+		if thread.LastActivityTimestampMs > prev {
+			changed[thread.ThreadKey] = thread.LastActivityTimestampMs
 		}
 	}
 	return changed
+}
+
+func (st *mailboxResnapshotState) commitActivity(changed map[int64]int64) {
+	if len(changed) == 0 {
+		return
+	}
+	st.Lock()
+	defer st.Unlock()
+	if st.lastActivity == nil {
+		st.lastActivity = make(map[int64]int64, len(changed))
+	}
+	for threadKey, ts := range changed {
+		if ts > st.lastActivity[threadKey] {
+			st.lastActivity[threadKey] = ts
+		}
+	}
 }
 
 func (st *mailboxResnapshotState) dumpActivity() map[int64]int64 {
@@ -139,7 +185,7 @@ func isSequenceOnlyMailboxTransaction(tbl *table.LSTable) bool {
 	return true
 }
 
-func filterTableThreads(tbl *table.LSTable, threads map[int64]struct{}) {
+func filterTableThreads(tbl *table.LSTable, threads map[int64]int64) {
 	val := reflect.ValueOf(tbl).Elem()
 	for i := range val.NumField() {
 		field := val.Field(i)
@@ -195,7 +241,7 @@ func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 func (c *Client) scheduleMailboxResnapshotSession(ctx context.Context, session uint64) {
 	c.mailboxResnapshot.Lock()
 	defer c.mailboxResnapshot.Unlock()
-	if c.mailboxResnapshot.session != session {
+	if session == 0 || c.mailboxResnapshot.session != session {
 		return
 	}
 	c.scheduleMailboxResnapshotLocked(ctx)
@@ -248,14 +294,13 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.Unlock()
 
 	var snapshotOK bool
-	err := c.syncManager.ResyncDatabase(runCtx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) {
-		snapshotOK = true
-		changed := c.mailboxResnapshot.updateActivity(tbl.LSDeleteThenInsertThread)
+	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) error {
+		changed := c.mailboxResnapshot.changedActivity(tbl.LSDeleteThenInsertThread)
 		changedKeys := make([]int64, 0, len(changed))
 		for key := range changed {
 			changedKeys = append(changedKeys, key)
 		}
-		zerolog.Ctx(runCtx).Debug().
+		zerolog.Ctx(ctx).Debug().
 			Int("thread_count", len(tbl.LSDeleteThenInsertThread)).
 			Ints64("changed_threads", changedKeys).
 			Msg("Resnapshotted mailbox")
@@ -265,11 +310,24 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 			tbl.LSExecuteFirstBlockForSyncTransaction = nil
 			tbl.LSExecuteFinallyBlockForSyncTransaction = nil
 			tbl.LSUpsertSyncGroupThreadsRange = nil
-			c.HandleEvent(runCtx, tbl)
+			c.HandleEvent(ctx, tbl)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.mailboxResnapshot.commitActivity(changed)
 		} else {
-			c.mailboxResnapshot.expectEcho(cursor)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if runCtx.Err() == nil {
+				c.mailboxResnapshot.expectEcho(cursor)
+			}
 		}
+		snapshotOK = true
+		return nil
 	})
+
+	rateLimited := !snapshotOK && errors.Is(err, httpclient.ErrRateLimited)
 
 	c.mailboxResnapshot.Lock()
 	sameSession := c.mailboxResnapshot.session == session && runCtx.Err() == nil
@@ -278,13 +336,12 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	if c.mailboxResnapshot.session == session {
 		c.mailboxResnapshot.cancelRun = nil
 	}
+	c.mailboxResnapshot.last = time.Now()
 	if snapshotOK {
 		c.mailboxResnapshot.backoff = 0
-	}
-	if sameSession {
-		c.mailboxResnapshot.last = time.Now()
-		if !snapshotOK && errors.Is(err, httpclient.ErrRateLimited) {
-			c.mailboxResnapshot.backoff = min(max(c.mailboxResnapshot.backoff*2, mailboxResnapshotInitialBackoff), mailboxResnapshotMaxBackoff)
+	} else if rateLimited {
+		c.mailboxResnapshot.backoff = min(max(c.mailboxResnapshot.backoff*2, mailboxResnapshotInitialBackoff), mailboxResnapshotMaxBackoff)
+		if sameSession {
 			c.mailboxResnapshot.pending = true
 		}
 	}
@@ -294,7 +351,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	}
 	c.mailboxResnapshot.Unlock()
 
-	if err != nil && sameSession {
+	if err != nil && (sameSession || (rateLimited && ctx.Err() == nil)) {
 		logEvt := zerolog.Ctx(ctx).Err(err)
 		if backoff > 0 {
 			logEvt = logEvt.Dur("backoff", backoff)

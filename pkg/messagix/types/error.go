@@ -75,8 +75,8 @@ func (er *ErrorResponse) Is(other error) bool {
 var errNullGraphQLError = errors.New("graphql error: null")
 
 func (er *ErrorResponse) IsRateLimited() bool {
-	if er.ErrorCode != 0 {
-		return er.ErrorCode == GraphQLErrorCodeRateLimited
+	if er.ErrorCode == GraphQLErrorCodeRateLimited {
+		return true
 	}
 	for _, gqlErr := range er.Errors {
 		if gqlErr != nil && gqlErr.Code == GraphQLErrorCodeRateLimited {

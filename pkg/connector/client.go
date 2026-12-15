@@ -195,6 +195,39 @@ const (
 	MaxConnectRetryDelay       = time.Hour
 )
 
+func inspectGraphQLErrors(err error) (primary *types.GraphQLError, retryable bool) {
+	var sawTransient, sawNonTransientCritical bool
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		if gqlErr, ok := e.(*types.GraphQLError); ok && gqlErr != nil {
+			if primary == nil || (primary.IsNotCritical && !gqlErr.IsNotCritical) {
+				primary = gqlErr
+			}
+			if gqlErr.RequiresReauth {
+				sawNonTransientCritical = true
+			} else if gqlErr.IsTransient {
+				sawTransient = true
+			} else if !gqlErr.IsNotCritical {
+				sawNonTransientCritical = true
+			}
+			return
+		}
+		switch unwrapped := e.(type) {
+		case interface{ Unwrap() error }:
+			walk(unwrapped.Unwrap())
+		case interface{ Unwrap() []error }:
+			for _, sub := range unwrapped.Unwrap() {
+				walk(sub)
+			}
+		}
+	}
+	walk(err)
+	return primary, sawTransient && !sawNonTransientCritical
+}
+
 func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts int) {
 	if m.LoginMeta.Platform == types.Instagram {
 		m.permanentErrored.Store(true)
@@ -325,7 +358,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				UserAction: status.UserActionRestart,
 				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
 			})
-		} else if errors.Is(err, httpclient.ErrRateLimited) {
+		} else if errors.Is(err, httpclient.ErrRateLimited) && !errors.Is(err, &types.ErrorResponse{ErrorCode: 1357053}) {
 			stateEvt := status.StateUnknownError
 			if attempts < MaxRateLimitConnectRetries {
 				stateEvt = status.StateTransientDisconnect
@@ -357,9 +390,9 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 			if stateEvt == status.StateTransientDisconnect {
 				m.connectWithRetry(retryCtx, ctx, attempts+1)
 			}
-		} else if gqlErr := (&types.GraphQLError{}); errors.As(err, &gqlErr) {
+		} else if gqlErr, retryable := inspectGraphQLErrors(err); gqlErr != nil {
 			stateEvt := status.StateUnknownError
-			if gqlErr.IsTransient && attempts < MaxConnectRetries {
+			if retryable && attempts < MaxConnectRetries {
 				stateEvt = status.StateTransientDisconnect
 			}
 			m.UserLogin.BridgeState.Send(status.BridgeState{
