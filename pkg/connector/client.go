@@ -188,7 +188,11 @@ func (m *MetaClient) connect(ctx context.Context) {
 	m.connectWithRetry(retryCtx, ctx, 0)
 }
 
-const MaxConnectRetries = 10
+const (
+	MaxConnectRetries          = 10
+	MaxInboxServerErrorRetries = 16
+	MaxConnectRetryDelay       = time.Hour
+)
 
 func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts int) {
 	if m.LoginMeta.Platform == types.Instagram {
@@ -217,7 +221,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 		return
 	}
 	if attempts > 0 {
-		retryIn := time.Duration(1<<attempts) * time.Second
+		retryIn := min(time.Duration(1<<attempts)*time.Second, MaxConnectRetryDelay)
 		zerolog.Ctx(ctx).Debug().Stringer("retry_in", retryIn).Msg("Sleeping before retrying connection")
 		select {
 		case <-time.After(retryIn):
@@ -334,6 +338,12 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				Error:      MetaGraphQLError,
 				Message:    gqlErr.Message,
 			})
+		} else if m.LoginMeta.Platform.IsMessengerLite() && errors.Is(err, httpclient.ErrPageInternalServerError) && attempts < MaxInboxServerErrorRetries {
+			m.UserLogin.BridgeState.Send(status.BridgeState{
+				StateEvent: status.StateTransientDisconnect,
+				Error:      MetaConnectError,
+			})
+			m.connectWithRetry(retryCtx, ctx, attempts+1)
 		} else if attempts < MaxConnectRetries && !errors.Is(err, httpclient.ErrVersionIDNotFound) {
 			m.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,

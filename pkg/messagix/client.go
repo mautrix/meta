@@ -53,6 +53,7 @@ type Client struct {
 	eventHandler EventHandler
 	configs      *httpclient.Configs
 	syncManager  *SyncManager
+	lastReload   time.Time
 
 	cookies *cookies.Cookies
 
@@ -152,7 +153,7 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 		Configs:     c.configs,
 		SyncStore:   c.syncManager.store,
 		PacketsSent: uint16(c.packetsSent.Load()),
-		Timestamp:   time.Now(),
+		Timestamp:   c.lastReload,
 
 		MailboxActivity: c.mailboxResnapshot.dumpActivity(),
 	})
@@ -169,13 +170,14 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	var dumped dumpedState
 	if err := json.Unmarshal(state, &dumped); err != nil {
 		return err
-	} else if !dumped.Timestamp.IsZero() && time.Since(dumped.Timestamp) > MaxCachedStateAge {
+	} else if time.Since(dumped.Timestamp) > MaxCachedStateAge {
 		return fmt.Errorf("%w (created at %s)", ErrCachedStateTooOld, dumped.Timestamp)
 	}
 
 	c.configs = dumped.Configs
 	c.configs.SetClient(c)
 	c.http.SetConfigs(c.configs)
+	c.lastReload = dumped.Timestamp
 	c.syncManager = c.newSyncManager()
 	c.syncManager.store = dumped.SyncStore
 	c.syncManager.syncParams = &c.configs.BrowserConfigTable.LSPlatformMessengerSyncParams
@@ -205,6 +207,7 @@ func (c *Client) LoadMessagesPage(ctx context.Context) (types.UserInfo, *table.L
 	if err != nil {
 		return nil, nil, err
 	}
+	c.lastReload = time.Now()
 	if ls != nil {
 		c.mailboxResnapshot.updateActivity(ls.LSDeleteThenInsertThread)
 	}
