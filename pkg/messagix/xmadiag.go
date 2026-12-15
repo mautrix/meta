@@ -68,3 +68,39 @@ func (c *Client) logPendingXMAShapes(ctx context.Context, tbl *table.LSTable) {
 		return true
 	})
 }
+
+func (c *Client) logMetadataDataclassShapes(ctx context.Context, push *nativeMailboxPush) {
+	if len(push.MetadataDataclassCalls) == 0 {
+		return
+	}
+	pending := false
+	xmaDiagPending.Range(func(k, v any) bool {
+		pending = true
+		return false
+	})
+	for _, args := range push.MetadataDataclassCalls {
+		var matched string
+		shapes := make([]map[string]any, 0, len(args))
+		for i, arg := range args {
+			if s, ok := arg.(string); ok {
+				if _, isPending := xmaDiagPending.Load(s); isPending {
+					matched = s
+				}
+			}
+			if arg == nil {
+				continue
+			}
+			desc := datascript.DescribeValue(arg)
+			desc["literal"] = i
+			shapes = append(shapes, desc)
+		}
+		if matched == "" && !pending {
+			continue
+		}
+		zerolog.Ctx(ctx).Info().
+			Str("xma_diag_message_id", matched).
+			Any("metadata_dataclass_args", shapes).
+			Ints64("procedures", push.Procedures).
+			Msg("XMA diag: native setMessageMetadataDataclass call")
+	}
+}

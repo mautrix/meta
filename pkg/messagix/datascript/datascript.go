@@ -56,6 +56,8 @@ type Program struct {
 	SequenceIDs []int64
 	// NextCursor is the cursor to resume the stream from after this push.
 	NextCursor string
+
+	MetadataDataclassCalls [][]any
 }
 
 // Complete reports whether every procedure in the push was decoded and it carries a cursor.
@@ -177,6 +179,8 @@ func (p *Program) call(args, frame, stack []any) {
 		} else {
 			p.Unresolved = append(p.Unresolved, id)
 		}
+	} else if id == 4580083292976619137 {
+		p.MetadataDataclassCalls = append(p.MetadataDataclassCalls, slices.Clone(args[1:]))
 	} else if _, ignored := ignoredProcedures[id]; !ignored && !slices.Contains(p.Unknown, id) {
 		p.Unknown = append(p.Unknown, id)
 	}

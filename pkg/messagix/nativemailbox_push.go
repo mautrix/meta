@@ -126,6 +126,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 	tbl, rows := push.Table()
 	push.complete = push.Complete() && !hasUnusableXMA(tbl)
 	c.logUnusableXMAShapes(ctx, push, tbl)
+	c.logMetadataDataclassShapes(ctx, push)
 	push.covered = push.complete && !hasAdminMessage(tbl)
 	c.nativeMailbox.notePush(push)
 	zerolog.Ctx(ctx).Debug().
