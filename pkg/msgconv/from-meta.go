@@ -638,11 +638,17 @@ func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, datac
 	for _, item := range dc.Content.List {
 		templates = append(templates, item.CustomTemplateData)
 	}
+	basePartID, _ := ctx.Value(mediadl.ContextKeyPartID).(networkid.PartID)
 	var parts []*bridgev2.ConvertedMessagePart
 	for _, template := range templates {
 		if template == nil {
 			continue
-		} else if part := mc.xmaBloksTemplateToMatrix(ctx, template.Payload); part != nil {
+		}
+		itemCtx := ctx
+		if len(parts) > 0 && basePartID != "" {
+			itemCtx = context.WithValue(ctx, mediadl.ContextKeyPartID, networkid.PartID(fmt.Sprintf("%s_%d", basePartID, len(parts))))
+		}
+		if part := mc.xmaBloksTemplateToMatrix(itemCtx, template.Payload); part != nil {
 			parts = append(parts, part)
 		}
 	}
