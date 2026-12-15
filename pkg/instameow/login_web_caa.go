@@ -189,7 +189,7 @@ func (c *Client) instagramCAAWebMutation(ctx context.Context, operation, docID s
 	}
 	// A rejected or lost response is terminal for this submission, never a reason
 	// to try AJAX or the mobile password endpoint with the same credentials.
-	return c.instagramWebGraphQLRequest(ctx, rq, c.GetEndpoint("login"), csrf, "")
+	return c.instagramWebGraphQLRequest(ctx, rq, c.GetEndpoint("login"), csrf, nil)
 }
 
 // instagramWebChallengeFromRedirect returns a webview challenge for a CAA login
@@ -225,7 +225,7 @@ func (c *Client) handleInstagramCAAWebLoginResponse(ctx context.Context, body []
 	}
 	errorStyle := data.Get("error_style").String()
 	switch errorStyle {
-	case "INLINE", "GENERIC_BANNER", "RATE_LIMIT_BANNER":
+	case "INLINE", "INLINE_PASSWORD", "GENERIC_BANNER", "RATE_LIMIT_BANNER":
 	default:
 		errorStyle = "other"
 	}
@@ -339,7 +339,7 @@ func (c *Client) handleInstagramCAAWebLoginResponse(ctx context.Context, body []
 		return nil, ErrInstagramWebCheckpointUnsupported
 	}
 	// INLINE is the frontend's recoverable input-error style, not a server failure.
-	if data.Get("error_style").String() == "INLINE" && data.Get("error_message.text").String() != "" {
+	if (errorStyle == "INLINE" || errorStyle == "INLINE_PASSWORD") && data.Get("error_message.text").String() != "" {
 		return nil, ErrInstagramWebCredentialsRejected
 	}
 	style, message, code := data.Get("error_style"), data.Get("error_message"), data.Get("error_code")
