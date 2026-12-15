@@ -566,8 +566,8 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 			},
 		}}
 	} else if errors.Is(err, mediadl.ErrURLNotFound) && att.XmaDataclass != "" {
-		if part := mc.xmaBloksTemplateToMatrix(ctx, att.XmaDataclass); part != nil {
-			return []*bridgev2.ConvertedMessagePart{part}
+		if parts := mc.xmaBloksTemplatesToMatrix(ctx, att.XmaDataclass); len(parts) > 0 {
+			return parts
 		}
 	}
 	if err != nil {
@@ -588,11 +588,18 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 	return parts
 }
 
+type xmaCustomTemplateData struct {
+	Payload string `json:"payload"`
+}
+
+// xmaTemplateDataclass is the content of an XMA dataclass: XMSGXmaSingleContent has one
+// custom_template_data, XMSGXmaMultiContent has a list of items that each have one.
 type xmaTemplateDataclass struct {
 	Content struct {
-		CustomTemplateData *struct {
-			Payload string `json:"payload"`
-		} `json:"custom_template_data"`
+		CustomTemplateData *xmaCustomTemplateData `json:"custom_template_data"`
+		List               []struct {
+			CustomTemplateData *xmaCustomTemplateData `json:"custom_template_data"`
+		} `json:"list"`
 	} `json:"content"`
 }
 
@@ -622,12 +629,39 @@ func findBloksOnClick(comp *bloks.BloksTreeComponent, fn bloks.BloksFunctionID) 
 	return findBloksCall(&script.AST, fn)
 }
 
-func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, dataclass string) *bridgev2.ConvertedMessagePart {
+func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, dataclass string) []*bridgev2.ConvertedMessagePart {
 	var dc xmaTemplateDataclass
-	var bundle bloks.BloksBundle
-	if err := json.Unmarshal([]byte(dataclass), &dc); err != nil || dc.Content.CustomTemplateData == nil {
+	if err := json.Unmarshal([]byte(dataclass), &dc); err != nil {
 		return nil
-	} else if err = json.Unmarshal([]byte(dc.Content.CustomTemplateData.Payload), &bundle); err != nil {
+	}
+	templates := []*xmaCustomTemplateData{dc.Content.CustomTemplateData}
+	for _, item := range dc.Content.List {
+		templates = append(templates, item.CustomTemplateData)
+	}
+	basePartID, _ := ctx.Value(mediadl.ContextKeyPartID).(networkid.PartID)
+	var parts []*bridgev2.ConvertedMessagePart
+	mediaParts := 0
+	for _, template := range templates {
+		if template == nil {
+			continue
+		}
+		itemCtx := ctx
+		if mediaParts > 0 && basePartID != "" {
+			itemCtx = context.WithValue(ctx, mediadl.ContextKeyPartID, networkid.PartID(fmt.Sprintf("%s_%d", basePartID, mediaParts)))
+		}
+		if part := mc.xmaBloksTemplateToMatrix(itemCtx, template.Payload); part != nil {
+			parts = append(parts, part)
+			if part.ID != "" {
+				mediaParts++
+			}
+		}
+	}
+	return parts
+}
+
+func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payload string) *bridgev2.ConvertedMessagePart {
+	var bundle bloks.BloksBundle
+	if err := json.Unmarshal([]byte(payload), &bundle); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to parse XMA Bloks template")
 		return nil
 	}
