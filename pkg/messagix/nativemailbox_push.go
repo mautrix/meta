@@ -3,10 +3,8 @@ package messagix
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/rs/zerolog"
-	"github.com/tidwall/gjson"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/datascript"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -14,13 +12,12 @@ import (
 
 type nativeMailboxPush struct {
 	*datascript.Program
-	complete bool
-	covered  bool
+	covered bool
 }
 
 // dropped reports whether the push changed something the bridge didn't apply.
 func (push *nativeMailboxPush) dropped() bool {
-	return !push.complete && push.HasChanges()
+	return !push.Complete() && push.HasChanges()
 }
 
 func nativeMailboxNextCursor(payload []byte) (string, error) {
@@ -65,47 +62,6 @@ func hasAdminMessage(tbl *table.LSTable) bool {
 	return false
 }
 
-func hasUnusableXMA(tbl *table.LSTable) bool {
-	skip := make(map[string]bool)
-	for _, msg := range tbl.LSInsertMessage {
-		skip[msg.MessageId] = skip[msg.MessageId] || msg.IsUnsent
-	}
-	for _, msg := range tbl.LSUpsertMessage {
-		skip[msg.MessageId] = skip[msg.MessageId] || msg.IsUnsent
-	}
-	for _, msg := range tbl.LSDeleteThenInsertMessage {
-		skip[msg.MessageId] = skip[msg.MessageId] || msg.IsUnsent
-	}
-	for _, poll := range tbl.LSAddPollForThread {
-		skip[poll.LastUpdateMessageID] = true
-	}
-	for _, update := range tbl.LSUpdatePollAdminMessageSummary {
-		skip[update.MessageID] = true
-	}
-	for _, poll := range tbl.LSVerifyPollExists {
-		skip[poll.MessageID] = true
-	}
-	ctas := make(map[string]*table.LSInsertAttachmentCta, len(tbl.LSInsertAttachmentCta))
-	for _, cta := range tbl.LSInsertAttachmentCta {
-		ctas[cta.AttachmentFbid] = cta
-	}
-	for _, xma := range tbl.LSInsertXmaAttachment {
-		if skipped, ok := skip[xma.MessageId]; !ok || skipped {
-			continue
-		} else if cta := ctas[xma.AttachmentFbid]; cta != nil && (strings.HasPrefix(cta.Type_, "xma_poll_") ||
-			strings.HasPrefix(cta.Type_, "xma_rtc_") ||
-			cta.Type_ == "xma_live_location_sharing" ||
-			(cta.Type_ == "xma_web_url" && cta.TargetId == 0 && cta.NativeUrl == "" && strings.Contains(cta.ActionUrl, "/l.php?"))) {
-			continue
-		}
-		if xma.PlayableUrl == "" && xma.PreviewUrl == "" && xma.TitleText == "" &&
-			gjson.Get(xma.XmaDataclass, "content.custom_template_data.payload").String() == "" {
-			return true
-		}
-	}
-	return false
-}
-
 func (c *Client) handleNativeMailboxFrame(ctx context.Context, frame []byte) (*nativeMailboxPush, error) {
 	resp, ok := parseNativeMailboxResponse(frame)
 	if !ok {
@@ -116,7 +72,7 @@ func (c *Client) handleNativeMailboxFrame(ctx context.Context, frame []byte) (*n
 
 func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte) (*nativeMailboxPush, error) {
 	if len(payload) == 0 {
-		return &nativeMailboxPush{Program: &datascript.Program{}, complete: true, covered: true}, nil
+		return &nativeMailboxPush{Program: &datascript.Program{}, covered: true}, nil
 	}
 	program, err := datascript.Parse(payload)
 	if err != nil {
@@ -124,8 +80,8 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 	}
 	push := &nativeMailboxPush{Program: program}
 	tbl, rows := push.Table()
-	push.complete = push.Complete() && !hasUnusableXMA(tbl)
-	push.covered = push.complete && !hasAdminMessage(tbl)
+	complete := push.Complete()
+	push.covered = complete && !hasAdminMessage(tbl)
 	c.nativeMailbox.notePush(push)
 	zerolog.Ctx(ctx).Debug().
 		Int("payload_bytes", len(payload)).
@@ -136,7 +92,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 		Ints64("unknown", push.Unknown).
 		Bool("covered", push.covered).
 		Msg("Received native mailbox push")
-	if push.complete && rows > 0 {
+	if complete && rows > 0 {
 		c.HandleEvent(ctx, tbl)
 	}
 	return push, nil
