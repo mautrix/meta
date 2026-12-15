@@ -22,6 +22,7 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv"
@@ -79,10 +80,19 @@ func (evt *VerifyThreadExistsEvent) ShouldCreatePortal() bool {
 	if evt.m.requestedThreads.Add(evt.ThreadKey) {
 		log := evt.m.UserLogin.Log.With().Int64("thread_id", evt.ThreadKey).Logger()
 		log.Debug().Msg("Sending create thread request for unknown thread in verifyThreadExists")
-		err := evt.m.requestThreadInfo(log.WithContext(evt.m.Main.Bridge.BackgroundCtx), evt.ThreadKey)
+		resp, err := evt.m.Client.ExecuteTasks(log.WithContext(evt.m.Main.Bridge.BackgroundCtx), &socket.CreateThreadTask{
+			ThreadFBID:                evt.ThreadKey,
+			ForceUpsert:               0,
+			UseOpenMessengerTransport: 0,
+			SyncGroup:                 1,
+			MetadataOnly:              0,
+			PreviewOnly:               0,
+		})
 		if err != nil {
 			log.Err(err).Msg("Failed to request full thread info")
 			evt.m.requestedThreads.Remove(evt.ThreadKey)
+		} else {
+			log.Trace().Any("response", resp).Msg("Requested full thread info")
 		}
 	}
 	// Minimal info is enough for DMs, but other threads only get members and a name from
