@@ -147,7 +147,6 @@ func (ic *IGClient) HandleMatrixPollVote(ctx context.Context, msg *bridgev2.Matr
 			Timestamp: ts,
 			Metadata:  &metaid.MessageMetadata{PollResponse: true},
 		},
-		StreamOrder: ts.UnixMilli(),
 		PostSave: func(ctx context.Context, _ *database.Message) {
 			updated := *meta
 			updated.PollVotes = maps.Clone(meta.PollVotes)
