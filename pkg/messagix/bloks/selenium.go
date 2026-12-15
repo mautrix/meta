@@ -2130,7 +2130,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			localVarsSnapshot = cloneBloksLiteralMap(pickerPage.Interpreter.LocalVars, 0)
 		}
 		restorePickerState := func() {
-			if b.CurrentPage != pickerPage || pickerPage.Interpreter == nil {
+			if b.State != StateChooseMFAPage || b.CurrentPage != pickerPage || pickerPage.Interpreter == nil {
 				return
 			}
 			if pickerPage.Interpreter.SessionStore != nil && sessionStoreSnapshot != nil {
