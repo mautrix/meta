@@ -44,8 +44,9 @@ func (ic *IGClient) stickerPackMetadata(ctx context.Context, section *slidetypes
 }
 
 func (ic *IGClient) stickerPackIcon(ctx context.Context, section *slidetypes.StickerTraySection) id.ContentURIString {
-	parsed, err := url.Parse(section.IconV2.LightSelected)
-	if section.IconV2.LightSelected == "" || err != nil {
+	iconURL := section.IconURL()
+	parsed, err := url.Parse(iconURL)
+	if iconURL == "" || err != nil {
 		return ""
 	}
 	// Icon URLs have rotating signatures and hosts, so the cache is keyed by the CDN path.
@@ -53,7 +54,7 @@ func (ic *IGClient) stickerPackIcon(ctx context.Context, section *slidetypes.Sti
 	if mxc := ic.Main.Bridge.DB.KV.Get(ctx, key); mxc != "" {
 		return id.ContentURIString(mxc)
 	}
-	mxc, _, _, err := ic.uploadSticker(ctx, section.IconV2.LightSelected, section.ID)
+	mxc, _, _, err := ic.uploadSticker(ctx, iconURL, section.ID)
 	if err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Str("pack_id", section.ID).Msg("Failed to upload Instagram sticker pack icon")
 		return ""

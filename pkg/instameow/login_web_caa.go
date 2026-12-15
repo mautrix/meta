@@ -196,15 +196,20 @@ func (c *Client) instagramCAAWebMutation(ctx context.Context, operation, docID s
 // response whose redirect_uri points at a verification the bridge cannot complete
 // itself, or nil if there is no trusted instagram.com URL to hand off.
 func instagramWebChallengeFromRedirect(data gjson.Result) *InstagramWebTwoFactorChallenge {
-	redirect := strings.TrimSpace(data.Get("redirect_uri").String())
+	field := data.Get("redirect_uri")
+	if field.Type != gjson.String {
+		return nil
+	}
+	redirect := strings.TrimSpace(field.String())
 	if redirect == "" {
 		return nil
 	}
-	target, valid := resolveInstagramAuthPlatformURL("https://www.instagram.com/", redirect)
-	if !valid {
-		return nil
+	if target, valid := resolveInstagramAuthPlatformURL("https://www.instagram.com/", redirect); valid {
+		return &InstagramWebTwoFactorChallenge{ChallengeURL: target.String()}
+	} else if target, valid := resolveInstagramAuthPlatformWebviewURL("https://www.instagram.com/", redirect); valid {
+		return &InstagramWebTwoFactorChallenge{ChallengeURL: target.String()}
 	}
-	return &InstagramWebTwoFactorChallenge{ChallengeURL: target.String()}
+	return nil
 }
 
 func (c *Client) handleInstagramCAAWebLoginResponse(ctx context.Context, body []byte, identifier, csrf string) (*InstagramWebTwoFactorChallenge, error) {
@@ -266,7 +271,8 @@ func (c *Client) handleInstagramCAAWebLoginResponse(ctx context.Context, body []
 		}
 		return nil, ErrInstagramWebCheckpointCAPTCHA
 	}
-	if redirect := data.Get("redirect_uri").String(); redirect != "" {
+	if field := data.Get("redirect_uri"); field.Type == gjson.String && strings.TrimSpace(field.String()) != "" {
+		redirect := field.String()
 		if target, valid := resolveInstagramAuthPlatformURL("https://www.instagram.com/", redirect); valid {
 			if strings.HasPrefix(target.Path, "/auth_platform/") {
 				challenge, err := c.startInstagramAuthPlatform(ctx, redirect, "")
@@ -304,6 +310,8 @@ func (c *Client) handleInstagramCAAWebLoginResponse(ctx context.Context, body []
 				}
 				return nil, nil
 			}
+		} else if challenge := instagramWebChallengeFromRedirect(data); challenge != nil {
+			return challenge, nil
 		} else {
 			return nil, ErrInstagramWebCheckpointUnsupported
 		}

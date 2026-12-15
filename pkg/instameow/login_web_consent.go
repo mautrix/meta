@@ -55,7 +55,7 @@ func (c *Client) prepareInstagramWebCookieConsent(page *instagramCAALoginPage) e
 	valid := true
 	page.deferredCookies.ForEach(func(name, spec gjson.Result) bool {
 		switch name.String() {
-		case "_js_ig_did", "_js_mid", "_js_datr":
+		case "_js_ig_did", "_js_mid", "_js_datr", "csrftoken":
 		default:
 			valid = false
 			return false

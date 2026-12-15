@@ -10,6 +10,7 @@ type BloksClassID string
 type BloksAttributeID string
 type BloksFunctionID string
 type BloksVariableID string
+type BloksValueID string
 
 func (i BloksAttributeID) ToInt() (int, bool) {
 	s := []rune(i)

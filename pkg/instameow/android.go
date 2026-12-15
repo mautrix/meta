@@ -18,19 +18,19 @@ package instameow
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"image"
 	imgjpeg "image/jpeg"
 	"net/http"
+	"net/url"
 	"strconv"
-
-	"github.com/google/go-querystring/query"
+	"strings"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
-	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
@@ -51,38 +51,17 @@ func (c *Client) EditGroupAvatar(ctx context.Context, threadID string, avatar []
 		detectedType = "image/jpeg"
 	}
 
-	entityID := fmt.Sprintf("%d_0_%d", c.cookies.GetUserID(), methods.GenerateEpochID())
-	reqUrl := c.GetEndpoint("rupload_ig") + entityID
-
 	h := c.buildAndroidHeaders()
-	h.Set("content-type", "application/octet-stream")
-	h.Set("image_type", "FILE_ATTACHMENT")
-	h.Set("x-entity-name", entityID)
-	h.Set("x-entity-length", strconv.Itoa(len(avatar)))
-	h.Set("x-entity-type", detectedType)
-	h.Set("offset", "0")
 	h.Set("priority", "u=6, i")
-
-	resp, respBody, err := c.http.MakeRequest(ctx, reqUrl, http.MethodPost, h, avatar, types.NONE)
+	mediaID, err := c.uploadNativeMedia(ctx, strconv.FormatInt(c.cookies.GetUserID(), 10), "messenger_image", avatar, detectedType, h)
 	if err != nil {
-		c.checkResponseError(err)
 		return fmt.Errorf("failed to upload group avatar: %w", err)
-	}
-	c.updateNativeSession(ctx, resp)
-
-	var uploadResp httpclient.RUploadResponse
-	err = json.Unmarshal(respBody, &uploadResp)
-	if err != nil {
-		return fmt.Errorf("failed to unmarshal upload response: %w", err)
-	}
-	if uploadResp.MediaID == 0 {
-		return fmt.Errorf("failed to upload group avatar: no media id received. response: %s", string(respBody))
 	}
 
 	igVariables := &graphql.IGEditGroupAvatarGraphQLRequestPayload{
 		ThreadID:           threadID,
 		OfflineThreadingID: strconv.FormatInt(methods.GenerateEpochID(), 10),
-		AttachmentFBID:     strconv.FormatInt(uploadResp.MediaID, 10),
+		AttachmentFBID:     strconv.FormatInt(mediaID, 10),
 	}
 
 	_, err = c.makeIGraphQLRequest(ctx, "IGDirectUpdateThreadImageMutation", "xig_direct_update_thread_image", igVariables)
@@ -91,6 +70,23 @@ func (c *Client) EditGroupAvatar(ctx context.Context, threadID string, avatar []
 	}
 
 	return nil
+}
+
+func (c *Client) uploadNativeMedia(ctx context.Context, entityPrefix, namespace string, data []byte, mimeType string, h http.Header) (int64, error) {
+	entityName := fmt.Sprintf("%s_0_%d", entityPrefix, methods.GenerateEpochID())
+	h.Set("content-type", "application/octet-stream")
+	h.Set(strings.TrimPrefix(namespace, "messenger_")+"_type", "FILE_ATTACHMENT")
+	h.Set("x-entity-name", cmp.Or(h.Get("x-entity-name"), entityName))
+	h.Set("x-entity-length", strconv.Itoa(len(data)))
+	h.Set("x-entity-type", mimeType)
+	h.Set("offset", "0")
+	resp, mediaID, err := c.http.SendInstagramAppRUploadRequest(ctx, c.GetEndpoint("rupload_ig")+namespace+"/"+entityName, h, data)
+	if err != nil {
+		c.checkResponseError(err)
+		return 0, err
+	}
+	c.updateNativeSession(ctx, resp)
+	return mediaID, nil
 }
 
 func (c *Client) RemoveGroupAvatar(ctx context.Context, threadID string) error {
@@ -121,18 +117,29 @@ func (c *Client) buildAndroidHeaders() http.Header {
 	return h
 }
 
+const pandoAnalyticsTags = `{"network_tags":{"product":"` + useragent.IGAndroidAppID + `","request_category":"graphql","purpose":"none","retry_attempt":"0"}}`
+
 func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName string, variables interface{}) ([]byte, error) {
 	graphQLDoc, ok := graphql.GraphQLDocs[docName]
 	if !ok {
 		return nil, fmt.Errorf("graphql doc %s not found", docName)
 	}
+	native := c.mobileSession.Load() != nil
 	h := c.buildAndroidHeaders()
+	h.Del("x-ig-www-claim")
 	h.Set("x-fb-friendly-name", graphQLDoc.FriendlyName)
 	if rootFieldName != "" {
 		h.Set("x-root-field-name", rootFieldName)
 	}
 	h.Set("x-graphql-client-library", "pando")
+	h.Set("x-client-doc-id", graphQLDoc.ClientDocID)
 	h.Set("x-fb-http-engine", "Tigon/MNS/TCP")
+	h.Set("priority", "u=3, i")
+	h.Set("x-tigon-is-retry", "False")
+	if native {
+		h.Set("x-fb-request-analytics-tags", pandoAnalyticsTags)
+		h.Set("x-ig-validate-null-in-legacy-dict", "true")
+	}
 
 	graphQLUrl := c.GetEndpoint("i_graphql")
 
@@ -140,26 +147,15 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	if err != nil {
 		return nil, err
 	}
-
-	payload := &httpclient.HTTPQuery{
-		Method:                           "post",
-		Pretty:                           "false",
-		Format:                           "json",
-		ServerTimestamps:                 "true",
-		Locale:                           "user",
-		FbAPIReqFriendlyName:             graphQLDoc.FriendlyName,
-		ClientDocID:                      graphQLDoc.ClientDocID,
-		EnableCanonicalNaming:            "true",
-		EnableCanonicalVariableOverrides: "true",
-		EnableCanonicalNamingAmbiguousTypePrefixing: "true",
-		Variables: string(vBytes),
-	}
-
-	form, err := query.Values(payload)
-	if err != nil {
-		return nil, err
-	}
-	payloadBytes := []byte(form.Encode())
+	payloadBytes := []byte(orderedQuery(
+		"method", "post",
+		"format", "json",
+		"server_timestamps", "true",
+		"locale", "user",
+		"fb_api_req_friendly_name", graphQLDoc.FriendlyName,
+		"client_doc_id", graphQLDoc.ClientDocID,
+		"variables", string(vBytes),
+	))
 
 	resp, respBody, err := c.http.MakeRequest(ctx, graphQLUrl, http.MethodPost, h, payloadBytes, types.FORM)
 	if err != nil {
@@ -169,4 +165,17 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	c.updateNativeSession(ctx, resp)
 
 	return respBody, nil
+}
+
+func orderedQuery(pairs ...string) string {
+	var buf strings.Builder
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if i > 0 {
+			buf.WriteByte('&')
+		}
+		buf.WriteString(url.QueryEscape(pairs[i]))
+		buf.WriteByte('=')
+		buf.WriteString(url.QueryEscape(pairs[i+1]))
+	}
+	return buf.String()
 }
