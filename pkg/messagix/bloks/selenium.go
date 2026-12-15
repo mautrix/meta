@@ -377,8 +377,6 @@ type Browser struct {
 	PageTransitionCount      uint64
 	ActionRPCCount           uint64
 	pendingIncorrectPassword bool
-	mfaSessionStorePage      *BloksBundle
-	mfaSessionStoreSnapshot  map[string]*BloksScriptLiteral
 }
 
 func (b *Browser) passwordResetRequiredError() error {
@@ -457,11 +455,11 @@ func cloneBloksLiteral(lit *BloksScriptLiteral, depth int) *BloksScriptLiteral {
 	}
 }
 
-func cloneBloksLiteralMap(src map[string]*BloksScriptLiteral, depth int) map[string]*BloksScriptLiteral {
+func cloneBloksLiteralMap[K ~string](src map[K]*BloksScriptLiteral, depth int) map[K]*BloksScriptLiteral {
 	if src == nil {
 		return nil
 	}
-	dst := make(map[string]*BloksScriptLiteral, len(src))
+	dst := make(map[K]*BloksScriptLiteral, len(src))
 	for k, v := range src {
 		dst[k] = cloneBloksLiteral(v, depth)
 	}
@@ -2086,14 +2084,6 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				b.LastError = msgErrIncorrectPassword.Message()
 			}
 		}
-		if b.mfaSessionStoreSnapshot != nil {
-			if b.CurrentPage == b.mfaSessionStorePage && b.CurrentPage.Interpreter != nil && b.CurrentPage.Interpreter.SessionStore != nil {
-				clear(b.CurrentPage.Interpreter.SessionStore)
-				maps.Copy(b.CurrentPage.Interpreter.SessionStore, cloneBloksLiteralMap(b.mfaSessionStoreSnapshot, 0))
-			}
-			b.mfaSessionStorePage = nil
-			b.mfaSessionStoreSnapshot = nil
-		}
 
 		chosenMethod := userInput["mfatype"]
 		if chosenMethod == "" && len(foundMethods) == 1 && b.LastError.IsZero() {
@@ -2132,9 +2122,24 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			break
 		}
 
-		if b.CurrentPage.Interpreter != nil {
-			b.mfaSessionStorePage = b.CurrentPage
-			b.mfaSessionStoreSnapshot = cloneBloksLiteralMap(b.CurrentPage.Interpreter.SessionStore, 0)
+		pickerPage := b.CurrentPage
+		var sessionStoreSnapshot map[string]*BloksScriptLiteral
+		var localVarsSnapshot map[BloksVariableID]*BloksScriptLiteral
+		if pickerPage.Interpreter != nil {
+			sessionStoreSnapshot = cloneBloksLiteralMap(pickerPage.Interpreter.SessionStore, 0)
+			localVarsSnapshot = cloneBloksLiteralMap(pickerPage.Interpreter.LocalVars, 0)
+		}
+		restorePickerState := func() {
+			if b.CurrentPage != pickerPage || pickerPage.Interpreter == nil {
+				return
+			}
+			if pickerPage.Interpreter.SessionStore != nil && sessionStoreSnapshot != nil {
+				clear(pickerPage.Interpreter.SessionStore)
+				maps.Copy(pickerPage.Interpreter.SessionStore, sessionStoreSnapshot)
+			}
+			if pickerPage.Interpreter.LocalVars != nil && localVarsSnapshot != nil {
+				maps.Copy(pickerPage.Interpreter.LocalVars, localVarsSnapshot)
+			}
 		}
 		err := foundMethods[chosenMethod].
 			FindContainingButton().
@@ -2144,6 +2149,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 		b.MFACanGoBack = len(foundMethods) > 1
 		if !b.profile.shouldContinueAfterMFAMethod(b.State) {
+			if b.PageTransitionCount == prevPageTransitionCount {
+				restorePickerState()
+			}
 			break
 		}
 
@@ -2157,6 +2165,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, fmt.Errorf("tapping continue button: %w", err)
 		}
 		if b.PageTransitionCount == prevPageTransitionCount {
+			restorePickerState()
 			b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
 			if isToast {
 				b.LastError = toastMessage(toast)
