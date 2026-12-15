@@ -85,7 +85,7 @@ type Interpreter struct {
 	SessionStore map[string]*BloksScriptLiteral
 }
 
-func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *Interpreter, clearLocals bool) (*Interpreter, error) {
+func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *Interpreter, clearLocals bool) (res *Interpreter, err error) {
 	p := b.Layout.Payload
 	scripts := map[BloksScriptID]*BloksLambda{}
 	payloads := map[BloksPayloadID]*BloksBundleRef{}
@@ -93,13 +93,32 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 	globals := map[BloksVariableID]*BloksScriptLiteral{}
 	locals := map[BloksVariableID]*BloksScriptLiteral{}
 	sessionStore := map[string]*BloksScriptLiteral{}
+	var navigated bool
 	if old != nil {
 		maps.Copy(scripts, old.Scripts)
 		maps.Copy(payloads, old.Payloads)
 		maps.Copy(values, old.Values)
-		maps.Copy(globals, old.GlobalVars)
+		if old.GlobalVars == nil {
+			old.GlobalVars = globals
+		} else {
+			globals = old.GlobalVars
+		}
 		maps.Copy(locals, old.LocalVars)
-		maps.Copy(sessionStore, old.SessionStore)
+		if old.SessionStore == nil {
+			old.SessionStore = sessionStore
+		} else {
+			sessionStore = old.SessionStore
+		}
+		globalsBackup := maps.Clone(globals)
+		sessionBackup := maps.Clone(sessionStore)
+		defer func() {
+			if err != nil && !navigated {
+				clear(globals)
+				maps.Copy(globals, globalsBackup)
+				clear(sessionStore)
+				maps.Copy(sessionStore, sessionBackup)
+			}
+		}()
 	}
 	for id, script := range p.Scripts {
 		scripts[id] = &BloksLambda{
@@ -248,6 +267,19 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 			return nil
 		}
 	}
+	if old != nil {
+		origDisplay := br.DisplayNewScreen
+		br.DisplayNewScreen = func(ctx context.Context, name, tag string, bb *BloksBundle) error {
+			err := origDisplay(ctx, name, tag, bb)
+			if err == nil {
+				navigated = true
+			}
+			return err
+		}
+		defer func() {
+			br.DisplayNewScreen = origDisplay
+		}()
+	}
 	for _, item := range p.Variables {
 		// We already handled the static variables
 		if item.Info.InitialScript == nil {
@@ -290,6 +322,7 @@ func (interp *Interpreter) MergeActionBundle(ctx context.Context, b *BloksBundle
 	interp.Values = newInterp.Values
 	interp.LocalVars = newInterp.LocalVars
 	interp.GlobalVars = newInterp.GlobalVars
+	interp.SessionStore = newInterp.SessionStore
 	return nil
 }
 
