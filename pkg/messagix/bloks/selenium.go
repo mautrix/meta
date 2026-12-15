@@ -402,6 +402,29 @@ func isInvalidCredentialsError(err error) bool {
 		strings.Contains(message, "The password you entered is incorrect")
 }
 
+func isComponentHidden(ctx context.Context, interp *Interpreter, comp *BloksTreeComponent) bool {
+	if comp.Attributes["visibility"] != nil {
+		return comp.GetAttribute("visibility") != "visible"
+	}
+	bind := comp.Attributes["on_bind"]
+	if bind == nil {
+		return false
+	}
+	scripts, ok := bind.BloksTreeNodeContent.(*BloksTreeScriptSet)
+	if !ok {
+		return false
+	}
+	script, ok := scripts.Scripts["visibility"]
+	if !ok {
+		return false
+	}
+	if interp == nil {
+		return true
+	}
+	vis, err := evalAs[string](ctx, interp, &script.AST, "on_bind.visibility")
+	return err != nil || vis != "visible"
+}
+
 func hasVisibleIncorrectPasswordText(ctx context.Context, page *BloksBundle) bool {
 	if page == nil {
 		return false
@@ -411,11 +434,7 @@ func hasVisibleIncorrectPasswordText(ctx context.Context, page *BloksBundle) boo
 			return false
 		}
 		return comp.FindAncestor(func(anc *BloksTreeComponent) bool {
-			vis := anc.GetAttribute("visibility")
-			if vis == "" && page.Interpreter != nil {
-				vis = anc.GetDynamicAttribute(ctx, page.Interpreter, "visibility")
-			}
-			return vis == "gone" || vis == "invisible"
+			return isComponentHidden(ctx, page.Interpreter, anc)
 		}) == nil
 	}) != nil
 }
