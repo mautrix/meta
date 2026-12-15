@@ -19,19 +19,20 @@ package igconv
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
-	"maps"
 	"net/url"
 	"path"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/ptr"
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -221,7 +222,7 @@ func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMACon
 			Str("target_id", xma.TargetID).
 			Str("target_url", xma.TargetURL).
 			Str("preview_layout_type", xma.PreviewLayoutType).
-			Strs("unrecognized_fields", slices.Sorted(maps.Keys(xma.Unrecognized))).
+			Strs("unrecognized_fields", shape.Keys(xma.Unrecognized)).
 			Msg("XMA target isn't a fetchable post or story")
 		basePart.Extra["fi.mau.instagram.xma_fetch_status"] = "unrecognized type"
 		return basePart
@@ -319,6 +320,11 @@ func (mc *MessageConverter) FetchUnresolvedXMA(
 	if unresolvedMediaContent.FullTitle != "" {
 		resultPart.Extra["com.beeper.meta.full_post_title"] = unresolvedMediaContent.FullTitle
 	}
+	if resultMeta, ok := resultPart.DBMetadata.(*metaid.MessageMetadata); ok {
+		resultMeta.IGItemID = msgMeta.IGItemID
+		resultMeta.IGClientContext = msgMeta.IGClientContext
+		resultMeta.IGItemType = msgMeta.IGItemType
+	}
 	editPart := resultPart.ToEditPart(msg)
 	if editPart.TopLevelExtra == nil {
 		editPart.TopLevelExtra = make(map[string]any)
@@ -341,9 +347,6 @@ func (mc *MessageConverter) fetchXMAStory(
 		return nil, "fetch fail", err
 	}
 	reel, ok := resp.Reels[reelID]
-	if !ok {
-		return nil, "empty response", fmt.Errorf("got empty XMA story response")
-	}
 	var targetItem *responses.ReelItem
 	for _, item := range reel.Items {
 		if item.Pk.String() == mediaID {
@@ -352,7 +355,20 @@ func (mc *MessageConverter) fetchXMAStory(
 		}
 	}
 	if targetItem == nil {
-		return nil, "item not found in response", fmt.Errorf("no matching reel item found in XMA response")
+		zerolog.Ctx(ctx).Warn().
+			Str("reel_id", reelID).
+			Str("story_media_id", mediaID).
+			Str("status", resp.Status).
+			Int("reels", len(resp.Reels)).
+			Int("reels_media", len(resp.ReelsMedia)).
+			Bool("reel_found", ok).
+			Int("reel_items", len(reel.Items)).
+			Msg("Story not found in reels_media response")
+		fetchStatus := "item not found in response"
+		if !ok {
+			fetchStatus = "empty response"
+		}
+		return nil, fetchStatus, ErrStoryUnavailable
 	}
 	return mc.wrapXMAItem(ctx, &targetItem.Items, targetURL.String(), baseContent, baseDirectMediaMeta, &mediadl.MediaRefreshMeta{
 		StoryMediaID: mediaID,
@@ -361,6 +377,9 @@ func (mc *MessageConverter) fetchXMAStory(
 }
 
 var mediaShortcodeRegex = regexp.MustCompile(`/(?:reel|p)/([a-zA-Z0-9_-]+)/?`)
+
+var ErrPostUnavailable = mautrix.MNotFound.WithMessage("Post isn't available")
+var ErrStoryUnavailable = mautrix.MNotFound.WithMessage("Story isn't available")
 
 func (mc *MessageConverter) fetchXMAMedia(
 	ctx context.Context,
@@ -376,7 +395,9 @@ func (mc *MessageConverter) fetchXMAMedia(
 		mediaShortcode = match[1]
 	}
 	resp, err := cli.FetchMedia(ctx, strconv.FormatInt(targetID, 10), mediaShortcode)
-	if err != nil {
+	if errors.Is(err, instameow.ErrMediaNotFound) {
+		return nil, "not found", ErrPostUnavailable
+	} else if err != nil {
 		return nil, "fetch fail", err
 	} else if len(resp.Items) == 0 {
 		return nil, "empty response", fmt.Errorf("no items found in XMA media fetch response")
@@ -415,7 +436,9 @@ func (mc *MessageConverter) wrapXMAItem(
 			height = video.Height
 		}
 	}
-	if bestURL == "" {
+	if bestURL != "" {
+		LogVideoAudioInfo(ctx, targetItem, bestURL)
+	} else {
 		attachmentType = table.AttachmentTypeImage
 		for _, image := range targetItem.ImageVersions2.Candidates {
 			if image.Width*image.Height > width*height {
@@ -454,4 +477,33 @@ func (mc *MessageConverter) wrapXMAItem(
 	}
 	part.DBMetadata.(*metaid.MessageMetadata).XMAFetched = true
 	return part, "", nil
+}
+
+func LogVideoAudioInfo(ctx context.Context, item *responses.Items, videoURL string) {
+	var efg struct {
+		VencodeTag string `json:"vencode_tag"`
+	}
+	if parsedURL, err := url.Parse(videoURL); err == nil {
+		efgB64 := strings.TrimRight(parsedURL.Query().Get("efg"), "=")
+		if efgJSON, err := base64.RawStdEncoding.DecodeString(efgB64); err == nil {
+			_ = json.Unmarshal(efgJSON, &efg)
+		}
+	}
+	var musicInfo struct {
+		MusicConsumptionInfo struct {
+			ShouldMuteAudio           any `json:"should_mute_audio"`
+			ShouldMuteAudioReasonType any `json:"should_mute_audio_reason_type"`
+		} `json:"music_consumption_info"`
+	}
+	_ = json.Unmarshal(item.ClipsMetadata.MusicInfo, &musicInfo)
+	zerolog.Ctx(ctx).Debug().
+		Str("media_id", item.Pk.String()).
+		Bool("has_audio", item.HasAudio).
+		Str("vencode_tag", efg.VencodeTag).
+		Bool("dash_has_audio", strings.Contains(item.VideoDashManifest, `mimeType="audio/`)).
+		Str("audio_type", item.ClipsMetadata.AudioType).
+		Any("music_should_mute_audio", musicInfo.MusicConsumptionInfo.ShouldMuteAudio).
+		Any("music_should_mute_audio_reason_type", musicInfo.MusicConsumptionInfo.ShouldMuteAudioReasonType).
+		Bool("original_sound_should_mute_audio", item.ClipsMetadata.OriginalSoundInfo.ShouldMuteAudio).
+		Msg("Picked XMA video version")
 }

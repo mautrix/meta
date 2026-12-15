@@ -34,6 +34,7 @@ var (
 )
 
 func (m *MetaConnector) Init(bridge *bridgev2.Bridge) {
+	initCapsOnce.Do(initCaps)
 	m.Bridge = bridge
 	m.DeviceStore = sqlstore.NewWithDB(
 		m.Bridge.DB.RawDB,

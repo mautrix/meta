@@ -23,12 +23,8 @@ import (
 type StreamControllerPayload struct {
 	Data struct {
 		XDTDirectRealtimeEvent struct {
-			Event string `json:"event"` // usually "patch"
-			Data  []struct {
-				Op    string `json:"op"` // usually "add"
-				Path  string `json:"path"`
-				Value string `json:"value"` // json-encoded TypingNotification
-			} `json:"data"`
+			Event string    `json:"event"` // usually "patch"
+			Data  []PatchOp `json:"data"`
 		} `json:"xdt_direct_realtime_event"`
 	} `json:"data"`
 }

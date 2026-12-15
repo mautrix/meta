@@ -255,9 +255,9 @@ func mainE() error {
 			fmt.Printf("%s\n", data)
 			return nil
 		},
-		StartTimer: func(name string, interval time.Duration, callback func() error) error {
+		StartTimer: func(name string, interval time.Duration, callback func(context.Context) error) error {
 			for range 3 {
-				err := callback()
+				err := callback(ctx)
 				if err != nil {
 					return err
 				}

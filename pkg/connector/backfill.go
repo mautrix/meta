@@ -226,20 +226,25 @@ func (m *MetaClient) fetchFacebookHistory(ctx context.Context, params bridgev2.F
 		}
 		var oldestMessageID string
 		var oldestMessageTS int64
+		var anchorID metaid.ParsedFBMessageID
+		var anchorIsFB bool
+		if params.AnchorMessage != nil {
+			anchorID, anchorIsFB = metaid.ParseMessageID(params.AnchorMessage.ID).(metaid.ParsedFBMessageID)
+		}
 		if upsert != nil {
 			oldestMessageID = upsert.Range.MinMessageId
 			oldestMessageTS = upsert.Range.MinTimestampMs
-		} else if cursor != nil {
+		} else if cursor != nil && cursor.MessageID != "" {
 			oldestMessageID = cursor.MessageID
 			oldestMessageTS = cursor.Timestamp
-		} else if params.AnchorMessage != nil {
-			parsedID, ok := metaid.ParseMessageID(params.AnchorMessage.ID).(metaid.ParsedFBMessageID)
-			if !ok {
-				zerolog.Ctx(ctx).Warn().Msg("Can't backfill with non-FB message ID")
-				return nil, nil
-			}
-			oldestMessageID = parsedID.ID
+		} else if anchorIsFB {
+			oldestMessageID = anchorID.ID
 			oldestMessageTS = params.AnchorMessage.Timestamp.UnixMilli()
+		} else if cursor != nil {
+			oldestMessageTS = cursor.Timestamp
+		} else if params.AnchorMessage != nil {
+			zerolog.Ctx(ctx).Warn().Msg("Can't backfill with non-FB message ID")
+			return nil, nil
 		} else {
 			zerolog.Ctx(ctx).Warn().Msg("Can't backfill chat with no messages")
 			return nil, nil
@@ -405,10 +410,11 @@ func (m *MetaClient) wrapBackfillEvents(ctx context.Context, portal *bridgev2.Po
 		msgID := metaid.MakeFBMessageID(msg.MessageId)
 		converted, err := m.Main.MsgConv.ToMatrix(ctx, portal, m.Client, m.UserLogin, intent, msgID, msg)
 		if err != nil {
-			if !errors.Is(err, bridgev2.ErrIgnoringRemoteEvent) {
-				return nil, fmt.Errorf("failed to convert backfill message %s: %w", msg.MessageId, err)
-			}
-			if msg.PollEventType == table.PollEventVote {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			} else if !errors.Is(err, bridgev2.ErrIgnoringRemoteEvent) {
+				log.Warn().Err(err).Msg("Failed to convert backfill message")
+			} else if msg.PollEventType == table.PollEventVote {
 				deferredPollVotes = append(deferredPollVotes, msg)
 			}
 			continue

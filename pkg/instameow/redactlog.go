@@ -1,12 +1,11 @@
 package instameow
 
 import (
-	"encoding/json"
-	"maps"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
+
+	"go.mau.fi/util/shape"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 )
@@ -18,6 +17,9 @@ func (c *Client) logRedactedLoginResponse(request string, response *http.Respons
 	evt := c.log.Debug().Str("login_request", request)
 	if response != nil {
 		evt = evt.Int("status_code", response.StatusCode).Str("content_type", response.Header.Get("content-type"))
+		if request == "launcher_sync" {
+			evt = evt.Bool("has_password_key", response.Header.Get("ig-set-password-encryption-key-id") != "" && response.Header.Get("ig-set-password-encryption-pub-key") != "")
+		}
 	}
 	httpclient.AddRedactedResponse(evt, body).Msg("Instagram web login response")
 }
@@ -26,48 +28,19 @@ func (c *Client) logLoginRequestShape(request string, form url.Values, headers h
 	if !c.logRedactedLoginResponses {
 		return
 	}
-	var formKeys []string
-	for key, values := range form {
-		if len(values) > 0 && values[0] != "" {
-			formKeys = append(formKeys, key)
-		}
-	}
-	var variables any
-	_ = json.Unmarshal([]byte(form.Get("variables")), &variables)
-	headerNames := make([]string, 0, len(headers))
-	for name := range headers {
-		headerNames = append(headerNames, strings.ToLower(name))
-	}
-	var cookieNames []string
+	cookieNames := make(map[string]struct{})
 	for _, cookie := range strings.Split(headers.Get("cookie"), ";") {
 		if name, _, ok := strings.Cut(strings.TrimSpace(cookie), "="); ok {
-			cookieNames = append(cookieNames, name)
+			cookieNames[name] = struct{}{}
 		}
 	}
-	slices.Sort(formKeys)
-	slices.Sort(headerNames)
-	slices.Sort(cookieNames)
 	c.log.Debug().
 		Str("login_request", request).
-		Strs("form_keys", formKeys).
-		Strs("variable_keys", jsonKeyPaths("", variables, nil)).
-		Strs("header_names", headerNames).
-		Strs("cookie_names", cookieNames).
+		Strs("form_keys", shape.Keys(form)).
+		Strs("variable_keys", shape.JSON([]byte(form.Get("variables")), 32)).
+		Strs("header_names", shape.Keys(headers)).
+		Strs("cookie_names", shape.Keys(cookieNames)).
 		Int("dyn_length", len(form.Get("__dyn"))).
 		Int("csr_length", len(form.Get("__csr"))).
 		Msg("Instagram web login request")
-}
-
-func jsonKeyPaths(prefix string, value any, paths []string) []string {
-	obj, ok := value.(map[string]any)
-	if !ok {
-		return paths
-	}
-	keys := slices.Sorted(maps.Keys(obj))
-	for _, key := range keys {
-		path := prefix + key
-		paths = append(paths, path)
-		paths = jsonKeyPaths(path+".", obj[key], paths)
-	}
-	return paths
 }

@@ -9,11 +9,14 @@ import (
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"go.mau.fi/libsignal/ecc"
+	"go.mau.fi/util/exslices"
 )
 
 const (
@@ -59,13 +62,10 @@ func minosSign(identityPriv *[32]byte, message []byte) []byte {
 }
 
 func minosRosterHash(epochHeads [][]byte) []byte {
-	sorted := slices.Clone(epochHeads)
-	slices.SortFunc(sorted, bytes.Compare)
-	hash := sha256.New()
-	for _, head := range sorted {
-		hash.Write(head)
-	}
-	return hash.Sum(nil)
+	hexHeads := exslices.CastFunc(epochHeads, hex.EncodeToString)
+	slices.Sort(hexHeads)
+	hash := sha256.Sum256([]byte("mek_recipient_list:" + strings.Join(hexHeads, ";")))
+	return hash[:]
 }
 
 func GenerateMinosMEK(recipients []MinosRecipient) (*MinosMEK, error) {

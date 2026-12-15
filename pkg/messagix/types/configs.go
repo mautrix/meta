@@ -132,6 +132,18 @@ type InstagramLoginDevice struct {
 	USDIDPrivateKey string `json:"usdid_private_key,omitempty"`
 }
 
+type InstagramWebDevice struct {
+	MachineID string
+	DeviceID  string
+	Datr      string
+}
+
+type InstagramVettedDeviceNonces struct {
+	FirstFactorNonce  string `json:"vetted_device_first_factor_nonce,omitempty"`
+	SecondFactorNonce string `json:"vetted_device_second_factor_nonce,omitempty"`
+	Timestamp         int64  `json:"timestamp,omitempty"`
+}
+
 type XIGSharedData struct {
 	ConfigData *XIGConfigData
 	Raw        string `json:"raw,omitempty"`

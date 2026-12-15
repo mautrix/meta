@@ -39,7 +39,7 @@ import (
 
 type SocketOptions struct {
 	GetCookies     func() string
-	OnConnect      func(context.Context, func(error)) error
+	OnConnect      func(context.Context, *Socket, func(error)) error
 	Origin         string
 	WSURL          string
 	DialOpts       websocket.DialOptions
@@ -117,7 +117,7 @@ type StreamInit struct {
 	InitPayload  []byte
 	LogName      string
 	FrameHandler FrameHandler
-	OnClose      func()
+	OnClose      func(EndOfDataReason)
 }
 
 func (s *Socket) DoOneOffStream(ctx context.Context, payload []byte, noAckOrData bool) ([]byte, error) {
@@ -187,14 +187,16 @@ var ErrDial = errors.New("dgw: failed to dial socket")
 var ErrPongTimeout = errors.New("dgw: pong timeout")
 var ErrUnauthorized = errors.New("dgw: unauthorized")
 var ErrDeauthFrame = errors.New("dgw: received deauth frame")
+var ErrDrainFrame = errors.New("dgw: received drain frame")
 
 func IsUnauthorized(err error) bool {
 	return errors.Is(err, ErrUnauthorized) || websocket.CloseStatus(err) == CloseStatusUnauthorized
 }
 
 type wrappedDataFrame struct {
-	s Stream
-	f *DataFrame
+	s   Stream
+	f   *DataFrame
+	eod AnyEndOfDataFrame
 }
 
 func (s *Socket) Connect(ctx context.Context) (err error) {
@@ -332,7 +334,7 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 						return
 					}
 				} else {
-					frame.s.close(true)
+					frame.s.close(frame.eod)
 				}
 			case <-done:
 				return
@@ -390,14 +392,15 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 					Stringer("reason", f.GetReason()).
 					Msg("Received end of data frame")
 				select {
-				case incoming <- wrappedDataFrame{s: stream}:
+				case incoming <- wrappedDataFrame{s: stream, eod: f}:
 				case <-done:
-					stream.close(false)
+					stream.close(nil)
 				}
 				s.streams.Delete(streamID)
 			}
 		case *DrainFrame:
-			s.Log.Debug().Stringer("reason", f.DrainReason).Msg("Received drain frame")
+			s.Log.Debug().Stringer("reason", f.DrainReason).Msg("Received drain frame, reconnecting")
+			fatalError(fmt.Errorf("%w (%s)", ErrDrainFrame, f.DrainReason))
 		case *DeauthFrame:
 			s.Log.Debug().Msg("Received deauth frame")
 			if conn.extendedData {
@@ -478,7 +481,7 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 		}
 	}()
 
-	err := s.OnConnect(ctx, fatalError)
+	err := s.OnConnect(ctx, s, fatalError)
 	if err != nil {
 		fatalError(fmt.Errorf("dgw: OnConnect error: %w", err))
 	} else {
@@ -494,7 +497,7 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 	wg.Wait()
 	for frame := range incoming {
 		if frame.s != nil && frame.f == nil {
-			frame.s.close(false)
+			frame.s.close(nil)
 		}
 	}
 
@@ -503,7 +506,7 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 	s.Log.Debug().Msg("DGW socket closed")
 
 	for _, stream := range s.streams.SwapData(nil) {
-		stream.close(false)
+		stream.close(nil)
 	}
 	s.nextStreamID.Store(0)
 

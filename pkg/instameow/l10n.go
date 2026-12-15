@@ -17,6 +17,14 @@ var (
 		"login.step.instagram.auth_platform.approve_device.instructions", "Instagram sent a notification to your {device}. Approve this login in the Instagram app on that device.",
 		l10n.WithComment("device is the device name Instagram reported, e.g. a phone model"),
 	)
+	msgStepAPApproveCodeInstructions = L.Define(
+		"login.step.instagram.auth_platform.approve_code.instructions", "Open the Instagram notification on your other device, then tap {code} to approve this login.",
+		l10n.WithComment("code is the number Instagram shows next to this text and asks the user to tap in the notification"),
+	)
+	msgStepAPApproveDeviceCodeInstructions = L.Define(
+		"login.step.instagram.auth_platform.approve_device_code.instructions", "Instagram sent a notification to your {device}. Open it on that device, then tap {code} to approve this login.",
+		l10n.WithComment("device is the device name Instagram reported, e.g. a phone model; code is the number Instagram shows next to this text and asks the user to tap in the notification"),
+	)
 	msgStepAPMethodInstructions = L.Define("login.step.instagram.auth_platform.method.instructions", "Choose one of the verification methods Instagram offered.")
 	msgStepAPActionInstructions = L.Define(
 		"login.step.instagram.auth_platform.action.instructions", "Instagram requires a verification code via {channel}. Choose an action below.",
@@ -34,6 +42,7 @@ var (
 	msgStepAPRequestFailedHintInstructions = L.Define("login.step.instagram.auth_platform.request_failed_hint.instructions", "The verification request did not complete on this device. Enter the code again to retry. If it hasn't arrived, go back and choose Resend code.")
 	msgStepAPCodeRejectedInstructions      = L.Define("login.step.instagram.auth_platform.code_rejected.instructions", "Instagram did not accept that code. Check the latest code and try again, or go back to choose another method.")
 	msgStepAPCodeRejectedHintInstructions  = L.Define("login.step.instagram.auth_platform.code_rejected_hint.instructions", "Instagram did not accept that code. Check the latest code and try again, or go back to choose another method. If it hasn't arrived, go back and choose Resend code.")
+	msgStepAPMethodRetryInstructions       = L.Define("login.step.instagram.auth_platform.method_retry.instructions", "Instagram didn't continue with that method. Choose it again or pick another one.")
 	msgStepAPProblemInstructions           = L.Define("login.step.instagram.auth_platform.problem.instructions", "Instagram reported a problem with verification. Check the code or choose another available method.")
 	msgStepAPProblemHintInstructions       = L.Define("login.step.instagram.auth_platform.problem_hint.instructions", "Instagram reported a problem with verification. Check the code or choose another available method. If it hasn't arrived, go back and choose Resend code.")
 	msgStepAPResendWaitInstructions        = L.DefinePlural(

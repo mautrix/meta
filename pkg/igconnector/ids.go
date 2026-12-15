@@ -20,6 +20,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
@@ -29,6 +30,13 @@ func (ic *IGClient) selfEventSender() bridgev2.EventSender {
 		Sender:      networkid.UserID(ic.UserLogin.ID),
 		SenderLogin: ic.UserLogin.ID,
 	}
+}
+
+func (ic *IGClient) makeMessageSender(msg *slidetypes.Message) bridgev2.EventSender {
+	if msg.SenderFBID == 0 && msg.SenderIGID != 0 {
+		return bridgev2.EventSender{Sender: metaid.MakeIGUserID(msg.SenderIGID)}
+	}
+	return ic.makeEventSender(msg.SenderFBID)
 }
 
 func (ic *IGClient) makeEventSender(id int64) bridgev2.EventSender {

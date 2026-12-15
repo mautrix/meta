@@ -70,7 +70,7 @@ func (me *ModuleEntry) UnmarshalJSON(data []byte) error {
 type AttributeMap map[string]string
 type ScriptTag struct {
 	Attributes AttributeMap
-	Content    string
+	Content    []byte
 }
 
 type LinkTag struct {
@@ -104,6 +104,7 @@ func NewModuleParser(client Client, http *HTTPClient, configs *Configs) *ModuleP
 }
 
 func (m *ModuleParser) Load(ctx context.Context, page string) error {
+	m.configs.MessengerOpenWrite = false
 	htmlData, err := m.http.fetchPageData(ctx, page)
 	if err != nil {
 		return err
@@ -117,36 +118,31 @@ func (m *ModuleParser) Load(ctx context.Context, page string) error {
 		return ErrUserIDIsZero
 	}
 
-	doc, err := html.Parse(bytes.NewReader(htmlData))
-	if err != nil {
-		return fmt.Errorf("messagix-moduleparser: failed to parse doc string: %w", err)
-	}
-
-	scriptTags := m.findScriptTags(doc)
+	scriptTags, linkTags := findTags(htmlData)
 	for _, tag := range scriptTags {
 		id := tag.Attributes["id"]
 		switch id {
 		case "envjson", "__eqmc":
-			err = m.HandleRawJSON([]byte(tag.Content), id)
+			err = m.HandleRawJSON(tag.Content, id)
 			if err != nil {
 				return fmt.Errorf("failed to handle raw JSON: %w", err)
 			}
 		default:
-			if tag.Content == "" {
+			if len(tag.Content) == 0 {
 				continue
 			}
 			var data *BBox
-			err = json.Unmarshal([]byte(tag.Content), &data)
+			err = json.Unmarshal(tag.Content, &data)
 			if err != nil {
-				if strings.HasPrefix(tag.Content, "requireLazy") {
-					err = m.requireLazyModule(tag.Content)
+				if bytes.HasPrefix(tag.Content, []byte("requireLazy")) {
+					err = m.requireLazyModule(string(tag.Content))
 					if err != nil {
 						return err
 					}
 					continue
 				}
 				m.log.Trace().
-					Str("script_tag_content", base64.StdEncoding.EncodeToString([]byte(tag.Content))).
+					Str("script_tag_content", base64.StdEncoding.EncodeToString(tag.Content)).
 					Msg("Errored script tag data")
 				m.log.Warn().Err(err).Msg("Failed to parse script tag into bbox")
 				continue
@@ -167,7 +163,6 @@ func (m *ModuleParser) Load(ctx context.Context, page string) error {
 	if m.configs.VersionID == 0 && authenticated && m.client.GetPlatform().IsMessenger() {
 		m.log.Warn().Msg("Version ID not found in index page")
 		var doneCrawling bool
-		linkTags := m.findLinkTags(doc)
 		for _, tag := range linkTags {
 			as := tag.Attributes["as"]
 			href := tag.Attributes["href"]
@@ -336,72 +331,39 @@ func (m *ModuleParser) handleModule(data *ModuleEntry) error {
 			return fmt.Errorf("failed to handle bootloader payload: %w", err)
 		}
 	case "HasteSupportData":
-		//m.log.Debug().Bytes("data", data.Data[2]).Msg("Got haste support data")
+		m.handleHasteSupportData(data.Data[2])
 	}
 	return nil
 }
 
-type NodeProcessor func(*html.Node) interface{}
-
-func (m *ModuleParser) processNode(n *html.Node, tag string, processor NodeProcessor) interface{} {
-	if n.Type == html.ElementNode && n.Data == tag {
-		return processor(n)
-	}
-	return nil
-}
-
-func (m *ModuleParser) recursiveSearch(n *html.Node, tag string, processor NodeProcessor) []interface{} {
-	var result []interface{}
-
-	if item := m.processNode(n, tag, processor); item != nil {
-		result = append(result, item)
-	}
-
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		result = append(result, m.recursiveSearch(c, tag, processor)...)
-	}
-
-	return result
-}
-
-func (m *ModuleParser) findTags(tag string, processor NodeProcessor, n *html.Node) []interface{} {
-	return m.recursiveSearch(n, tag, processor)
-}
-
-func (m *ModuleParser) findScriptTags(n *html.Node) []ScriptTag {
-	processor := func(n *html.Node) interface{} {
-		attributes := make(AttributeMap)
-		for _, a := range n.Attr {
-			attributes[a.Key] = a.Val
+func findTags(htmlData []byte) (scriptTags []ScriptTag, linkTags []LinkTag) {
+	z := html.NewTokenizer(bytes.NewReader(htmlData))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, hasAttr := z.TagName()
+			switch string(name) {
+			case "script":
+				tag := ScriptTag{Attributes: readAttributes(z, hasAttr)}
+				if z.Next() == html.TextToken {
+					tag.Content = bytes.ReplaceAll(z.Text(), []byte(",BootloaderConfig"), []byte(","))
+				}
+				scriptTags = append(scriptTags, tag)
+			case "link":
+				linkTags = append(linkTags, LinkTag{Attributes: readAttributes(z, hasAttr)})
+			}
 		}
-		content := ""
-		if n.FirstChild != nil {
-			content = n.FirstChild.Data
-		}
-		return ScriptTag{Attributes: attributes, Content: strings.Replace(content, ",BootloaderConfig", ",", -1)}
 	}
-
-	tags := m.findTags("script", processor, n)
-	scriptTags := make([]ScriptTag, len(tags))
-	for i, t := range tags {
-		scriptTags[i] = t.(ScriptTag)
-	}
-	return scriptTags
 }
 
-func (m *ModuleParser) findLinkTags(n *html.Node) []LinkTag {
-	processor := func(n *html.Node) interface{} {
-		attributes := make(AttributeMap)
-		for _, a := range n.Attr {
-			attributes[a.Key] = a.Val
-		}
-		return LinkTag{Attributes: attributes}
+func readAttributes(z *html.Tokenizer, hasAttr bool) AttributeMap {
+	attributes := make(AttributeMap)
+	for hasAttr {
+		var key, val []byte
+		key, val, hasAttr = z.TagAttr()
+		attributes[string(key)] = string(val)
 	}
-
-	tags := m.findTags("link", processor, n)
-	linkTags := make([]LinkTag, len(tags))
-	for i, t := range tags {
-		linkTags[i] = t.(LinkTag)
-	}
-	return linkTags
+	return attributes
 }

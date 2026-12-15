@@ -25,6 +25,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"go.mau.fi/mautrix-meta/pkg/msgconv"
 )
 
 const (
@@ -212,15 +213,11 @@ func (evt *FBMessageEvent) PostHandle(ctx context.Context, portal *bridgev2.Port
 	if evt.PollEventType != table.PollEventCreate {
 		return
 	}
-	message, err := evt.m.Main.Bridge.DB.Message.GetPartByID(ctx, portal.Receiver, evt.GetID(), "")
+	message, err := msgconv.SavePollLookup(ctx, evt.m.Main.Bridge, evt.m.Main.DB, portal.Receiver, evt.GetID(), evt.PollID)
 	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to find saved poll")
-		return
-	} else if message == nil || message.Metadata.(*metaid.MessageMetadata).PollID != evt.PollID {
-		return
-	}
-	if err = evt.m.Main.DB.PutPollMessage(ctx, message.Room, evt.PollID, message.RowID); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to save poll lookup")
+		return
+	} else if message == nil {
 		return
 	}
 	_, pending := evt.m.pollQueries.Load(evt.PollID)
@@ -312,12 +309,19 @@ func (evt *FBEditEvent) GetTargetMessage() networkid.MessageID {
 
 func (evt *FBEditEvent) ConvertEdit(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, existing []*database.Message) (*bridgev2.ConvertedEdit, error) {
 	textPart := existing[0] // TODO: Figure out a better way to get the text part, esp. if there are attachments etc.
+	if evt.EditCount > 0 && int64(textPart.EditCount) >= evt.EditCount {
+		return nil, fmt.Errorf("%w: duplicate edit", bridgev2.ErrIgnoringRemoteEvent)
+	}
 	converted := evt.m.Main.mergeEditedCaption(ctx, portal, textPart, &bridgev2.ConvertedMessagePart{
 		Type:    event.EventMessage,
 		Content: evt.m.Main.MsgConv.MetaToMatrixText(ctx, evt.Text, nil),
 	})
+	editPart := converted.ToEditPart(textPart)
+	if evt.EditCount > 0 {
+		editPart.Part.EditCount = int(evt.EditCount)
+	}
 	return &bridgev2.ConvertedEdit{
-		ModifiedParts: []*bridgev2.ConvertedEditPart{converted.ToEditPart(textPart)},
+		ModifiedParts: []*bridgev2.ConvertedEditPart{editPart},
 	}, nil
 }
 
@@ -452,7 +456,11 @@ func (m *MetaClient) waKeyToMessageID(chat, sender types.JID, key *waCommon.Mess
 				sender.Server = types.DefaultUserServer
 			}
 		} else if chat.Server == types.DefaultUserServer || chat.Server == types.MessengerServer {
-			ownID := ptr.Val(m.WADevice.ID).ToNonAD()
+			dev := m.WADevice
+			if dev == nil {
+				return ""
+			}
+			ownID := ptr.Val(dev.ID).ToNonAD()
 			if sender.User == ownID.User {
 				sender = chat
 			} else {
@@ -776,12 +784,18 @@ func (r *FBChatResync) CheckNeedsBackfill(ctx context.Context, lastMessage *data
 	// Check for forward backfill if we're handling a remote update, we need to fill any gap between
 	// the last message we know of and the last activity timestamp specified on the thread.
 	lastActivity := r.getLastActivityTimestampMs()
-	if r.Backfill == nil && lastActivity != 0 && lastMessage != nil && lastActivity > lastMessage.Timestamp.UnixMilli() {
-		zerolog.Ctx(ctx).Debug().
-			Int64("last_message_ts", lastMessage.Timestamp.UnixMilli()).
-			Int64("thread_last_activity_ts", lastActivity).
-			Msg("Thread has newer activity than last known message, triggering forward backfill")
-		return true, nil
+	if r.Backfill == nil && lastActivity != 0 && lastMessage != nil {
+		lastMessageTS := lastMessage.Timestamp.UnixMilli()
+		if _, isWA := metaid.ParseMessageID(lastMessage.ID).(metaid.ParsedWAMessageID); isWA && lastMessageTS > 0 && lastMessageTS%1000 == 0 {
+			lastMessageTS += 999
+		}
+		if lastActivity > lastMessageTS {
+			zerolog.Ctx(ctx).Debug().
+				Int64("last_message_ts", lastMessage.Timestamp.UnixMilli()).
+				Int64("thread_last_activity_ts", lastActivity).
+				Msg("Thread has newer activity than last known message, triggering forward backfill")
+			return true, nil
+		}
 	}
 	if r.Backfill == nil {
 		return false, nil

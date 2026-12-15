@@ -22,6 +22,7 @@ type Mailbox struct {
 	PinnedThreadsV2 []WrappedThreadInfo            `json:"pinned_threads_v2"`
 	ID              string                         `json:"id"`
 	Token           string                         `json:"__token"`
+	Native          bool                           `json:"-"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/google/uuid"
@@ -34,24 +33,26 @@ func (c *Client) RegisterNativePushNotifications(ctx context.Context, token stri
 	if err != nil {
 		return fmt.Errorf("invalid native push private key: %w", err)
 	}
-	form := url.Values{
-		"device_token":         {token},
-		"device_type":          {"android_fcm"},
-		"device_sub_type":      {"0"},
-		"is_main_push_channel": {"true"},
-		"guid":                 {session.Device.DeviceID},
-		"_uuid":                {session.Device.DeviceID},
-		"family_device_id":     {session.Device.PhoneID},
-		"android_id":           {strings.TrimPrefix(session.Device.AndroidDeviceID, "android-")},
-		"users":                {session.UserID},
-		"request_id":           {uuid.NewString()},
-		"os_settings":          {`{"notificationEnabled":true}`},
-		"hpke_ciphersuite":     {"1001000010000"},
-		"hpke_keystore_id":     {keys.HPKEKeyID},
-		"hpke_pubkey":          {base64.StdEncoding.EncodeToString(private.PublicKey().Bytes())},
-	}
-	headers := c.instagramAccountManagerHeaders()
-	response, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+"push/register/", http.MethodPost, headers, []byte(form.Encode()), types.FORM)
+	form := orderedQuery(
+		"device_type", "android_fcm",
+		"os_settings", `{"notificationEnabled":true}`,
+		"is_main_push_channel", "true",
+		"hpke_pubkey", base64.StdEncoding.EncodeToString(private.PublicKey().Bytes()),
+		"device_sub_type", "0",
+		"hpke_ciphersuite", "1001000010000",
+		"device_token", token,
+		"guid", session.Device.DeviceID,
+		"request_id", uuid.NewString(),
+		"_uuid", session.Device.DeviceID,
+		"users", session.UserID,
+		"android_id", strings.TrimPrefix(session.Device.AndroidDeviceID, "android-"),
+		"family_device_id", session.Device.PhoneID,
+		"hpke_keystore_id", keys.HPKEKeyID,
+	)
+	headers := c.nativeAPIHeaders("push/register/")
+	headers.Set("content-type", "application/x-www-form-urlencoded; charset=UTF-8")
+	headers.Set("priority", "u=3")
+	response, body, err := c.http.MakeRequest(ctx, instagramMobileAPIBase+"push/register/", http.MethodPost, headers, []byte(form), types.NONE)
 	if err != nil {
 		c.checkResponseError(err)
 		return fmt.Errorf("failed to register native push: %w", err)
@@ -72,8 +73,13 @@ func (c *Client) RegisterNativePushNotifications(ctx context.Context, token stri
 }
 
 func (c *Client) updateNativeSession(ctx context.Context, response *http.Response) {
+	if response == nil {
+		return
+	}
+	c.nativeSessionLock.Lock()
+	defer c.nativeSessionLock.Unlock()
 	session := c.GetInstagramNativeSession()
-	if session == nil || response == nil {
+	if session == nil {
 		return
 	}
 	previous := *session

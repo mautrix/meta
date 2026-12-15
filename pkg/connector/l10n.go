@@ -18,13 +18,21 @@ var (
 
 	msgStepCookiesInstructions      = L.Define("login.step.cookies.instructions", "Enter a JSON object with your cookies, or a cURL command copied from browser devtools.")
 	msgStepPhoneCookiesInstructions = L.Define("login.step.phone_cookies.instructions", "Sign in to Facebook in the browser to continue with your phone number.")
+	msgStepInboxCookiesInstructions = L.Define("login.step.inbox_cookies.instructions", "Facebook couldn't load your messages. Sign in to Messenger in the browser to continue.")
 	msgStepCompleteInstructions     = L.Define(
 		"login.step.complete.instructions", "Logged in as {name} ({id})",
 		l10n.WithComment("name is the Facebook account's display name, id is its numeric user ID"),
 	)
 
+	msgStepHistoryRestoreInstructions            = L.Define("login.step.history_restore.instructions", "Restore your encrypted Messenger chat history? You'll need your Messenger secure storage PIN.")
+	msgStepHistoryCheckFailedInstructions        = L.Define("login.step.history_check_failed.instructions", "Couldn't check your saved history. Try again, or skip to finish signing in.")
+	msgStepHistoryUnconfirmedInstructions        = L.Define("login.step.history_unconfirmed.instructions", "Messenger hasn't confirmed history setup yet. Try again, or skip to finish signing in.")
+	msgStepHistoryRestoreUnavailableInstructions = L.Define("login.step.history_restore_unavailable.instructions", "Signed in, but Messenger didn't start restoring history for this sign-in. Sign in again to restore encrypted chat history.")
+	msgFieldHistoryName                          = L.Define("login.field.history.name", "Encrypted chat history")
+	msgFieldHistoryOptionRestore                 = L.Define("login.field.history.option.restore", "Restore encrypted chat history")
+	msgFieldHistoryOptionSkip                    = L.Define("login.field.history.option.skip", "Skip")
+
 	msgStepHistoryPINInstructions              = L.Define("login.step.history_pin.instructions", "Enter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history.")
-	msgStepHistoryPINCheckFailedInstructions   = L.Define("login.step.history_pin_check_failed.instructions", "Couldn't check your saved history. Enter your PIN to try again, or leave it empty to continue.\n\nEnter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history.")
 	msgStepHistoryPINInvalidInstructions       = L.Define("login.step.history_pin_invalid.instructions", "Enter your six-digit PIN, or leave it empty to continue without restoring history.\n\nEnter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history.")
 	msgStepHistoryPINRestoreFailedInstructions = L.Define("login.step.history_pin_restore_failed.instructions", "Couldn't restore encrypted history. You can leave the PIN empty to finish signing in.\n\nEnter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history.")
 	msgStepHistoryPINWrongInstructions         = L.DefinePlural(
@@ -32,7 +40,6 @@ var (
 		"Couldn't verify your PIN. Messenger reports {attempts} attempt remaining.\n\nEnter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history.",
 		"Couldn't verify your PIN. Messenger reports {attempts} attempts remaining.\n\nEnter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history.",
 	)
-	msgStepHistoryPINUnconfirmedInstructions = L.Define("login.step.history_pin_unconfirmed.instructions", "Messenger hasn't confirmed history setup. Leave the PIN empty to finish signing in.\n\nEnter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history.")
 	msgStepHistoryPINSaveFailedInstructions  = L.Define("login.step.history_pin_save_failed.instructions", "Couldn't save history setup. Leave the PIN empty to retry saving it.\n\nEnter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history.")
 	msgStepHistoryPINQueueFailedInstructions = L.Define("login.step.history_pin_queue_failed.instructions", "Couldn't queue your saved history. Leave the PIN empty to try again.\n\nEnter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history.")
 	msgFieldPINName                          = L.Define("login.field.pin.name", "Secure storage PIN")

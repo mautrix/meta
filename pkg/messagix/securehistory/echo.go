@@ -190,9 +190,11 @@ func decodeEcho(data []byte, id string) (*DecryptedMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	contentType := fields.text("Message-Content-Type")
 	if fields["Is-Tombstoned"] == "1" ||
-		fields.text("Message-Content-Type") == "decryption_failure" ||
-		(fields.text("Message-Content-Type") == "placeholder" && fields.text("Message-Content-Subtype") == "unsend") {
+		contentType == "decryption_failure" ||
+		(contentType == "placeholder" && fields.text("Message-Content-Subtype") == "unsend") ||
+		(fields.text("Text") == "" && (contentType == "admin_message" || contentType == "unsupported_needs_update" || contentType == "null_state" || contentType == "placeholder")) {
 		return &DecryptedMessage{
 			ID: id,
 			Message: &DecryptedProtobuf{
@@ -223,7 +225,7 @@ func decodeEcho(data []byte, id string) (*DecryptedMessage, error) {
 	}
 	var mainMessage *DecryptedProtobuf
 	var content *waConsumerApplication.ConsumerApplication_Content
-	switch fields.text("Message-Content-Type") {
+	switch contentType {
 	case "text", "admin_message", "unsupported_needs_update", "null_state", "placeholder", "":
 		content = &waConsumerApplication.ConsumerApplication_Content{
 			Content: &waConsumerApplication.ConsumerApplication_Content_MessageText{
@@ -243,7 +245,7 @@ func decodeEcho(data []byte, id string) (*DecryptedMessage, error) {
 			return nil, err
 		}
 	default:
-		return nil, fmt.Errorf("unsupported Echo content type %q", fields.text("Message-Content-Type"))
+		return nil, fmt.Errorf("unsupported Echo content type %q", contentType)
 	}
 	result := &DecryptedMessage{ID: id, Supplementals: make(map[string]*DecryptedProtobuf)}
 	result.Message = mainMessage
@@ -380,7 +382,7 @@ func (f echoFields) mediaContent() (*waConsumerApplication.ConsumerApplication_C
 	caption := &waCommon.MessageText{Text: proto.String(f.text("Text"))}
 	content := &waConsumerApplication.ConsumerApplication_Content{}
 	switch f.text("Attachment-Type") {
-	case "image", "animated_image":
+	case "image":
 		image := &waConsumerApplication.ConsumerApplication_ImageMessage{Caption: caption}
 		err = image.Set(&waMediaTransport.ImageTransport{
 			Integral: &waMediaTransport.ImageTransport_Integral{Transport: transport},
@@ -400,14 +402,15 @@ func (f echoFields) mediaContent() (*waConsumerApplication.ConsumerApplication_C
 			},
 		})
 		content.Content = &waConsumerApplication.ConsumerApplication_Content_StickerMessage{StickerMessage: sticker}
-	case "video":
+	case "video", "animated_image":
 		video := &waConsumerApplication.ConsumerApplication_VideoMessage{Caption: caption}
 		err = video.Set(&waMediaTransport.VideoTransport{
 			Integral: &waMediaTransport.VideoTransport_Integral{Transport: transport},
 			Ancillary: &waMediaTransport.VideoTransport_Ancillary{
-				Width:   proto.Uint32(uint32(width)),
-				Height:  proto.Uint32(uint32(height)),
-				Seconds: proto.Uint32(uint32(duration)),
+				Width:       proto.Uint32(uint32(width)),
+				Height:      proto.Uint32(uint32(height)),
+				Seconds:     proto.Uint32(uint32(duration)),
+				GifPlayback: proto.Bool(f.text("Attachment-Type") == "animated_image"),
 			},
 		})
 		content.Content = &waConsumerApplication.ConsumerApplication_Content_VideoMessage{VideoMessage: video}

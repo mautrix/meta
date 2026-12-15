@@ -33,6 +33,7 @@ type Config struct {
 	MarketplaceSpace          bool `yaml:"marketplace_space"`
 	LogRedactedLoginResponses bool `yaml:"log_redacted_login_responses"`
 	E2EEBackfill              bool `yaml:"e2ee_backfill"`
+	NativeMailbox             bool `yaml:"native_mailbox"`
 
 	ThreadBackfill ThreadBackfillConfig `yaml:"thread_backfill"`
 }
@@ -76,6 +77,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "marketplace_space")
 	helper.Copy(up.Bool, "log_redacted_login_responses")
 	helper.Copy(up.Bool, "e2ee_backfill")
+	helper.Copy(up.Bool, "native_mailbox")
 	helper.Copy(up.Int, "thread_backfill", "batch_count")
 	helper.Copy(up.Str|up.Int, "thread_backfill", "batch_delay")
 }
