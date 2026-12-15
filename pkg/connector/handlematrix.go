@@ -1044,6 +1044,7 @@ var _ bridgev2.PowerLevelHandlingNetworkAPI = (*MetaClient)(nil)
 var ErrUnsupportedPowerLevelChange = bridgev2.WrapErrorInStatus(errors.New("only admin and regular member levels are supported in Messenger groups")).
 	WithIsCertain(true).
 	WithErrorAsMessage().
+	WithStatus(event.MessageStatusFail).
 	WithErrorReason(event.MessageStatusUnsupported)
 
 func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (bool, error) {
