@@ -51,11 +51,12 @@ const instagramExtractJS = `(() => {
 		} catch {}
 	}
 	const started = Date.now()
+	const clicked = new Set()
 	const declineCookies = setInterval(() => {
 		const initial = config("InitialCookieConsent")
 		const polaris = config("PolarisCookieConsent")
 		const shown = initial?.shouldShowCookieBanner || polaris?.should_show_consent_dialog
-		const dialogs = shown ? [...document.querySelectorAll("div[role=dialog]")] : []
+		const dialogs = shown ? [...document.querySelectorAll("div[role=dialog]")].filter(dialog => /cookie/i.test(dialog.textContent)) : []
 		const controls = dialogs.flatMap(dialog => [...dialog.querySelectorAll("button, [role=button]")])
 		const label = control => (control.getAttribute("aria-label") || control.textContent || "").trim().toLowerCase()
 		let decline = controls.find(control => ["decline optional cookies", "only allow essential cookies"].includes(label(control)))
@@ -65,10 +66,11 @@ const instagramExtractJS = `(() => {
 				.find(buttons => buttons.length > 1)
 			decline = buttons?.[buttons.length - 1]
 		}
-		if (decline) {
+		if (decline && !clicked.has(decline)) {
+			clicked.add(decline)
 			decline.click()
 		}
-		if (decline || (initial && polaris && !shown) || Date.now() - started > 30000) {
+		if ((clicked.size && !decline) || (initial && polaris && !shown) || Date.now() - started > 30000) {
 			clearInterval(declineCookies)
 		}
 	}, 500)
