@@ -17,6 +17,7 @@
 package msgconv
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -570,6 +571,11 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 			return parts
 		}
 	}
+	if errors.Is(err, mediadl.ErrURLNotFound) && len(att.Items) > 0 {
+		if parts := mc.xmaItemsToMatrix(ctx, att.Items); len(parts) > 0 {
+			return parts
+		}
+	}
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer XMA media")
 		converted = errorToNotice(err, "XMA")
@@ -686,10 +692,6 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	if len(lines) == 0 && len(buttons) == 0 {
 		return nil
 	}
-	body := strings.Join(lines, "\n")
-	if len(buttons) > 0 {
-		body = strings.TrimSpace(fmt.Sprintf("%s\n\n%s\nUse the %s to click buttons", body, strings.Join(buttons, " - "), appName(ctx)))
-	}
 	var externalURL string
 	bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
 		if call := findBloksOnClick(comp, "bk.action.navigation.OpenUrlV2"); call != nil && len(call.Args) > 0 {
@@ -703,13 +705,21 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 		return comp.ComponentID == "bk.components.Image"
 	}).GetAttribute("url")
 
+	return mc.xmaCardToMatrix(ctx, lines, buttons, externalURL, imageURL)
+}
+
+func (mc *MessageConverter) xmaCardToMatrix(ctx context.Context, lines, buttons []string, externalURL, imageURL string) *bridgev2.ConvertedMessagePart {
+	body := strings.Join(lines, "\n")
+	if len(buttons) > 0 {
+		body = strings.TrimSpace(fmt.Sprintf("%s\n\n%s\nUse the %s to click buttons", body, strings.Join(buttons, " - "), appName(ctx)))
+	}
 	var converted *bridgev2.ConvertedMessagePart
 	if imageURL != "" {
 		var err error
 		converted, err = mc.reuploadAttachment(ctx, table.AttachmentTypeImage, imageURL, "", "", 0, 0, 0, 0, nil)
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer XMA template image")
-		} else {
+		} else if body != "" {
 			converted.Content.FileName = converted.Content.Body
 			converted.Content.Body = body
 		}
@@ -732,6 +742,46 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 		addExternalURLCaption(converted.Content, externalURL)
 	}
 	return converted
+}
+
+func (mc *MessageConverter) xmaItemsToMatrix(ctx context.Context, items []*table.LSInsertAttachmentItem) []*bridgev2.ConvertedMessagePart {
+	basePartID, _ := ctx.Value(mediadl.ContextKeyPartID).(networkid.PartID)
+	var parts []*bridgev2.ConvertedMessagePart
+	mediaParts := 0
+	for _, item := range items {
+		var lines, buttons []string
+		for _, text := range []string{item.TitleText, item.SubtitleText} {
+			if text != "" {
+				lines = append(lines, text)
+			}
+		}
+		for _, title := range []string{item.Cta1Title, item.Cta2Title, item.Cta3Title} {
+			if title != "" {
+				buttons = append(buttons, fmt.Sprintf("<%s>", title))
+			}
+		}
+		imageURL := cmp.Or(item.PreviewUrl, item.ImageUrl)
+		if len(lines) == 0 && len(buttons) == 0 && imageURL == "" {
+			continue
+		}
+		itemCtx := ctx
+		if mediaParts > 0 && basePartID != "" {
+			itemCtx = context.WithValue(ctx, mediadl.ContextKeyPartID, networkid.PartID(fmt.Sprintf("%s_%d", basePartID, mediaParts)))
+		}
+		externalURL := removeLPHP(item.DefaultActionUrl)
+		if !strings.HasPrefix(externalURL, "https://") && !strings.HasPrefix(externalURL, "http://") {
+			externalURL = ""
+		}
+		part := mc.xmaCardToMatrix(itemCtx, lines, buttons, externalURL, imageURL)
+		if part.ID == "" && len(lines) == 0 && len(buttons) == 0 {
+			continue
+		}
+		parts = append(parts, part)
+		if part.ID != "" {
+			mediaParts++
+		}
+	}
+	return parts
 }
 
 func (mc *MessageConverter) reuploadAttachment(

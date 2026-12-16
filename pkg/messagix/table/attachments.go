@@ -441,47 +441,47 @@ type LSInsertBlobAttachment struct {
 }
 
 type LSInsertAttachmentItem struct {
-	AttachmentFbid                   string `index:"0" json:",omitempty"`
-	AttachmentIndex                  int64  `index:"1" json:",omitempty"`
-	ThreadKey                        int64  `index:"2" json:",omitempty"`
-	MessageId                        string `index:"4" json:",omitempty"`
-	OriginalPageSenderId             int64  `index:"7" json:",omitempty"`
-	TitleText                        string `index:"8" json:",omitempty"`
-	SubtitleText                     string `index:"9" json:",omitempty"`
-	PlayableUrl                      string `index:"13" json:",omitempty"`
-	PlayableUrlFallback              string `index:"14" json:",omitempty"`
-	PlayableUrlExpirationTimestampMs int64  `index:"15" json:",omitempty"`
-	PlayableUrlMimeType              string `index:"16" json:",omitempty"`
-	DashManifest                     string `index:"17" json:",omitempty"`
-	PreviewUrl                       string `index:"18" json:",omitempty"`
-	PreviewUrlFallback               string `index:"19" json:",omitempty"`
-	PreviewUrlExpirationTimestampMs  int64  `index:"20" json:",omitempty"`
-	PreviewUrlMimeType               string `index:"21" json:",omitempty"`
-	PreviewWidth                     int64  `index:"22" json:",omitempty"`
-	PreviewHeight                    int64  `index:"23" json:",omitempty"`
-	ImageUrl                         string `index:"24" json:",omitempty"`
-	DefaultCtaId                     int64  `index:"25" json:",omitempty"`
-	DefaultCtaTitle                  string `index:"26" json:",omitempty"`
+	AttachmentFbid                   string `index:"0" dsindex:"1" json:",omitempty"`
+	AttachmentIndex                  int64  `index:"1" dsindex:"2" json:",omitempty"`
+	ThreadKey                        int64  `index:"2" dsindex:"3" json:",omitempty"`
+	MessageId                        string `index:"4" dsindex:"5" json:",omitempty"`
+	OriginalPageSenderId             int64  `index:"7" dsindex:"8" json:",omitempty"`
+	TitleText                        string `index:"8" dsindex:"9" json:",omitempty"`
+	SubtitleText                     string `index:"9" dsindex:"10" json:",omitempty"`
+	PlayableUrl                      string `index:"13" dsindex:"14" json:",omitempty"`
+	PlayableUrlFallback              string `index:"14" dsindex:"15" json:",omitempty"`
+	PlayableUrlExpirationTimestampMs int64  `index:"15" dsindex:"16" json:",omitempty"`
+	PlayableUrlMimeType              string `index:"16" dsindex:"17" json:",omitempty"`
+	DashManifest                     string `index:"17" dsindex:"18" json:",omitempty"`
+	PreviewUrl                       string `index:"18" dsindex:"19" json:",omitempty"`
+	PreviewUrlFallback               string `index:"19" dsindex:"20" json:",omitempty"`
+	PreviewUrlExpirationTimestampMs  int64  `index:"20" dsindex:"21" json:",omitempty"`
+	PreviewUrlMimeType               string `index:"21" dsindex:"22" json:",omitempty"`
+	PreviewWidth                     int64  `index:"22" dsindex:"23" json:",omitempty"`
+	PreviewHeight                    int64  `index:"23" dsindex:"24" json:",omitempty"`
+	ImageUrl                         string `index:"24" dsindex:"25" json:",omitempty"`
+	DefaultCtaId                     int64  `index:"25" dsindex:"26" json:",omitempty"`
+	DefaultCtaTitle                  string `index:"26" dsindex:"27" json:",omitempty"`
 	DefaultCtaType                   int64  `index:"27" json:",omitempty"`
-	DefaultButtonType                int64  `index:"29" json:",omitempty"`
-	DefaultActionUrl                 string `index:"30" json:",omitempty"`
-	DefaultActionEnableExtensions    bool   `index:"31" json:",omitempty"`
-	DefaultWebviewHeightRatio        int64  `index:"33" json:",omitempty"`
-	AttachmentCta1Id                 int64  `index:"35" json:",omitempty"`
-	Cta1Title                        string `index:"36" json:",omitempty"`
-	Cta1IconType                     int64  `index:"37" json:",omitempty"`
-	Cta1Type                         string `index:"38" json:",omitempty"`
-	AttachmentCta2Id                 int64  `index:"40" json:",omitempty"`
-	Cta2Title                        string `index:"41" json:",omitempty"`
-	Cta2IconType                     int64  `index:"42" json:",omitempty"`
-	Cta2Type                         string `index:"43" json:",omitempty"`
-	AttachmentCta3Id                 int64  `index:"45" json:",omitempty"`
-	Cta3Title                        string `index:"46" json:",omitempty"`
-	Cta3IconType                     int64  `index:"47" json:",omitempty"`
-	Cta3Type                         string `index:"48" json:",omitempty"`
-	FaviconUrl                       string `index:"49" json:",omitempty"`
-	FaviconUrlFallback               string `index:"50" json:",omitempty"`
-	FaviconUrlExpirationTimestampMs  int64  `index:"51" json:",omitempty"`
+	DefaultButtonType                int64  `index:"29" dsindex:"30" json:",omitempty"`
+	DefaultActionUrl                 string `index:"30" dsindex:"31" json:",omitempty"`
+	DefaultActionEnableExtensions    bool   `index:"31" dsindex:"32" json:",omitempty"`
+	DefaultWebviewHeightRatio        int64  `index:"33" dsindex:"34" json:",omitempty"`
+	AttachmentCta1Id                 int64  `index:"35" dsindex:"36" json:",omitempty"`
+	Cta1Title                        string `index:"36" dsindex:"37" json:",omitempty"`
+	Cta1IconType                     int64  `index:"37" dsindex:"38" json:",omitempty"`
+	Cta1Type                         string `index:"38" dsindex:"41" json:",omitempty"`
+	AttachmentCta2Id                 int64  `index:"40" dsindex:"43" json:",omitempty"`
+	Cta2Title                        string `index:"41" dsindex:"44" json:",omitempty"`
+	Cta2IconType                     int64  `index:"42" dsindex:"45" json:",omitempty"`
+	Cta2Type                         string `index:"43" dsindex:"46" json:",omitempty"`
+	AttachmentCta3Id                 int64  `index:"45" dsindex:"48" json:",omitempty"`
+	Cta3Title                        string `index:"46" dsindex:"49" json:",omitempty"`
+	Cta3IconType                     int64  `index:"47" dsindex:"50" json:",omitempty"`
+	Cta3Type                         string `index:"48" dsindex:"51" json:",omitempty"`
+	FaviconUrl                       string `index:"49" dsindex:"52" json:",omitempty"`
+	FaviconUrlFallback               string `index:"50" dsindex:"53" json:",omitempty"`
+	FaviconUrlExpirationTimestampMs  int64  `index:"51" dsindex:"54" json:",omitempty"`
 	PreviewUrlLarge                  string `index:"52" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
