@@ -710,7 +710,7 @@ func (c *Client) instagramAuthPlatformRequest(ctx context.Context, op instagramA
 		return gjson.Result{}, err
 	}
 	body = bytes.TrimPrefix(bytes.TrimSpace(body), httpclient.AntiJSPrefix)
-	if !gjson.ValidBytes(body) {
+	if !json.Valid(body) {
 		return gjson.Result{}, ErrInstagramWebCheckpointUnsupported
 	}
 	root := gjson.ParseBytes(body)

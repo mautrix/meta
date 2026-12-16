@@ -91,7 +91,7 @@ func (c *Client) prepareInstagramAuthPlatformCaptcha(body []byte) error {
 		}
 	}
 	err := visitInstagramJSONScripts(body, func(data []byte) error {
-		if gjson.ValidBytes(data) {
+		if json.Valid(data) {
 			visit(gjson.ParseBytes(data), 0)
 		}
 		return nil
