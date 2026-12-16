@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -665,7 +666,9 @@ func (mc *MessageConverter) waExtendedContentMessageToMatrix(ctx context.Context
 		if err != nil {
 			continue
 		}
-		nativeURL = parsedURL.String()
+		if (parsedURL.Scheme == "https" || parsedURL.Scheme == "http") && parsedURL.Host != "" {
+			nativeURL = parsedURL.String()
+		}
 		if parsedURL.Scheme == "messenger" && parsedURL.Host == "location_share" {
 			return mc.waLocationMessageToMatrix(ctx, content, parsedURL)
 		}
@@ -698,7 +701,7 @@ func (mc *MessageConverter) waExtendedContentMessageToMatrix(ctx context.Context
 			if nativeURL != "" {
 				part.Content.FormattedBody = fmt.Sprintf(
 					`<blockquote>Reply to <a href="%s">Facebook story</a>:</blockquote><p>%s</p>`,
-					nativeURL,
+					html.EscapeString(nativeURL),
 					part.Content.FormattedBody,
 				)
 			} else {
