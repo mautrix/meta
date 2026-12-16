@@ -183,10 +183,26 @@ func (table *LSTable) WrapMessages() (upsert map[int64]*UpsertMessages, insert [
 	for _, cta := range table.LSInsertAttachmentCta {
 		ctaMap[cta.AttachmentFbid] = cta
 	}
+	itemMap := make(map[string][]*LSInsertAttachmentItem)
+	for _, item := range table.LSInsertAttachmentItem {
+		items := itemMap[item.AttachmentFbid]
+		if idx := slices.IndexFunc(items, func(existing *LSInsertAttachmentItem) bool {
+			return existing.AttachmentIndex == item.AttachmentIndex
+		}); idx >= 0 {
+			items[idx] = item
+		} else {
+			itemMap[item.AttachmentFbid] = append(items, item)
+		}
+	}
+	for _, items := range itemMap {
+		slices.SortStableFunc(items, func(a, b *LSInsertAttachmentItem) int {
+			return cmp.Compare(a.AttachmentIndex, b.AttachmentIndex)
+		})
+	}
 	for _, xma := range table.LSInsertXmaAttachment {
 		msg, ok := messageMap[xma.MessageId]
 		if ok {
-			wrappedXMA := &WrappedXMA{LSInsertXmaAttachment: xma, CTA: ctaMap[xma.AttachmentFbid]}
+			wrappedXMA := &WrappedXMA{LSInsertXmaAttachment: xma, CTA: ctaMap[xma.AttachmentFbid], Items: itemMap[xma.AttachmentFbid]}
 			msg.XMAAttachments = append(msg.XMAAttachments, wrappedXMA)
 			if wrappedXMA.CTA != nil && strings.HasPrefix(wrappedXMA.CTA.Type_, "xma_poll_") &&
 				xma.AttachmentFbid == strconv.FormatInt(msg.PollID, 10) {
@@ -277,5 +293,6 @@ type WrappedMessage struct {
 
 type WrappedXMA struct {
 	*LSInsertXmaAttachment
-	CTA *LSInsertAttachmentCta
+	CTA   *LSInsertAttachmentCta
+	Items []*LSInsertAttachmentItem
 }
