@@ -184,6 +184,14 @@ func convertWhatsAppAttachment[
 	untypedTransport := any(typedTransport)
 	if stickerTransport, ok := untypedTransport.(*waMediaTransport.StickerTransport); ok {
 		if receiverFetchID := stickerTransport.Ancillary.GetReceiverFetchID(); receiverFetchID != "" {
+			zerolog.Ctx(ctx).Info().
+				Str("receiver_fetch_id", receiverFetchID).
+				Bool("fetch", mc.ReceiverFetchStickers).
+				Msg("Got receiver fetch sticker")
+			if !mc.ReceiverFetchStickers {
+				err = userVisibleError{Message: "Unsupported sticker, view in Messenger"}
+				return
+			}
 			metadata = typedTransport.GetAncillary()
 			media, err = mc.reuploadReceiverFetchSticker(ctx, receiverFetchID)
 			return

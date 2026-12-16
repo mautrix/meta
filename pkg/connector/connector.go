@@ -45,6 +45,7 @@ func (m *MetaConnector) Init(bridge *bridgev2.Bridge) {
 	m.DB = metadb.New(bridge.ID, bridge.DB.Database, m.Bridge.Log.With().Str("db_section", "meta").Logger())
 	m.MsgConv = msgconv.New(bridge, m.DB)
 	m.MsgConv.DisableViewOnce = m.Config.DisableViewOnce
+	m.MsgConv.ReceiverFetchStickers = m.Config.ReceiverFetchStickers
 	m.mediaEditCache = make(MediaEditCache)
 }
 

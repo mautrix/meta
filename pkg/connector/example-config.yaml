@@ -38,6 +38,9 @@ e2ee_backfill: false
 # Meta's open chat experiment hides new messages from the web stream, which only gets a sequence bump for them.
 # The native stream only starts for logins in that experiment.
 native_mailbox: false
+# Should stickers that encrypted chats only reference by a receiver fetch ID be fetched through Meta's anonymous media relay?
+# When disabled, those stickers are bridged as a notice to view them in Messenger.
+receiver_fetch_stickers: false
 
 # Thread backfill settings for syncing older conversations
 thread_backfill:

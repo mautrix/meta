@@ -33,6 +33,8 @@ type MessageConverter struct {
 	HTMLParser      *textfmt.MatrixHTMLParser
 	DB              *metadb.MetaDB
 	DirectMedia     bool
+
+	ReceiverFetchStickers bool
 }
 
 func New(br *bridgev2.Bridge, db *metadb.MetaDB) *MessageConverter {
