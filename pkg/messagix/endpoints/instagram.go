@@ -40,7 +40,7 @@ var InstagramEndpoints = map[string]string{
 
 	"media_upload": instaBaseUrl + "/ajax/mercury/upload.php?",
 	"rupload":      "https://rupload." + instaBaseHost + "/",
-	"rupload_ig":   "https://rupload.facebook.com/messenger_image/",
+	"rupload_ig":   "https://rupload.facebook.com/",
 	"i_graphql":    "https://i.instagram.com/graphql_www",
 
 	"navigation":            instaBaseUrl + "/ajax/navigation/",

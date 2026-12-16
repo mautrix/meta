@@ -460,8 +460,6 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	collectPortalEvents(params, tbl.LSDeleteThread, m.handleDeleteThread, &innerQueue)
 	// Facebook's web client uses this procedure when deleting a chat for the current user.
 	collectPortalEvents(params, tbl.LSDeletePartialThread, m.handleDeletePartialThread, &innerQueue)
-	// Same as above, but for deleting/declining a pending message request
-	collectPortalEvents(params, tbl.LSDeleteMessageRequest, m.handleDeleteMessageRequest, &innerQueue)
 	// Similar to above - delete the thread when the user leaves it
 	collectPortalEvents(params, tbl.LSRemoveParticipantFromThread, m.handleSelfLeaveThread, &innerQueue)
 
@@ -528,6 +526,7 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	collectPortalEvents(params, tbl.LSUpdateTypingIndicator, m.handleTypingIndicator, &innerQueue)
 	collectPortalEvents(params, tbl.LSDeleteMessage, m.handleDeleteMessage, &innerQueue)
 	collectPortalEvents(params, tbl.LSDeleteThenInsertMessage, m.handleDeleteThenInsertMessage, &innerQueue)
+	collectPortalEvents(params, tbl.LSDeleteMessageRequest, m.handleDeleteMessageRequest, &innerQueue)
 	collectPortalEvents(params, tbl.LSDeleteThenInsertMessageRequest, m.handleDeleteThenInsertMessageRequest, &innerQueue)
 	collectPortalEvents(params, tbl.LSUpsertReaction, m.handleUpsertReaction, &innerQueue)
 	collectPortalEvents(params, tbl.LSDeleteReaction, m.handleDeleteReaction, &innerQueue)
@@ -651,7 +650,19 @@ func (m *MetaClient) handleDeleteThenInsertMessageRequest(tk handlerParams, msg 
 		Int64("message_request_status", msg.MessageRequestStatus).
 		Int64("unknown", msg.Unknown).
 		Msg("Got message request status")
-	if err := m.Main.DB.SetHybridThreadMessageRequest(tk.ctx, m.UserLogin.ID, msg.ThreadKey, isMessageRequest); err != nil {
+	return m.updateMessageRequest(tk, msg.ThreadKey, isMessageRequest, "LSDeleteThenInsertMessageRequest")
+}
+
+func (m *MetaClient) handleDeleteMessageRequest(tk handlerParams, msg *table.LSDeleteMessageRequest) bridgev2.RemoteEvent {
+	if tk.Sync != nil {
+		return nil
+	}
+	m.mapPersistedHybridThread(&tk, msg.ThreadKey)
+	return m.updateMessageRequest(tk, msg.ThreadKey, false, "LSDeleteMessageRequest")
+}
+
+func (m *MetaClient) updateMessageRequest(tk handlerParams, threadKey int64, isMessageRequest bool, changeType string) bridgev2.RemoteEvent {
+	if err := m.Main.DB.SetHybridThreadMessageRequest(tk.ctx, m.UserLogin.ID, threadKey, isMessageRequest); err != nil {
 		zerolog.Ctx(tk.ctx).Warn().Err(err).Msg("Failed to persist hybrid message request status")
 	}
 	if tk.Sync != nil {
@@ -665,7 +676,7 @@ func (m *MetaClient) handleDeleteThenInsertMessageRequest(tk handlerParams, msg 
 		ChatInfo: &bridgev2.ChatInfo{
 			MessageRequest: ptr.Ptr(isMessageRequest),
 		},
-	}, "LSDeleteThenInsertMessageRequest")
+	}, changeType)
 }
 
 func (m *MetaClient) handleDeleteThreadKey(tk handlerParams, threadKey int64, onlyForMe bool) bridgev2.RemoteEvent {
@@ -710,10 +721,6 @@ func (m *MetaClient) mapPersistedHybridThread(tk *handlerParams, threadKey int64
 		tk.Type = table.ThreadType(threadType)
 		tk.Portal = m.makeFBPortalKey(threadJID, tk.Type)
 	}
-}
-
-func (m *MetaClient) handleDeleteMessageRequest(tk handlerParams, msg *table.LSDeleteMessageRequest) bridgev2.RemoteEvent {
-	return m.handleDeleteThreadKey(tk, tk.ID, false /* OnlyForMe */)
 }
 
 func markPortalAsEncrypted(ctx context.Context, portal *bridgev2.Portal) bool {

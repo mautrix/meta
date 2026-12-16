@@ -808,6 +808,7 @@ func (t *MetaClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.
 				_, err = t.Client.ExecuteTasks(ctx, &socket.RemoveParticipantTask{
 					ThreadID:  threadID,
 					ContactID: metaid.ParseUserLoginID(t.UserLogin.ID),
+					SyncGroup: 1,
 				})
 			}
 			if err != nil {
@@ -854,6 +855,41 @@ func (m *MetaClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *
 		ThreadKey: threadKey,
 		SyncGroup: syncGroup,
 	})
+	return wrapMetaError(err)
+}
+
+var _ bridgev2.MuteHandlingNetworkAPI = (*MetaClient)(nil)
+
+func (m *MetaClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) error {
+	portalMeta := msg.Portal.Metadata.(*metaid.PortalMetadata)
+	threadKey := metaid.ParseFBPortalID(msg.Portal.ID)
+	syncGroup := int64(1)
+	if portalMeta.ThreadType.IsWhatsApp() {
+		if portalMeta.FBThreadKey == 0 {
+			return fmt.Errorf("encrypted chat has no Messenger thread key")
+		}
+		threadKey = portalMeta.FBThreadKey
+		syncGroup = 95
+	}
+	var muteExpireTimeMS int64
+	if mutedUntil := msg.Content.GetMutedUntilTime(); mutedUntil == event.MutedForever {
+		muteExpireTimeMS = -1
+	} else if mutedUntil.After(time.Now()) {
+		muteExpireTimeMS = mutedUntil.UnixMilli()
+	}
+	resp, err := m.Client.ExecuteTasks(ctx, &socket.MuteThreadTask{
+		ThreadKey:        threadKey,
+		MuteExpireTimeMS: muteExpireTimeMS,
+		SyncGroup:        syncGroup,
+	}, &socket.MuteCallsFromThreadTask{
+		ThreadKey:             threadKey,
+		MuteCallsExpireTimeMS: muteExpireTimeMS,
+		RequestID:             uuid.NewString(),
+		SyncGroup:             syncGroup,
+	})
+	if err == nil && len(resp.LSIssueNewError) > 0 {
+		err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
+	}
 	return wrapMetaError(err)
 }
 
@@ -904,10 +940,7 @@ func (m *MetaClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.M
 	}
 	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
 	var imageID int64
-	if msg.Content.URL == "" {
-		// TODO: handle removing avatar. Messenger web doesn't have a remove option?
-		return false, fmt.Errorf("removing avatar not implemented")
-	} else {
+	if msg.Content.URL != "" {
 		var err error
 		imageID, err = mediadl.ReuploadFileToMeta(ctx, m.Client.GetHTTP(), m.Client.MessengerLite.GetNativeSession(), msg.Portal, &event.MessageEventContent{
 			MsgType:  event.MsgImage,
@@ -922,11 +955,14 @@ func (m *MetaClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.M
 			return false, fmt.Errorf("no image ID received from upload")
 		}
 	}
-	_, err := m.Client.ExecuteTasks(ctx, &socket.SetThreadImageTask{
+	resp, err := m.Client.ExecuteTasks(ctx, &socket.SetThreadImageTask{
 		ThreadKey: threadID,
 		ImageID:   imageID,
 		SyncGroup: 1,
 	})
+	if err == nil && len(resp.LSIssueNewError) > 0 {
+		err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
+	}
 	if err != nil {
 		return false, wrapMetaError(err)
 	}
@@ -991,6 +1027,7 @@ func (m *MetaClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.M
 		task = &socket.RemoveParticipantTask{
 			ThreadID:  threadID,
 			ContactID: targetID,
+			SyncGroup: 1,
 		}
 	default:
 		return nil, nil

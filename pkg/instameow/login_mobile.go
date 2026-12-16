@@ -77,6 +77,11 @@ func (c *Client) GetInstagramNativeSession() *types.InstagramNativeSession {
 	return &session
 }
 
+func (c *Client) HasNativeSession() bool {
+	session := c.GetInstagramNativeSession()
+	return session != nil && session.Authorization != ""
+}
+
 func (c *Client) SetInstagramNativeSession(session *types.InstagramNativeSession) {
 	if session == nil {
 		c.mobileSession.Store(nil)
@@ -282,17 +287,24 @@ func (c *Client) prepareMobilePasswordLogin(ctx context.Context) (*mobileLoginSt
 	return state, nil
 }
 
+func signedBody(payload any) ([]byte, error) {
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal Instagram app request: %w", err)
+	}
+	return []byte("signed_body=SIGNATURE." + url.QueryEscape(string(payloadJSON))), nil
+}
+
 func (c *Client) makeMobileSignedRequest(
 	ctx context.Context,
 	state *mobileLoginState,
 	endpoint string,
 	payload any,
 ) (*http.Response, []byte, error) {
-	payloadJSON, err := json.Marshal(payload)
+	body, err := signedBody(payload)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to marshal Instagram app request: %w", err)
+		return nil, nil, err
 	}
-	body := []byte("signed_body=SIGNATURE." + url.QueryEscape(string(payloadJSON)))
 	return c.http.MakeRequest(
 		ctx,
 		instagramMobileAPIBase+endpoint,

@@ -136,14 +136,22 @@ func resolveInstagramAuthPlatformWebviewURL(base, raw string) (*url.URL, bool) {
 	target := mustParseURL(base).ResolveReference(reference)
 	params, err := url.ParseQuery(target.RawQuery)
 	if err != nil || target.Scheme != "https" || target.User != nil ||
-		(target.Port() != "" && target.Port() != "443") || !strings.EqualFold(target.Hostname(), "www.instagram.com") || target.RawPath != "" ||
-		!strings.HasPrefix(target.Path, "/auth_platform/") || len(params["apc"]) != 1 || params.Get("apc") == "" || len(params["device_id"]) > 1 {
+		(target.Port() != "" && target.Port() != "443") || !strings.EqualFold(target.Hostname(), "www.instagram.com") || target.RawPath != "" {
 		return nil, false
 	}
-	for _, segment := range strings.Split(target.Path, "/") {
+	for _, segment := range strings.Split(reference.Path, "/") {
 		if segment == "." || segment == ".." {
 			return nil, false
 		}
+	}
+	switch {
+	case strings.HasPrefix(target.Path, "/auth_platform/"):
+		if len(params["apc"]) != 1 || params.Get("apc") == "" || len(params["device_id"]) > 1 {
+			return nil, false
+		}
+	case target.Path == "/challenge/", strings.HasPrefix(target.Path, "/challenge/"):
+	default:
+		return nil, false
 	}
 	target.Fragment = ""
 	return target, true
@@ -153,6 +161,11 @@ func (c *Client) instagramAuthPlatformUnsupportedRoute(base, raw string) error {
 	target, ok := resolveInstagramAuthPlatformWebviewURL(base, raw)
 	if !ok {
 		return ErrInstagramWebCheckpointUnsupported
+	}
+	if c.webAuthPlatform != nil && c.webAuthPlatform.expectedUserID != "" {
+		if uid := instagramWebCheckpointUserID(target.String()); uid != "" && uid != c.webAuthPlatform.expectedUserID {
+			return ErrInstagramWebCheckpointUnsupported
+		}
 	}
 	c.webAuthPlatform = nil
 	return &instagramAuthPlatformWebviewHandoff{url: target.String()}
@@ -200,6 +213,9 @@ func instagramAuthPlatformURLDiagnostics(base, raw string) map[string]any {
 func (c *Client) startInstagramAuthPlatform(ctx context.Context, rawURL, expectedUserID string) (*InstagramWebTwoFactorChallenge, error) {
 	target, ok := resolveInstagramAuthPlatformURL("https://www.instagram.com/", rawURL)
 	if !ok || !strings.HasPrefix(target.Path, "/auth_platform/") {
+		if handoff, handoffOK := resolveInstagramAuthPlatformWebviewURL("https://www.instagram.com/", rawURL); handoffOK && strings.HasPrefix(handoff.Path, "/auth_platform/") {
+			return &InstagramWebTwoFactorChallenge{ChallengeURL: handoff.String()}, nil
+		}
 		c.log.Debug().Str("checkpoint_url_kind", instagramWebCheckpointURLKind(rawURL)).Msg("Unsupported Instagram web checkpoint URL")
 		return nil, ErrInstagramWebCheckpointUnsupported
 	}
@@ -233,6 +249,8 @@ func (c *Client) advanceInstagramAuthPlatform(ctx context.Context, rawURL string
 	for range 5 {
 		target, ok := resolveInstagramAuthPlatformURL(s.url.String(), rawURL)
 		if !ok {
+			c.log.Debug().Str("redirect_source", "target").
+				Fields(instagramAuthPlatformURLDiagnostics(s.url.String(), rawURL)).Msg("Rejected Instagram AuthPlatform redirect")
 			return c.instagramAuthPlatformUnsupportedRoute(s.url.String(), rawURL)
 		} else if err := instagramAuthPlatformAccountError(target); err != nil {
 			return err
@@ -260,10 +278,12 @@ func (c *Client) advanceInstagramAuthPlatform(ctx context.Context, rawURL string
 			if _, valid := resolveInstagramAuthPlatformURL(s.url.String(), rawURL); !valid {
 				c.log.Debug().Int("status_code", response.StatusCode).Str("redirect_source", "location").
 					Fields(instagramAuthPlatformURLDiagnostics(s.url.String(), rawURL)).Msg("Rejected Instagram AuthPlatform redirect")
-				if !strings.HasPrefix(s.url.Path, "/auth_platform/") && instagramWebCheckpointURLKind(rawURL) == "other_instagram" && c.instagramAuthPlatformLoggedIn() {
+				if !strings.HasPrefix(s.url.Path, "/auth_platform/") && strings.TrimSpace(rawURL) != "" &&
+					instagramWebCheckpointURLKind(rawURL) == "other_instagram" && c.instagramAuthPlatformLoggedIn() {
 					c.webAuthPlatform = nil
 					return nil
 				}
+				return c.instagramAuthPlatformUnsupportedRoute(s.url.String(), rawURL)
 			}
 			continue
 		} else if response.StatusCode != http.StatusOK {
@@ -296,12 +316,12 @@ func (c *Client) advanceInstagramAuthPlatform(ctx context.Context, rawURL string
 			}
 			triedPasskey = true
 			apc := target.Query().Get("apc")
-			if data, err := c.instagramAuthPlatformRequest(ctx, instagramAPPasskey, nil, ""); err == nil {
+			if data, err := c.instagramAuthPlatformRequest(ctx, instagramAPPasskey, nil, nil); err == nil {
 				apc = cmp.Or(data.Get("encrypted_ap_context").String(), apc)
 			} else if !errors.Is(err, ErrInstagramWebCheckpointUnsupported) {
 				return err
 			}
-			data, err := c.instagramAuthPlatformRequest(ctx, instagramAPAnother, map[string]any{"encrypted_ap_context": apc}, "")
+			data, err := c.instagramAuthPlatformRequest(ctx, instagramAPAnother, map[string]any{"encrypted_ap_context": apc}, nil)
 			if errors.Is(err, ErrInstagramWebCheckpointUnsupported) {
 				return c.instagramAuthPlatformUnsupportedRoute(target.String(), target.String())
 			} else if err != nil {
@@ -326,7 +346,7 @@ func (c *Client) advanceInstagramAuthPlatform(ctx context.Context, rawURL string
 		} else if target.Path != "/auth_platform/codeentry/" {
 			return ErrInstagramWebCheckpointUnsupported
 		}
-		data, err := c.instagramAuthPlatformRequest(ctx, op, nil, "")
+		data, err := c.instagramAuthPlatformRequest(ctx, op, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -352,9 +372,16 @@ func (c *Client) advanceInstagramAuthPlatform(ctx context.Context, rawURL string
 			s.approvalCode = data.Get("verification_code").String()
 			s.approvalDevice = instagramAuthPlatformApprovalDevice(data.Get("screen_content_body").String())
 		} else {
-			for _, option := range data.Get("challenge_options").Array() {
-				channel, index := instagramAuthPlatformChannel(option.Get("challenge_name").String()), option.Get("index")
-				if option.Get("challenge_name").String() == "APPROVE_FROM_ANOTHER_DEVICE" && s.approvalInterval > 0 {
+			rawOptions := data.Get("challenge_options")
+			options := rawOptions.Array()
+			passkeyOnly := rawOptions.IsArray() && len(options) > 0
+			for _, option := range options {
+				name := option.Get("challenge_name").String()
+				if name != "PASSKEY" {
+					passkeyOnly = false
+				}
+				channel, index := instagramAuthPlatformChannel(name), option.Get("index")
+				if name == "APPROVE_FROM_ANOTHER_DEVICE" && s.approvalInterval > 0 {
 					channel = "Approve on another device"
 				}
 				contacts := option.Get("obfuscated_contact_points")
@@ -371,6 +398,10 @@ func (c *Client) advanceInstagramAuthPlatform(ctx context.Context, rawURL string
 				}
 			}
 			if len(s.choices) == 0 {
+				if passkeyOnly {
+					c.webAuthPlatform = nil
+					return ErrInstagramPasskeyRequired
+				}
 				return ErrInstagramWebCheckpointUnsupported
 			}
 		}
@@ -525,7 +556,7 @@ func (c *Client) DoInstagramWebAuthPlatformSteps(ctx context.Context, input map[
 		}
 		values["code"] = code
 	}
-	data, err := c.instagramAuthPlatformRequest(ctx, op, values, "")
+	data, err := c.instagramAuthPlatformRequest(ctx, op, values, nil)
 	if errors.Is(err, ErrInstagramWebCheckpointRequestFailed) && op == instagramAPSubmit {
 		c.log.Warn().Err(err).Msg("Instagram verification code submission did not complete")
 		return s.stepWithInstructions(msgStepAPRequestFailedInstructions.Message(), msgStepAPRequestFailedHintInstructions.Message()), nil
@@ -560,15 +591,21 @@ func (c *Client) followInstagramAuthPlatformRedirect(ctx context.Context, redire
 
 func (c *Client) waitForInstagramAuthPlatformApproval(ctx context.Context) (*bridgev2.LoginStep, error) {
 	for {
-		data, err := c.instagramAuthPlatformRequest(ctx, instagramAPApprovalState, nil, "")
+		data, err := c.instagramAuthPlatformRequest(ctx, instagramAPApprovalState, nil, nil)
 		if errors.Is(context.Cause(ctx), bridgev2.ErrLoginStepCancelled) {
 			return nil, bridgev2.ErrLoginStepCancelled
 		} else if err != nil {
 			return nil, err
 		}
 		switch data.Get("state").String() {
-		case "ALLOWED", "DENIED":
-			if redirect := data.Get("redirect_uri").String(); redirect != "" {
+		case "ALLOWED":
+			redirect := strings.TrimSpace(data.Get("redirect_uri").String())
+			if redirect == "" || redirect == "allowed" {
+				redirect = "/"
+			}
+			return c.followInstagramAuthPlatformRedirect(ctx, redirect)
+		case "DENIED":
+			if redirect := strings.TrimSpace(data.Get("redirect_uri").String()); redirect != "" {
 				return c.followInstagramAuthPlatformRedirect(ctx, redirect)
 			}
 			return nil, ErrInstagramWebCheckpointUnsupported
@@ -598,7 +635,7 @@ func (c *Client) resendInstagramAuthPlatformCode(ctx context.Context) (*bridgev2
 	// Consume the cooldown before I/O, including ambiguous failures. Never retry a
 	// send automatically: the provider may already have dispatched the message.
 	s.resendAfter = time.Now().Add(max(s.resendCooldown, time.Second))
-	data, err := c.instagramAuthPlatformRequest(ctx, instagramAPResend, map[string]any{}, "")
+	data, err := c.instagramAuthPlatformRequest(ctx, instagramAPResend, map[string]any{}, nil)
 	if errors.Is(err, context.Canceled) {
 		return nil, err
 	} else if errors.Is(err, httpclient.ErrRateLimited) {
@@ -616,7 +653,7 @@ func (c *Client) resendInstagramAuthPlatformCode(ctx context.Context) (*bridgev2
 	return s.step(), nil
 }
 
-func (c *Client) instagramAuthPlatformRequest(ctx context.Context, op instagramAuthPlatformOperation, input map[string]any, userAgent string) (gjson.Result, error) {
+func (c *Client) instagramAuthPlatformRequest(ctx context.Context, op instagramAuthPlatformOperation, input map[string]any, browser http.Header) (gjson.Result, error) {
 	s := c.webAuthPlatform
 	params := s.url.Query()
 	rq := c.http.NewHTTPQuery()
@@ -668,7 +705,7 @@ func (c *Client) instagramAuthPlatformRequest(ctx context.Context, op instagramA
 		return gjson.Result{}, ErrInstagramWebCheckpointRequestFailed
 	}
 	c.log.Debug().Str("auth_platform_operation", op.name).Msg("Submitting Instagram verification request")
-	body, err := c.instagramWebGraphQLRequest(ctx, rq, s.url.String(), csrfToken, userAgent)
+	body, err := c.instagramWebGraphQLRequest(ctx, rq, s.url.String(), csrfToken, browser)
 	if err != nil {
 		return gjson.Result{}, err
 	}

@@ -17,9 +17,12 @@
 package igconv
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/rs/zerolog"
@@ -29,7 +32,9 @@ import (
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
@@ -58,7 +63,13 @@ func (mc *MessageConverter) ToInstagram(
 	}
 	if evt.Type == event.EventSticker {
 		if nativeStickerID != "" {
-			if meta.IGID == "" {
+			if client.HasNativeSession() {
+				return &directtypes.SendStoreStickerRequest{
+					ThreadID:      meta.IGThreadID,
+					ClientContext: strconv.FormatInt(otid, 10),
+					StickerID:     nativeStickerID,
+				}, nil
+			} else if meta.IGID == "" {
 				return nil, fmt.Errorf("no IGID for thread saved")
 			}
 			return &slidetypes.SendStoreStickerRequest{
@@ -83,6 +94,9 @@ func (mc *MessageConverter) ToInstagram(
 		text, mentions := mc.HTMLParser.Parse(ctx, content, portal)
 		if content.Mentions != nil && content.Mentions.Room && portal.RoomType != database.RoomTypeDM {
 			text, mentions = textfmt.RoomMentionToMeta(text, mentions, threadID)
+		}
+		if client.HasNativeSession() {
+			return mc.toNativeText(ctx, portal, text, mentions, otid)
 		}
 		realMentions, mentionedUserIDs, commands := slidetypes.SocketMentionsToInput(mentions)
 		textReq := slidetypes.SendTextRequest{
@@ -120,6 +134,47 @@ func (mc *MessageConverter) ToInstagram(
 		}
 		return &textReq, nil
 	case event.MsgImage, event.MsgVideo, event.MsgAudio, event.MsgFile:
+		if content.BeeperViewLimited != nil && replyTo != nil {
+			return nil, bridgev2.ErrUnsupportedViewLimitedType
+		} else if content.BeeperViewLimited != nil || client.HasNativeSession() {
+			data, err := portal.Bridge.Bot.DownloadMedia(ctx, content.URL, content.File)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", bridgev2.ErrMediaDownloadFailed, err)
+			}
+			mimeType := cmp.Or(content.GetInfo().MimeType, http.DetectContentType(data))
+			if content.BeeperViewLimited == nil {
+				if mimeType == "image/gif" {
+					if data, err = mediadl.DownscaleGIF(ctx, data); err != nil {
+						return nil, fmt.Errorf("%w (downscale gif): %w", bridgev2.ErrMediaConvertFailed, err)
+					}
+				}
+				isVoice := content.MsgType == event.MsgAudio && content.MSC3245Voice != nil
+				req := &directtypes.SendMediaRequest{
+					ThreadID:      meta.IGThreadID,
+					ClientContext: strconv.FormatInt(otid, 10),
+					Data:          data,
+					MimeType:      mimeType,
+					FileName:      content.GetFileName(),
+					IsFile:        content.MsgType == event.MsgFile || (content.MsgType == event.MsgAudio && !isVoice),
+					IsVoice:       isVoice,
+				}
+				if isVoice {
+					waveform := mediadl.VoiceWaveform(content)
+					req.Waveform, req.WaveformFrequency = waveform.Amplitudes, waveform.SamplingFrequency
+				}
+				return req, nil
+			}
+			return &directtypes.SendRavenRequest{
+				ThreadID:      meta.IGThreadID,
+				ClientContext: strconv.FormatInt(otid, 10),
+				Data:          data,
+				MimeType:      mimeType,
+				Width:         content.GetInfo().Width,
+				Height:        content.GetInfo().Height,
+				Replayable:    content.BeeperViewLimited.Count == 2,
+				Video:         content.MsgType == event.MsgVideo,
+			}, nil
+		}
 		mediaReq := slidetypes.SendMediaRequest{
 			OfflineThreadingID: strconv.FormatInt(otid, 10),
 			ReplyToMessageID:   replyToMsgID,
@@ -151,4 +206,47 @@ func (mc *MessageConverter) ToInstagram(
 	default:
 		return nil, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)
 	}
+}
+
+func (mc *MessageConverter) toNativeText(
+	ctx context.Context,
+	portal *bridgev2.Portal,
+	text string,
+	mentions socket.Mentions,
+	otid int64,
+) (*directtypes.SendTextRequest, error) {
+	req := &directtypes.SendTextRequest{
+		ThreadID:      portal.Metadata.(*metaid.PortalMetadata).IGThreadID,
+		ClientContext: strconv.FormatInt(otid, 10),
+		Text:          text,
+	}
+	if req.ThreadID == "" {
+		if portal.RoomType != database.RoomTypeDM {
+			return nil, fmt.Errorf("no IG thread ID for group thread saved")
+		}
+		recipientIGID, err := mc.DB.GetIGUserForFBID(ctx, metaid.ParseFBPortalID(portal.ID))
+		if err != nil {
+			return nil, fmt.Errorf("failed to get IGID of DM recipient: %w", err)
+		} else if recipientIGID == "" {
+			return nil, fmt.Errorf("IGID of DM recipient not found")
+		}
+		req.RecipientID = recipientIGID
+	}
+	shift := 0
+	for _, mention := range mentions {
+		switch mention.Type {
+		case socket.MentionTypePerson:
+			req.MentionedEntities = append(req.MentionedEntities, directtypes.MentionedEntity{
+				FBID:   strconv.FormatInt(mention.ID, 10),
+				Offset: mention.Offset + shift,
+				Length: mention.Length,
+			})
+		case socket.MentionTypeThread:
+			utf16Text := textfmt.NewUTF16String(req.Text)
+			req.Text = slices.Concat(utf16Text[:mention.Offset+1], textfmt.UTF16String{0x200d}, utf16Text[mention.Offset+1:]).String()
+			req.Commands = []directtypes.Command{{Offset: mention.Offset, Length: mention.Length + 1, Type: directtypes.CommandTypeEveryone}}
+			shift = 1
+		}
+	}
+	return req, nil
 }

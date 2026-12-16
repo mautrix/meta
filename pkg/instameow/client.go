@@ -17,6 +17,7 @@
 package instameow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ import (
 	"go.mau.fi/util/exhttp"
 	"go.mau.fi/util/exsync"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
@@ -80,10 +82,15 @@ type Client struct {
 	streamControllerStopped   *exsync.Event
 	streamControllerConnected atomic.Bool
 
+	ownFBID atomic.Int64
+
 	loadIndexLock        sync.Mutex
 	lastReload           time.Time
 	lastViewerlessReload time.Time
 	viewerlessBackoff    time.Duration
+
+	threadPageLock sync.Mutex
+	lastThreadPage time.Time
 
 	noticeCheckLock sync.Mutex
 	lastNoticeCheck time.Time
@@ -94,7 +101,7 @@ type Client struct {
 
 	eventHandler EventHandler
 
-	seqID   int64
+	seqID   atomic.Int64
 	seqIDTS time.Time
 
 	failedDeltaSeqID int64
@@ -114,6 +121,7 @@ type ClientParams struct {
 	EventHandler  EventHandler
 	DisableTyping bool
 	NativeSession *types.InstagramNativeSession
+	OwnFBID       int64
 
 	LogRedactedLoginResponses bool
 
@@ -132,7 +140,6 @@ func NewClient(params ClientParams) *Client {
 	c := &Client{
 		cookies:       params.Cookies,
 		log:           &params.Log,
-		seqID:         params.SeqID,
 		seqIDTS:       params.SeqIDTS,
 		socketStopped: exsync.NewEvent(),
 		connected:     exsync.NewEvent(),
@@ -156,6 +163,8 @@ func NewClient(params ClientParams) *Client {
 		device := *params.MobileLoginDevice
 		c.mobileLoginDevice = &device
 	}
+	c.seqID.Store(params.SeqID)
+	c.ownFBID.Store(params.OwnFBID)
 	c.SetInstagramNativeSession(params.NativeSession)
 	c.SetEventHandler(params.EventHandler)
 	c.configs = httpclient.NewConfigs(c)
@@ -223,7 +232,14 @@ func (c *Client) ReloadIndex(ctx context.Context) (bool, error) {
 	}
 	c.loadIndexLock.Lock()
 	defer c.loadIndexLock.Unlock()
-	if time.Since(c.lastReload) < 15*time.Minute {
+	if c.HasNativeSession() {
+		if _, _, err := c.fetchNativeMailbox(ctx); err != nil {
+			return false, err
+		} else if c.socket.Load() == nil {
+			c.makeNewSocket()
+		}
+		return true, nil
+	} else if time.Since(c.lastReload) < 15*time.Minute {
 		zerolog.Ctx(ctx).Debug().
 			Time("last_reload", c.lastReload).
 			Msg("Not reloading again as last reload was recent")
@@ -261,6 +277,8 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 	defer c.loadIndexLock.Unlock()
 	if !c.cookies.IsLoggedIn() {
 		return nil, nil, httpclient.ErrTokenInvalidated
+	} else if c.HasNativeSession() {
+		return c.loadNativeInbox(ctx)
 	}
 	if time.Since(c.lastReload) < 5*time.Minute {
 		zerolog.Ctx(ctx).Debug().
@@ -279,12 +297,45 @@ func (c *Client) LoadIndex(ctx context.Context) (*types.PolarisViewer, *slidetyp
 	} else if mailbox.GetMailbox() == nil {
 		return nil, nil, ErrMailboxMissing
 	}
-	c.seqID = mailbox.Mailbox.UQSeqID
+	c.seqID.Store(mailbox.Mailbox.UQSeqID)
 	c.seqIDTS = time.Now()
 	return &c.configs.BrowserConfigTable.PolarisViewer, mailbox.Mailbox, nil
 }
 
+func (c *Client) loadNativeInbox(ctx context.Context) (*types.PolarisViewer, *slidetypes.Mailbox, error) {
+	c.makeNewSocket()
+	mailbox, snapshotAt, err := c.fetchNativeMailbox(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.seqID.Store(mailbox.UQSeqID)
+	c.seqIDTS = cmp.Or(snapshotAt, time.Now())
+	return &c.configs.BrowserConfigTable.PolarisViewer, mailbox, nil
+}
+
+func (c *Client) setNativeViewer(viewer *directtypes.User) {
+	pk := strconv.FormatInt(viewer.PK, 10)
+	cfg := c.configs.BrowserConfigTable
+	cfg.CurrentUserInitialData.IGUserEIMU = strconv.FormatInt(viewer.InteropMessagingUserFBID, 10)
+	cfg.CurrentUserInitialData.NonFacebookUserID = string(viewer.FBIDV2)
+	cfg.PolarisViewer = types.PolarisViewer{
+		ID: pk,
+		Data: types.ViewerData{
+			ID:            pk,
+			Fbid:          string(viewer.FBIDV2),
+			FullName:      viewer.FullName,
+			Username:      viewer.Username,
+			ProfilePicURL: viewer.ProfilePicURL,
+		},
+	}
+}
+
 func (c *Client) GetOwnFBID() int64 {
+	if c != nil && c.HasNativeSession() {
+		if fbid := c.ownFBID.Load(); fbid != 0 {
+			return fbid
+		}
+	}
 	if c == nil || c.configs == nil ||
 		c.configs.BrowserConfigTable.CurrentUserInitialData.IGUserEIMU == "" ||
 		c.configs.BrowserConfigTable.PolarisViewer.Data.Fbid != c.configs.BrowserConfigTable.CurrentUserInitialData.NonFacebookUserID {
@@ -340,6 +391,7 @@ var ErrClientIsNil = errors.New("client is nil")
 var ErrMailboxMissing = errors.New("mailbox missing from response")
 var ErrInboxMissingViewer = errors.New("inbox page didn't include the logged-in viewer")
 var ErrNativeSessionMissing = errors.New("native Instagram session missing")
+var ErrNativeUserNotFound = errors.New("native Instagram user not found")
 
 func (c *Client) LoadState(state json.RawMessage) error {
 	if c == nil {
@@ -362,13 +414,13 @@ func (c *Client) LoadState(state json.RawMessage) error {
 
 func (c *Client) SetSeqID(seqID int64, ts time.Time) {
 	if c != nil {
-		c.seqID = seqID
+		c.seqID.Store(seqID)
 		c.seqIDTS = ts
 	}
 }
 
 func (c *Client) HasSeqID() bool {
-	return c != nil && c.seqID != 0
+	return c != nil && c.seqID.Load() != 0
 }
 
 func (c *Client) DumpState() (json.RawMessage, error) {
@@ -381,12 +433,16 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 	})
 }
 
-func (c *Client) checkResponseError(err error) {
-	if errors.Is(err, httpclient.ErrChallengeRequired) ||
+func isAccountError(err error) bool {
+	return errors.Is(err, httpclient.ErrChallengeRequired) ||
 		errors.Is(err, httpclient.ErrCheckpointRequired) ||
 		errors.Is(err, httpclient.ErrAccountSuspended) ||
 		errors.Is(err, httpclient.ErrConsentRequired) ||
-		errors.Is(err, httpclient.ErrTokenInvalidated) {
+		errors.Is(err, httpclient.ErrTokenInvalidated)
+}
+
+func (c *Client) checkResponseError(err error) {
+	if isAccountError(err) {
 		_ = c.eventHandler(context.TODO(), &slidetypes.AuthError{Error: err})
 	}
 }

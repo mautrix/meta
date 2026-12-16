@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/url"
@@ -319,6 +320,11 @@ func (mc *MessageConverter) FetchUnresolvedXMA(
 	if unresolvedMediaContent.FullTitle != "" {
 		resultPart.Extra["com.beeper.meta.full_post_title"] = unresolvedMediaContent.FullTitle
 	}
+	if resultMeta, ok := resultPart.DBMetadata.(*metaid.MessageMetadata); ok {
+		resultMeta.IGItemID = msgMeta.IGItemID
+		resultMeta.IGClientContext = msgMeta.IGClientContext
+		resultMeta.IGItemType = msgMeta.IGItemType
+	}
 	editPart := resultPart.ToEditPart(msg)
 	if editPart.TopLevelExtra == nil {
 		editPart.TopLevelExtra = make(map[string]any)
@@ -362,7 +368,7 @@ func (mc *MessageConverter) fetchXMAStory(
 		if !ok {
 			fetchStatus = "empty response"
 		}
-		return nil, fetchStatus, mautrix.MNotFound.WithMessage("Story isn't available")
+		return nil, fetchStatus, ErrStoryUnavailable
 	}
 	return mc.wrapXMAItem(ctx, &targetItem.Items, targetURL.String(), baseContent, baseDirectMediaMeta, &mediadl.MediaRefreshMeta{
 		StoryMediaID: mediaID,
@@ -371,6 +377,9 @@ func (mc *MessageConverter) fetchXMAStory(
 }
 
 var mediaShortcodeRegex = regexp.MustCompile(`/(?:reel|p)/([a-zA-Z0-9_-]+)/?`)
+
+var ErrPostUnavailable = mautrix.MNotFound.WithMessage("Post isn't available")
+var ErrStoryUnavailable = mautrix.MNotFound.WithMessage("Story isn't available")
 
 func (mc *MessageConverter) fetchXMAMedia(
 	ctx context.Context,
@@ -386,7 +395,9 @@ func (mc *MessageConverter) fetchXMAMedia(
 		mediaShortcode = match[1]
 	}
 	resp, err := cli.FetchMedia(ctx, strconv.FormatInt(targetID, 10), mediaShortcode)
-	if err != nil {
+	if errors.Is(err, instameow.ErrMediaNotFound) {
+		return nil, "not found", ErrPostUnavailable
+	} else if err != nil {
 		return nil, "fetch fail", err
 	} else if len(resp.Items) == 0 {
 		return nil, "empty response", fmt.Errorf("no items found in XMA media fetch response")

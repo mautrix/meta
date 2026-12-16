@@ -371,11 +371,13 @@ type Browser struct {
 	DialogPreviousState BrowserState
 
 	PasswordResetRequested bool
+	SubmittedUsername      string
 	SubmittedPassword      string
 
-	LastError           l10n.Message
-	PageTransitionCount uint64
-	ActionRPCCount      uint64
+	LastError                l10n.Message
+	PageTransitionCount      uint64
+	ActionRPCCount           uint64
+	pendingIncorrectPassword bool
 }
 
 func (b *Browser) passwordResetRequiredError() error {
@@ -397,6 +399,72 @@ func isInvalidCredentialsError(err error) bool {
 	message := err.Error()
 	return strings.Contains(message, "Invalid username or password") ||
 		strings.Contains(message, "The password you entered is incorrect")
+}
+
+func isComponentHidden(ctx context.Context, interp *Interpreter, comp *BloksTreeComponent) bool {
+	if comp.Attributes["visibility"] != nil {
+		return comp.GetAttribute("visibility") != "visible"
+	}
+	bind := comp.Attributes["on_bind"]
+	if bind == nil {
+		return false
+	}
+	scripts, ok := bind.BloksTreeNodeContent.(*BloksTreeScriptSet)
+	if !ok {
+		return false
+	}
+	script, ok := scripts.Scripts["visibility"]
+	if !ok {
+		return false
+	}
+	if interp == nil {
+		return true
+	}
+	vis, err := evalAs[string](ctx, interp, &script.AST, "on_bind.visibility")
+	return err != nil || vis != "visible"
+}
+
+func hasVisibleIncorrectPasswordText(ctx context.Context, page *BloksBundle) bool {
+	if page == nil {
+		return false
+	}
+	return page.FindDescendant(func(comp *BloksTreeComponent) bool {
+		if comp.ComponentID != "bk.data.TextSpan" || !strings.Contains(comp.GetAttribute("text"), "The password you entered is incorrect") {
+			return false
+		}
+		return comp.FindAncestor(func(anc *BloksTreeComponent) bool {
+			return isComponentHidden(ctx, page.Interpreter, anc)
+		}) == nil
+	}) != nil
+}
+
+func cloneBloksLiteral(lit *BloksScriptLiteral, depth int) *BloksScriptLiteral {
+	if lit == nil || depth > 16 {
+		return lit
+	}
+	switch val := lit.Value().(type) {
+	case map[string]*BloksScriptLiteral:
+		return BloksLiteralOf(cloneBloksLiteralMap(val, depth+1))
+	case []*BloksScriptLiteral:
+		cloned := make([]*BloksScriptLiteral, len(val))
+		for i, item := range val {
+			cloned[i] = cloneBloksLiteral(item, depth+1)
+		}
+		return BloksLiteralOf(cloned)
+	default:
+		return lit
+	}
+}
+
+func cloneBloksLiteralMap[K ~string](src map[K]*BloksScriptLiteral, depth int) map[K]*BloksScriptLiteral {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[K]*BloksScriptLiteral, len(src))
+	for k, v := range src {
+		dst[k] = cloneBloksLiteral(v, depth)
+	}
+	return dst
 }
 
 func IsUnsupportedFlowError(err error) bool {
@@ -466,6 +534,13 @@ func (b *Browser) credentialsStep() *bridgev2.LoginStep {
 
 func (b *Browser) stepID(name string) string {
 	return b.profile.stepIDPrefix + "." + name
+}
+
+func (b *Browser) notConnectedMessage(username string) l10n.Message {
+	if strings.Contains(username, "@") {
+		return msgErrEmailNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
+	}
+	return msgErrUsernameNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
 }
 
 func (b *Browser) rejectedCodeMessage() l10n.Message {
@@ -891,6 +966,12 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				newState = b.profile.twoStepEntrypointState(page)
 				b.profile.logTwoStepEntrypoint(log, page, newState)
 				b.MFACanGoBack = hasTryAnotherWay(page)
+				switch newState {
+				case StateTOTPPage, StateBackupCodePage, StateWhatsAppPage, StateSMSPage, StateCodeEntryPage:
+					if b.MFACanGoBack && b.State != StateChooseMFAPage {
+						newState = StateMFALandingPage
+					}
+				}
 			case "com.bloks.www.two_step_verification.enter_text_captcha_code",
 				"com.bloks.www.caa.ar.sms_captcha",
 				"com.bloks.www.ap.anti_scripting.text_captcha":
@@ -965,12 +1046,17 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				return err
 			}
 
+			incorrectPassword := newState == StateChooseMFAPage &&
+				(hasVisibleIncorrectPasswordText(ctx, page) ||
+					(b.State == StateMFALandingPage && hasVisibleIncorrectPasswordText(ctx, b.CurrentPage)))
+
 			b.PreviousPage = b.CurrentPage
 			b.PreviousPageState = b.State
 			b.CurrentPage = page
 			b.State = newState
 			b.PageTransitionCount += 1
 			b.AuthCodeEntryChosen = false
+			b.pendingIncorrectPassword = incorrectPassword
 			return nil
 		},
 		HandleLoginResponse: func(ctx context.Context, data string) error {
@@ -1058,6 +1144,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Msg("Popping native Bloks screen")
 			b.CurrentPage, b.PreviousPage = b.PreviousPage, b.CurrentPage
 			b.State, b.PreviousPageState = b.PreviousPageState, b.State
+			b.pendingIncorrectPassword = false
 			return nil
 		},
 		HandleVariableChange: func(ctx context.Context, name string, value *BloksScriptLiteral) error {
@@ -1426,6 +1513,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		// Set up in case we don't navigate to a new page successfully
 		delete(userInput, "username")
 		delete(userInput, "password")
+		b.SubmittedUsername = username
 		b.SubmittedPassword = password
 		b.LastError = b.profile.loginRejected
 
@@ -1456,11 +1544,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				b.LastError = msgErrInvalidCredentials.Message()
 			} else if strings.Contains(err.Error(), "isn’t connected to an account") || strings.Contains(err.Error(), "isn't connected to an account") {
 				// Note matching both unicode + ASCII apostrophe - unicode appears to be what Meta uses
-				if strings.Contains(username, "@") {
-					b.LastError = msgErrEmailNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
-				} else {
-					b.LastError = msgErrUsernameNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
-				}
+				b.LastError = b.notConnectedMessage(username)
 			} else if strings.Contains(err.Error(), "com.bloks.www.caa.assistive_login_confirmation") {
 				// Facebook tries to send us to this screen when they think we are
 				// demonstrating substantial incompetence at entering an email
@@ -1957,6 +2041,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 	case StateMFALandingPage:
 		if b.profile.hasMFAMethodsOnLanding(b.CurrentPage) {
+			b.pendingIncorrectPassword = hasVisibleIncorrectPasswordText(ctx, b.CurrentPage)
 			b.State = StateChooseMFAPage
 			break
 		}
@@ -1989,6 +2074,22 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, fmt.Errorf("couldn't find any mfa types at all")
 		}
 
+		var landingMethod string
+		landingState := StateUnknown
+		if b.PreviousPageState == StateMFALandingPage {
+			landingState = b.profile.twoStepEntrypointState(b.PreviousPage)
+			if i := slices.IndexFunc(methodNames, func(name string) bool { return mfaMethodPageState(name) == landingState }); i >= 0 {
+				landingMethod = methodNames[i]
+			}
+		}
+
+		if b.pendingIncorrectPassword {
+			b.pendingIncorrectPassword = false
+			if b.LastError.IsZero() {
+				b.LastError = msgErrIncorrectPassword.Message()
+			}
+		}
+
 		chosenMethod := userInput["mfatype"]
 		if chosenMethod == "" && len(foundMethods) == 1 && b.LastError.IsZero() {
 			chosenMethod = methodNames[0]
@@ -2004,7 +2105,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 					Fields: []bridgev2.LoginInputDataField{
 						{
 							ID: "mfatype", Name: msgFieldMFATypeName.Message(), Type: bridgev2.LoginInputFieldTypeSelect,
-							Options: bridgev2.UnlocalizedOptions(methodNames...),
+							DefaultValue: landingMethod,
+							Options:      bridgev2.UnlocalizedOptions(methodNames...),
 						},
 					},
 				},
@@ -2017,7 +2119,33 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, b.profile.invalidMFAMethodError(chosenMethod)
 		}
 		delete(userInput, "mfatype")
+		if chosenMethod == landingMethod {
+			log.Debug().Str("state", string(landingState)).Msg("Returning to the code page Meta opened first")
+			b.CurrentPage = b.PreviousPage
+			b.State = landingState
+			b.MFACanGoBack = len(foundMethods) > 1
+			break
+		}
 
+		pickerPage := b.CurrentPage
+		var sessionStoreSnapshot map[string]*BloksScriptLiteral
+		var localVarsSnapshot map[BloksVariableID]*BloksScriptLiteral
+		if pickerPage.Interpreter != nil {
+			sessionStoreSnapshot = cloneBloksLiteralMap(pickerPage.Interpreter.SessionStore, 0)
+			localVarsSnapshot = cloneBloksLiteralMap(pickerPage.Interpreter.LocalVars, 0)
+		}
+		restorePickerState := func() {
+			if b.State != StateChooseMFAPage || b.CurrentPage != pickerPage || pickerPage.Interpreter == nil {
+				return
+			}
+			if pickerPage.Interpreter.SessionStore != nil && sessionStoreSnapshot != nil {
+				clear(pickerPage.Interpreter.SessionStore)
+				maps.Copy(pickerPage.Interpreter.SessionStore, sessionStoreSnapshot)
+			}
+			if pickerPage.Interpreter.LocalVars != nil && localVarsSnapshot != nil {
+				maps.Copy(pickerPage.Interpreter.LocalVars, localVarsSnapshot)
+			}
+		}
 		err := foundMethods[chosenMethod].
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
@@ -2026,6 +2154,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 		b.MFACanGoBack = len(foundMethods) > 1
 		if !b.profile.shouldContinueAfterMFAMethod(b.State) {
+			if b.PageTransitionCount == prevPageTransitionCount {
+				restorePickerState()
+			}
 			break
 		}
 
@@ -2034,11 +2165,16 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		var checkpointErr CheckpointError
-		if err != nil && (errors.As(err, &checkpointErr) || !strings.HasSuffix(err.Error(), ": Please try again.")) {
+		toast, isToast := errors.AsType[ToastError](err)
+		if err != nil && (errors.As(err, &checkpointErr) || !isToast && !strings.HasSuffix(err.Error(), ": Please try again.")) {
 			return nil, fmt.Errorf("tapping continue button: %w", err)
 		}
 		if b.PageTransitionCount == prevPageTransitionCount {
+			restorePickerState()
 			b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
+			if isToast {
+				b.LastError = toastMessage(toast)
+			}
 		}
 
 	case StateTOTPPage:
@@ -2272,7 +2408,16 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				continue
 			}
 			_, err := b.CurrentPage.Interpreter.Evaluate(InterpBindThis(ctx, mount), &script.AST)
-			if err != nil {
+			if toast, ok := errors.AsType[ToastError](err); ok {
+				log.Warn().Err(err).Msg("Meta couldn't send an SMS code")
+				if !b.MFACanGoBack {
+					return nil, loginerrors.WithMessage(b.profile.errors.NoSMSAvailable, toast.Error())
+				} else if err = b.tapTryAnotherWay(ctx); err != nil {
+					return nil, err
+				}
+				b.LastError = toastMessage(toast)
+				return b.DoLoginStep(ctx, userInput)
+			} else if err != nil {
 				if strings.Contains(err.Error(), "We can't send a code right now") {
 					return nil, b.profile.errors.NoSMSAvailable
 				}
@@ -2518,6 +2663,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 	case StateSuggestedAccountPage:
+		returnPage, returnState := b.PreviousPage, b.PreviousPageState
 		// "We couldn't find an account matching the login info you entered, but found an
 		// account that closely matches based on your login history". Identifying details of
 		// the account are shown on screen.
@@ -2532,6 +2678,15 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
 			return nil, fmt.Errorf("tapping continue: %w", err)
+		}
+		if b.PageTransitionCount > prevPageTransitionCount && b.State == StateSuggestedAccountPage {
+			if returnState != StateEmailPasswordPage {
+				return nil, b.uninformativeLoginError("suggested_account")
+			}
+			b.PreviousPage, b.PreviousPageState = b.CurrentPage, b.State
+			b.CurrentPage, b.State = returnPage, returnState
+			b.LastError = b.notConnectedMessage(b.SubmittedUsername)
+			step = b.credentialsStep()
 		}
 
 	default:
@@ -2604,6 +2759,10 @@ func (b *Browser) CancelLoginStep(ctx context.Context) error {
 	default:
 		return fmt.Errorf("current login step cannot be cancelled")
 	}
+	return b.tapTryAnotherWay(ctx)
+}
+
+func (b *Browser) tapTryAnotherWay(ctx context.Context) error {
 	btn := b.CurrentPage.
 		FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).
 		FindContainingButton()
@@ -2676,7 +2835,10 @@ func (b *Browser) handleAuthenticationCodeOptions(
 		} else if b.State != StateAuthenticationCodePage {
 			return nil, true, nil
 		}
-		if tapErr != nil || b.ActionRPCCount == actionRPCCountBefore {
+		if toast, ok := errors.AsType[ToastError](tapErr); ok {
+			log.Warn().Err(tapErr).Msg("Instagram refused to resend the code")
+			b.LastError = toastMessage(toast)
+		} else if tapErr != nil || b.ActionRPCCount == actionRPCCountBefore {
 			log.Warn().Err(tapErr).Msg("Instagram resend code request did not complete")
 			b.LastError = msgErrCodeResendFailed.Message()
 		} else {
@@ -2920,20 +3082,8 @@ func (profile browserPlatformProfile) twoStepEntrypointState(page *BloksBundle) 
 	}
 	if page.FindDescendant(FilterByComponent("bk.components.TextInput")) != nil {
 		for _, span := range page.FindDescendants(FilterByComponent("bk.data.TextSpan")) {
-			label := strings.ToLower(strings.Join(strings.Fields(span.GetAttribute("text")), " "))
-			switch {
-			case strings.Contains(label, "authentication app"),
-				strings.Contains(label, "authenticator app"),
-				strings.Contains(label, "six-digit"),
-				strings.Contains(label, "6-digit"):
-				return StateTOTPPage
-			case strings.Contains(label, "backup code"):
-				return StateBackupCodePage
-			case strings.Contains(label, "whatsapp"):
-				return StateWhatsAppPage
-			case strings.Contains(label, "text message"),
-				strings.Contains(label, "sms"):
-				return StateSMSPage
+			if state := mfaMethodPageState(span.GetAttribute("text")); state != StateUnknown {
+				return state
 			}
 		}
 		return StateCodeEntryPage
@@ -2944,6 +3094,29 @@ func (profile browserPlatformProfile) twoStepEntrypointState(page *BloksBundle) 
 		return StatePasskeyPage
 	}
 	return StateMFALandingPage
+}
+
+func mfaMethodPageState(label string) BrowserState {
+	label = strings.ToLower(strings.Join(strings.Fields(label), " "))
+	switch {
+	case strings.Contains(label, "authentication app"),
+		strings.Contains(label, "authenticator app"),
+		strings.Contains(label, "six-digit"),
+		strings.Contains(label, "6-digit"):
+		return StateTOTPPage
+	case strings.Contains(label, "backup code"):
+		return StateBackupCodePage
+	case strings.Contains(label, "whatsapp"):
+		return StateWhatsAppPage
+	case strings.Contains(label, "text message"),
+		strings.Contains(label, "sms"):
+		return StateSMSPage
+	}
+	return StateUnknown
+}
+
+func toastMessage(toast ToastError) l10n.Message {
+	return l10n.Unlocalized(strings.TrimSuffix(toast.Error(), "."))
 }
 
 func hasTryAnotherWay(page *BloksBundle) bool {

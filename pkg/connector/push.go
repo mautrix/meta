@@ -30,6 +30,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/pushcrypto"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
@@ -150,7 +151,7 @@ type connectBackgroundEvent struct {
 	isProcessing bool
 }
 
-func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcrypto.DecryptedPushData, parsed *methods.MetaMessageID) error {
+func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcrypto.DecryptedPushData, parsed *methods.MetaMessageID, evtChan <-chan connectBackgroundEvent) error {
 	if pd == nil || parsed == nil {
 		return nil
 	}
@@ -175,25 +176,62 @@ func (m *MetaClient) ensurePushMessageReceived(ctx context.Context, pd *pushcryp
 	} else if parsed.ChatType == 'c' {
 		chatID ^= metaid.ParseUserLoginID(m.UserLogin.ID)
 	}
-	log.Warn().
-		Str("message_id", msgID).
-		Int64("chat_id", chatID).
-		Str("f_param", pd.Params["f"]).
-		Msg("Push message wasn't bridged, trying to backfill")
-	res := m.UserLogin.QueueRemoteEvent(&simplevent.ChatResync{
-		EventMeta: simplevent.EventMeta{
-			Type:         bridgev2.RemoteEventChatResync,
-			LogContext:   nil,
-			PortalKey:    m.makeFBPortalKey(chatID, threadType),
-			CreatePortal: true,
-		},
-		LatestMessageTS: parsed.Time,
-	})
-	log.Debug().Any("result", res).Msg("Event handling result for push backfill")
-	if !res.Success {
-		return fmt.Errorf("failed to queue push backfill: %w", res.Error)
+	portalKey := m.makeFBPortalKey(chatID, threadType)
+	portal, err := m.Main.Bridge.GetExistingPortalByKey(ctx, portalKey)
+	if err != nil {
+		return fmt.Errorf("failed to get portal for push message %s: %w", msgID, err)
 	}
-	part, err = m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID))
+	if portal != nil && !portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() {
+		log.Warn().
+			Str("message_id", msgID).
+			Int64("chat_id", chatID).
+			Str("f_param", pd.Params["f"]).
+			Msg("Push message wasn't bridged, requesting thread")
+		if m.Client == nil {
+			return fmt.Errorf("failed to request thread for push message %s: %w", msgID, bridgev2.ErrNotLoggedIn)
+		}
+		_, err = m.Client.ExecuteTasks(ctx, &socket.CreateThreadTask{
+			ThreadFBID: chatID,
+			SyncGroup:  1,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to request thread for push message %s: %w", msgID, err)
+		}
+		timeout := time.After(BackfillBackgroundTimeout)
+	Loop:
+		for part == nil && err == nil {
+			select {
+			case evt := <-evtChan:
+				if !evt.isProcessing {
+					part, err = m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID))
+				}
+			case <-timeout:
+				break Loop
+			case <-ctx.Done():
+				return fmt.Errorf("push message %s wasn't bridged after requesting thread: %w", msgID, ctx.Err())
+			}
+		}
+	} else {
+		log.Warn().
+			Str("message_id", msgID).
+			Int64("chat_id", chatID).
+			Str("f_param", pd.Params["f"]).
+			Msg("Push message wasn't bridged, trying to backfill")
+		res := m.UserLogin.QueueRemoteEvent(&simplevent.ChatResync{
+			EventMeta: simplevent.EventMeta{
+				Type:         bridgev2.RemoteEventChatResync,
+				LogContext:   nil,
+				PortalKey:    portalKey,
+				CreatePortal: true,
+			},
+			LatestMessageTS: parsed.Time,
+		})
+		log.Debug().Any("result", res).Msg("Event handling result for push backfill")
+		if !res.Success {
+			return fmt.Errorf("failed to queue push backfill: %w", res.Error)
+		}
+		part, err = m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msgID))
+	}
 	if err != nil {
 		return fmt.Errorf("failed to look up push message %s after backfill: %w", msgID, err)
 	} else if part != nil {
@@ -214,18 +252,20 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 	log := zerolog.Ctx(ctx)
 	var parsedMsgID *methods.MetaMessageID
 	var envelope struct {
-		PIM  string `json:"pim"`
-		Data struct {
-			PIM string `json:"pim"`
-		} `json:"data"`
+		pushcrypto.NativePushData
+		Data pushcrypto.NativePushData `json:"data"`
 	}
 	var data *pushcrypto.DecryptedPushData
 	var err error
 	if json.Unmarshal(params.RawData, &envelope) != nil || (envelope.PIM == "" && envelope.Data.PIM == "") {
 		data, err = m.LoginMeta.PushKeys.Decrypt(ctx, params.RawData)
+	} else if envelope.Data.PIM != "" {
+		data, err = m.LoginMeta.NativePushKeys.Decrypt(ctx, &envelope.Data)
+	} else {
+		data, err = m.LoginMeta.NativePushKeys.Decrypt(ctx, &envelope.NativePushData)
 	}
 	if err != nil {
-		log.Warn().Err(err).Msg("Failed to decrypt web push")
+		log.Warn().Err(err).Msg("Failed to decrypt push")
 	} else if data != nil {
 		parsedMsgID, err = methods.ParseMessageIDFull(data.MessageID)
 		if err != nil || parsedMsgID == nil {
@@ -277,7 +317,7 @@ func (m *MetaClient) ConnectBackground(ctx context.Context, params *bridgev2.Con
 			if parsedMsgID == nil && m.LoginMeta.Platform.IsMessenger() && !m.connectBackgroundWAOfflineSync.IsSet() {
 				return errors.New("encrypted offline sync did not complete")
 			}
-			return m.ensurePushMessageReceived(ctx, data, parsedMsgID)
+			return m.ensurePushMessageReceived(ctx, data, parsedMsgID, evtChan)
 		case <-ctx.Done():
 			log.Debug().
 				Bool("fb_tables_received", anythingReceived).
