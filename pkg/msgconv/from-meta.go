@@ -763,10 +763,11 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 }
 
 type xmaCardImage struct {
-	URL           string
-	MimeType      string
-	Width, Height int
-	RefreshMeta   *mediadl.MediaRefreshMeta
+	URL            string
+	MimeType       string
+	Width, Height  int
+	AttachmentType table.AttachmentType
+	RefreshMeta    *mediadl.MediaRefreshMeta
 }
 
 func (mc *MessageConverter) xmaCardToMatrix(ctx context.Context, lines, buttons []string, externalURL string, image xmaCardImage) *bridgev2.ConvertedMessagePart {
@@ -778,7 +779,7 @@ func (mc *MessageConverter) xmaCardToMatrix(ctx context.Context, lines, buttons 
 	if image.URL != "" {
 		var err error
 		converted, err = mc.reuploadAttachment(
-			ctx, table.AttachmentTypeImage, image.URL, "", image.MimeType, 0, image.Width, image.Height, 0, image.RefreshMeta,
+			ctx, cmp.Or(image.AttachmentType, table.AttachmentTypeImage), image.URL, "", image.MimeType, 0, image.Width, image.Height, 0, image.RefreshMeta,
 		)
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer XMA template image")
@@ -839,6 +840,21 @@ func (mc *MessageConverter) xmaItemsToMatrix(ctx context.Context, items []*table
 				AttachmentFBID: item.AttachmentFbid,
 				ItemIndex:      ptr.Ptr(int(item.AttachmentIndex)),
 			}}
+		}
+		if image.URL == "" && item.PlayableUrl != "" {
+			image = xmaCardImage{
+				URL:            item.PlayableUrl,
+				MimeType:       item.PlayableUrlMimeType,
+				AttachmentType: table.AttachmentTypeFile,
+				RefreshMeta: &mediadl.MediaRefreshMeta{
+					ExpiresAt:      jsontime.UMInt(item.PlayableUrlExpirationTimestampMs),
+					AttachmentFBID: item.AttachmentFbid,
+					ItemIndex:      ptr.Ptr(int(item.AttachmentIndex)),
+				},
+			}
+		}
+		if len(lines) == 0 && len(buttons) == 0 && image.URL == "" && item.DefaultCtaTitle != "" {
+			lines = append(lines, item.DefaultCtaTitle)
 		}
 		if len(lines) == 0 && len(buttons) == 0 && image.URL == "" {
 			continue
