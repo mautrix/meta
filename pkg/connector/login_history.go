@@ -43,8 +43,17 @@ var historyPINPattern = regexp.MustCompile(`^[0-9]{6}$`)
 var historyRecoveryCodePattern = regexp.MustCompile(fmt.Sprintf(`^[ \t\r\n-]*(?:[0-9A-Za-z][ \t\r\n-]*){%d}$`, securehistory.RecoveryCodeLength))
 var historyRecoveryCodeValuePattern = regexp.MustCompile(fmt.Sprintf(`^[0-9A-Za-z]{%d}$`, securehistory.RecoveryCodeLength))
 var historyRecoveryCodeCleaner = strings.NewReplacer(" ", "", "-", "", "\t", "", "\n", "", "\r", "")
+var historyRecoveryCodeHomoglyphs = strings.NewReplacer("B", "8", "G", "C", "I", "1", "O", "0")
 
 var errHistoryRestoreBusy = errors.New("encrypted history is already being restored")
+
+func cleanRecoveryCode(code string) string {
+	code = historyRecoveryCodeCleaner.Replace(code)
+	if strings.HasPrefix(code, "2") {
+		code = historyRecoveryCodeHomoglyphs.Replace(strings.ToUpper(code))
+	}
+	return code
+}
 
 func historyRestoreStep(instructions l10n.Message) *bridgev2.LoginStep {
 	return &bridgev2.LoginStep{
@@ -340,7 +349,7 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 		if strings.TrimSpace(code) == "" {
 			return m.finishHistory(ctx)
 		}
-		secret = historyRecoveryCodeCleaner.Replace(code)
+		secret = cleanRecoveryCode(code)
 	} else {
 		pin, ok := input["pin"]
 		if !ok && input["recovery_code"] != "" {
