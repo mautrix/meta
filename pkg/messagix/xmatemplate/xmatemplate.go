@@ -52,7 +52,8 @@ func Payloads(dataclass string) []string {
 	return payloads
 }
 
-func findBloksCall(node *bloks.BloksScriptNode, fn bloks.BloksFunctionID) *bloks.BloksScriptFuncall {
+// Parse extracts what the bridge renders from a Bloks template payload.
+func findBloksCall(node *bloks.BloksScriptNode, scripts map[bloks.BloksScriptID]bloks.BloksTreeScript, fn bloks.BloksFunctionID, visited map[bloks.BloksScriptID]struct{}) *bloks.BloksScriptFuncall {
 	if node == nil {
 		return nil
 	}
@@ -62,8 +63,20 @@ func findBloksCall(node *bloks.BloksScriptNode, fn bloks.BloksFunctionID) *bloks
 	} else if call.Function == fn {
 		return call
 	}
+	if call.Function == "bk.action.bloks.GetScript" && len(call.Args) > 0 {
+		if lit, ok := call.Args[0].Content.(*bloks.BloksScriptLiteral); ok {
+			id, _ := lit.Value().(string)
+			script, ok := scripts[bloks.BloksScriptID(id)]
+			if _, seen := visited[bloks.BloksScriptID(id)]; ok && !seen {
+				visited[bloks.BloksScriptID(id)] = struct{}{}
+				if found := findBloksCall(&script.AST, scripts, fn, visited); found != nil {
+					return found
+				}
+			}
+		}
+	}
 	for idx := range call.Args {
-		if found := findBloksCall(&call.Args[idx], fn); found != nil {
+		if found := findBloksCall(&call.Args[idx], scripts, fn, visited); found != nil {
 			return found
 		}
 	}
@@ -78,28 +91,13 @@ func findBloksOnClick(comp *bloks.BloksTreeComponent, scripts map[bloks.BloksScr
 	for _, handler := range handlers {
 		if handler == nil {
 			continue
-		} else if call := findBloksCall(&handler.AST, fn); call != nil {
+		} else if call := findBloksCall(&handler.AST, scripts, fn, map[bloks.BloksScriptID]struct{}{}); call != nil {
 			return call
-		}
-		ref := findBloksCall(&handler.AST, "bk.action.bloks.GetScript")
-		if ref == nil || len(ref.Args) == 0 {
-			continue
-		}
-		lit, ok := ref.Args[0].Content.(*bloks.BloksScriptLiteral)
-		if !ok {
-			continue
-		}
-		id, _ := lit.Value().(string)
-		if script, ok := scripts[bloks.BloksScriptID(id)]; ok {
-			if call := findBloksCall(&script.AST, fn); call != nil {
-				return call
-			}
 		}
 	}
 	return nil
 }
 
-// Parse extracts what the bridge renders from a Bloks template payload.
 func Parse(payload string) (*Template, error) {
 	var bundle bloks.BloksBundle
 	if err := json.Unmarshal([]byte(payload), &bundle); err != nil {
