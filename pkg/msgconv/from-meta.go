@@ -574,6 +574,7 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 	}
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer XMA media")
+		logXMADiag(ctx, att)
 		converted = errorToNotice(err, "XMA")
 	}
 	_, hasExternalURL := converted.Extra["external_url"]
