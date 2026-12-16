@@ -639,6 +639,8 @@ func (m *MetaClient) Disconnect() {
 
 func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
 	m.permanentErrored.Store(false)
+	m.connectWaiter.Clear()
+	m.e2eeConnectWaiter.Clear()
 	if stopConnectAttempt := m.stopConnectAttempt.Swap(nil); stopConnectAttempt != nil {
 		(*stopConnectAttempt)()
 	}
@@ -760,8 +762,6 @@ func (m *MetaClient) FullReconnect() {
 	}
 	defer m.reconnecting.Store(false)
 	ctx := m.UserLogin.Log.WithContext(m.Main.Bridge.BackgroundCtx)
-	m.connectWaiter.Clear()
-	m.e2eeConnectWaiter.Clear()
 	m.disconnect(false)
 	m.metaState = status.BridgeState{StateEvent: status.StateConnecting}
 	m.waState = status.BridgeState{StateEvent: status.StateConnecting}

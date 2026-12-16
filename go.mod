@@ -34,7 +34,7 @@ require (
 	golang.org/x/net v0.65.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
-	maunium.net/go/mautrix v0.34.0
+	maunium.net/go/mautrix v0.34.1-0.20261216153026-5e2db8cd61b1
 )
 
 require (

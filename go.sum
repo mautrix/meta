@@ -160,5 +160,5 @@ gotest.tools/v3 v3.5.2 h1:7koQfIKdy+I8UTetycgUqXWSDwpgv193Ka+qRsmBY8Q=
 gotest.tools/v3 v3.5.2/go.mod h1:LtdLGcnqToBH83WByAAi/wiwSFCArdFIUV/xxN4pcjA=
 maunium.net/go/mauflag v1.0.0 h1:YiaRc0tEI3toYtJMRIfjP+jklH45uDHtT80nUamyD4M=
 maunium.net/go/mauflag v1.0.0/go.mod h1:nLivPOpTpHnpzEh8jEdSL9UqO9+/KBJFmNRlwKfkPeA=
-maunium.net/go/mautrix v0.34.0 h1:T5UPC+Vly9A3yD/yr+P7QuNDyk29j+HBu/YCHDdfYVQ=
-maunium.net/go/mautrix v0.34.0/go.mod h1:mwb4fsncvMSZA6zga5LdL3YLHJ7YoXQ2gDsmeW1g8jo=
+maunium.net/go/mautrix v0.34.1-0.20261216153026-5e2db8cd61b1 h1:E9XXqx/rdVl0xIL+1zHvhtS25+4JLPkaJtNbobk30og=
+maunium.net/go/mautrix v0.34.1-0.20261216153026-5e2db8cd61b1/go.mod h1:mwb4fsncvMSZA6zga5LdL3YLHJ7YoXQ2gDsmeW1g8jo=

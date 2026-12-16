@@ -31,10 +31,8 @@ func wrapConversionError(err error) error {
 }
 
 func isMetaAccountError(err error) bool {
-	return errors.Is(err, httpclient.ErrChallengeRequired) ||
-		errors.Is(err, httpclient.ErrCheckpointRequired) ||
-		errors.Is(err, httpclient.ErrConsentRequired) ||
-		errors.Is(err, httpclient.ErrAccountSuspended)
+	_, ok := metaAccountErrorState(err)
+	return ok
 }
 
 func metaAccountErrorState(err error) (status.BridgeState, bool) {

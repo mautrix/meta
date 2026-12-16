@@ -119,10 +119,20 @@ var (
 		Description: msgFlowMessengerLiteAndroidDescription.Message(),
 		ID:          FlowIDMessengerLiteAndroid,
 	}
+	loginFlowMessengerHistory = bridgev2.LoginFlow{
+		Name:        msgFlowMessengerHistoryName.Message(),
+		Description: msgFlowMessengerHistoryDescription.Message(),
+		ID:          FlowIDMessengerHistory,
+		ReloginOnly: true,
+	}
 )
 
 func (m *MetaConnector) GetLoginFlows() []bridgev2.LoginFlow {
-	return []bridgev2.LoginFlow{loginFlowFacebook, loginFlowMessenger, loginFlowMessengerLiteIOS, loginFlowMessengerLiteAndroid}
+	flows := []bridgev2.LoginFlow{loginFlowFacebook, loginFlowMessenger, loginFlowMessengerLiteIOS, loginFlowMessengerLiteAndroid}
+	if m.Config.E2EEBackfill {
+		flows = append(flows, loginFlowMessengerHistory)
+	}
+	return flows
 }
 
 type MetaCookieLogin struct {
