@@ -242,7 +242,10 @@ func (mc *MessageConverter) reuploadWhatsAppAttachment(
 	intent := ctx.Value(mediadl.ContextKeyIntent).(bridgev2.MatrixAPI)
 	portal := ctx.Value(mediadl.ContextKeyPortal).(*bridgev2.Portal)
 	paths, _ := ctx.Value(mediadl.ContextKeyWAMediaPaths).(map[string]string)
-	if path := paths[transport.GetAncillary().GetObjectID()]; path != "" && transport.GetIntegral() != nil {
+	if transport.GetIntegral() == nil {
+		return nil, fmt.Errorf("%w: missing media transport", bridgev2.ErrMediaDownloadFailed)
+	}
+	if path := paths[transport.GetAncillary().GetObjectID()]; path != "" {
 		transport = proto.CloneOf(transport)
 		transport.Integral.DirectPath = proto.String(path)
 	}
