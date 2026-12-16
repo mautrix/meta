@@ -13,7 +13,23 @@ type walkStats struct {
 	components map[string]int
 	attrKeys   map[string]int
 	stringAttr map[string]int
+	bindFuncs  map[string]int
+	bindLits   []int
 	nodes      int
+}
+
+func (ws *walkStats) script(node *bloks.BloksScriptNode) {
+	switch content := node.Content.(type) {
+	case *bloks.BloksScriptFuncall:
+		ws.bindFuncs[string(content.Function)]++
+		for i := range content.Args {
+			ws.script(&content.Args[i])
+		}
+	case *bloks.BloksScriptLiteral:
+		if str, ok := content.Value().(string); ok && len(ws.bindLits) < 30 {
+			ws.bindLits = append(ws.bindLits, len(str))
+		}
+	}
 }
 
 func (ws *walkStats) node(n *bloks.BloksTreeNode) {
@@ -40,6 +56,16 @@ func (ws *walkStats) component(comp *bloks.BloksTreeComponent) {
 		ws.attrKeys[string(comp.ComponentID)+"."+string(key)]++
 		if comp.GetAttribute(key) != "" {
 			ws.stringAttr[string(comp.ComponentID)+"."+string(key)]++
+		}
+		if comp.ComponentID == "bk.components.Text" && key == "on_bind" {
+			switch content := attr.BloksTreeNodeContent.(type) {
+			case *bloks.BloksTreeScript:
+				ws.script(&content.AST)
+			case *bloks.BloksTreeScriptSet:
+				for _, script := range content.Scripts {
+					ws.script(&script.AST)
+				}
+			}
 		}
 		ws.node(attr)
 	}
@@ -107,9 +133,12 @@ func Describe(payload gjson.Result) map[string]any {
 		out["has_external_url"] = template.ExternalURL != ""
 	}
 	walk := func(n *bloks.BloksTreeNode) map[string]any {
-		ws := &walkStats{components: map[string]int{}, attrKeys: map[string]int{}, stringAttr: map[string]int{}}
+		ws := &walkStats{components: map[string]int{}, attrKeys: map[string]int{}, stringAttr: map[string]int{}, bindFuncs: map[string]int{}}
 		ws.node(n)
-		return map[string]any{"nodes": ws.nodes, "components": top(ws.components, 40), "attr_keys": top(ws.attrKeys, 60), "string_attrs": top(ws.stringAttr, 40)}
+		return map[string]any{
+			"nodes": ws.nodes, "components": top(ws.components, 40), "attr_keys": top(ws.attrKeys, 60), "string_attrs": top(ws.stringAttr, 40),
+			"text_on_bind_funcs": top(ws.bindFuncs, 30), "text_on_bind_literal_lens": ws.bindLits,
+		}
 	}
 	p := bundle.Layout.Payload
 	out["tree"] = walk(p.Tree)
@@ -133,6 +162,11 @@ func Describe(payload gjson.Result) map[string]any {
 	out["variables"] = len(p.Variables)
 	out["values"] = len(p.Values)
 	out["scripts"] = len(p.Scripts)
+	varModes := map[string]int{}
+	for _, v := range p.Variables {
+		varModes[v.Type+"/"+v.Info.Mode]++
+	}
+	out["variable_types"] = varModes
 	return out
 }
 
