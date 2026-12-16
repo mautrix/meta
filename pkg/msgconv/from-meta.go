@@ -39,21 +39,13 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
-	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
+	"go.mau.fi/mautrix-meta/pkg/messagix/xmatemplate"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/textfmt"
 )
-
-func isProbablyURLPreview(xma *table.WrappedXMA) bool {
-	return xma.CTA != nil &&
-		xma.CTA.Type_ == "xma_web_url" &&
-		xma.CTA.TargetId == 0 &&
-		xma.CTA.NativeUrl == "" &&
-		strings.Contains(xma.CTA.ActionUrl, "/l.php?")
-}
 
 func (mc *MessageConverter) getBasicUserInfo(ctx context.Context, user networkid.UserID) (id.UserID, string, error) {
 	ghost, err := mc.Bridge.GetGhostByID(ctx, user)
@@ -153,7 +145,7 @@ func (mc *MessageConverter) ToMatrix(
 	for i, xmaAtt := range msg.XMAAttachments {
 		partID := networkid.PartID(fmt.Sprintf("xma_attachment_%d", i))
 		ctx := context.WithValue(ctx, mediadl.ContextKeyPartID, partID)
-		if isProbablyURLPreview(xmaAtt) {
+		if xmaAtt.IsURLPreview() {
 			// URL previews are handled in the text section
 			urlPreviews = append(urlPreviews, xmaAtt)
 			continue
@@ -533,7 +525,7 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 	if att.CTA != nil && att.CTA.Type_ == "xma_live_location_sharing" {
 		return []*bridgev2.ConvertedMessagePart{mc.xmaLocationToMatrix(ctx, att)}
 	}
-	if isXMACallLog(att) {
+	if att.IsCallLog() {
 		return []*bridgev2.ConvertedMessagePart{xmaCallLogToMatrix(att)}
 	}
 	url := att.PlayableUrl
@@ -598,68 +590,16 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 	return parts
 }
 
-type xmaCustomTemplateData struct {
-	Payload string `json:"payload"`
-}
-
-// xmaTemplateDataclass is the content of an XMA dataclass: XMSGXmaSingleContent has one
-// custom_template_data, XMSGXmaMultiContent has a list of items that each have one.
-type xmaTemplateDataclass struct {
-	Content struct {
-		CustomTemplateData *xmaCustomTemplateData `json:"custom_template_data"`
-		List               []struct {
-			CustomTemplateData *xmaCustomTemplateData `json:"custom_template_data"`
-		} `json:"list"`
-	} `json:"content"`
-}
-
-func findBloksCall(node *bloks.BloksScriptNode, fn bloks.BloksFunctionID) *bloks.BloksScriptFuncall {
-	if node == nil {
-		return nil
-	}
-	call, ok := node.Content.(*bloks.BloksScriptFuncall)
-	if !ok {
-		return nil
-	} else if call.Function == fn {
-		return call
-	}
-	for idx := range call.Args {
-		if found := findBloksCall(&call.Args[idx], fn); found != nil {
-			return found
-		}
-	}
-	return nil
-}
-
-func findBloksOnClick(comp *bloks.BloksTreeComponent, fn bloks.BloksFunctionID) *bloks.BloksScriptFuncall {
-	script := comp.GetScript("on_click")
-	if script == nil {
-		return nil
-	}
-	return findBloksCall(&script.AST, fn)
-}
-
 func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, dataclass string) []*bridgev2.ConvertedMessagePart {
-	var dc xmaTemplateDataclass
-	if err := json.Unmarshal([]byte(dataclass), &dc); err != nil {
-		return nil
-	}
-	templates := []*xmaCustomTemplateData{dc.Content.CustomTemplateData}
-	for _, item := range dc.Content.List {
-		templates = append(templates, item.CustomTemplateData)
-	}
 	basePartID, _ := ctx.Value(mediadl.ContextKeyPartID).(networkid.PartID)
 	var parts []*bridgev2.ConvertedMessagePart
 	mediaParts := 0
-	for _, template := range templates {
-		if template == nil {
-			continue
-		}
+	for _, payload := range xmatemplate.Payloads(dataclass) {
 		itemCtx := ctx
 		if mediaParts > 0 && basePartID != "" {
 			itemCtx = context.WithValue(ctx, mediadl.ContextKeyPartID, networkid.PartID(fmt.Sprintf("%s_%d", basePartID, mediaParts)))
 		}
-		if part := mc.xmaBloksTemplateToMatrix(itemCtx, template.Payload); part != nil {
+		if part := mc.xmaBloksTemplateToMatrix(itemCtx, payload); part != nil {
 			parts = append(parts, part)
 			if part.ID != "" {
 				mediaParts++
@@ -670,46 +610,14 @@ func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, datac
 }
 
 func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payload string) *bridgev2.ConvertedMessagePart {
-	var bundle bloks.BloksBundle
-	if err := json.Unmarshal([]byte(payload), &bundle); err != nil {
+	template, err := xmatemplate.Parse(payload)
+	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to parse XMA Bloks template")
 		return nil
-	}
-	var lines, buttons []string
-	texts := bundle.FindDescendants(func(comp *bloks.BloksTreeComponent) bool {
-		return comp.ComponentID == "bk.components.Text"
-	})
-	for _, text := range texts {
-		str := text.GetAttribute("text")
-		if str == "" {
-			continue
-		}
-		isButton := text.FindAncestor(func(comp *bloks.BloksTreeComponent) bool {
-			return findBloksOnClick(comp, "bk.action.xs.SendTextMessageCTA") != nil
-		}) != nil
-		if isButton {
-			buttons = append(buttons, fmt.Sprintf("<%s>", str))
-		} else {
-			lines = append(lines, str)
-		}
-	}
-	if len(lines) == 0 && len(buttons) == 0 {
+	} else if !template.HasText() {
 		return nil
 	}
-	var externalURL string
-	bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
-		if call := findBloksOnClick(comp, "bk.action.navigation.OpenUrlV2"); call != nil && len(call.Args) > 0 {
-			if lit, ok := call.Args[0].Content.(*bloks.BloksScriptLiteral); ok {
-				externalURL, _ = lit.Value().(string)
-			}
-		}
-		return externalURL != ""
-	})
-	imageURL := bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
-		return comp.ComponentID == "bk.components.Image"
-	}).GetAttribute("url")
-
-	return mc.xmaCardToMatrix(ctx, lines, buttons, externalURL, imageURL)
+	return mc.xmaCardToMatrix(ctx, template.Lines, template.Buttons, template.ExternalURL, template.ImageURL)
 }
 
 func (mc *MessageConverter) xmaCardToMatrix(ctx context.Context, lines, buttons []string, externalURL, imageURL string) *bridgev2.ConvertedMessagePart {
@@ -838,8 +746,4 @@ func CallLogToMatrix(body string, video, missed bool) *bridgev2.ConvertedMessage
 			},
 		},
 	}
-}
-
-func isXMACallLog(att *table.WrappedXMA) bool {
-	return att.CTA != nil && strings.HasPrefix(att.CTA.Type_, "xma_rtc_")
 }
