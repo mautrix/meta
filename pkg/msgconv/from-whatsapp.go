@@ -59,8 +59,8 @@ import (
 func (mc *MessageConverter) WhatsAppTextToMatrix(ctx context.Context, text *waCommon.MessageText) *bridgev2.ConvertedMessagePart {
 	content := textfmt.MetaToMatrixText(ctx, text.GetText(), nil, mc.getBasicUserInfo)
 	silent := false
-	if len(text.Commands) > 0 {
-		for _, cmd := range text.Commands {
+	if len(text.GetCommands()) > 0 {
+		for _, cmd := range text.GetCommands() {
 			switch cmd.GetCommandType() {
 			case waCommon.Command_SILENT:
 				silent = true
