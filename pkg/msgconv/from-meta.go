@@ -613,7 +613,7 @@ type xmaTemplateDataclass struct {
 	} `json:"content"`
 }
 
-func findBloksCall(node *bloks.BloksScriptNode, fn bloks.BloksFunctionID) *bloks.BloksScriptFuncall {
+func findBloksCall(node *bloks.BloksScriptNode, scripts map[bloks.BloksScriptID]bloks.BloksTreeScript, fn bloks.BloksFunctionID, visited map[bloks.BloksScriptID]struct{}) *bloks.BloksScriptFuncall {
 	if node == nil {
 		return nil
 	}
@@ -623,20 +623,39 @@ func findBloksCall(node *bloks.BloksScriptNode, fn bloks.BloksFunctionID) *bloks
 	} else if call.Function == fn {
 		return call
 	}
+	if call.Function == "bk.action.bloks.GetScript" && len(call.Args) > 0 {
+		if lit, ok := call.Args[0].Content.(*bloks.BloksScriptLiteral); ok {
+			id, _ := lit.Value().(string)
+			script, ok := scripts[bloks.BloksScriptID(id)]
+			if _, seen := visited[bloks.BloksScriptID(id)]; ok && !seen {
+				visited[bloks.BloksScriptID(id)] = struct{}{}
+				if found := findBloksCall(&script.AST, scripts, fn, visited); found != nil {
+					return found
+				}
+			}
+		}
+	}
 	for idx := range call.Args {
-		if found := findBloksCall(&call.Args[idx], fn); found != nil {
+		if found := findBloksCall(&call.Args[idx], scripts, fn, visited); found != nil {
 			return found
 		}
 	}
 	return nil
 }
 
-func findBloksOnClick(comp *bloks.BloksTreeComponent, fn bloks.BloksFunctionID) *bloks.BloksScriptFuncall {
-	script := comp.GetScript("on_click")
-	if script == nil {
-		return nil
+func findBloksOnClick(comp *bloks.BloksTreeComponent, scripts map[bloks.BloksScriptID]bloks.BloksTreeScript, fn bloks.BloksFunctionID) *bloks.BloksScriptFuncall {
+	handlers := []*bloks.BloksTreeScript{comp.GetScript("on_click")}
+	for _, ext := range comp.GetChildren("extensions") {
+		handlers = append(handlers, ext.GetScript("on_touch_up"))
 	}
-	return findBloksCall(&script.AST, fn)
+	for _, handler := range handlers {
+		if handler == nil {
+			continue
+		} else if call := findBloksCall(&handler.AST, scripts, fn, map[bloks.BloksScriptID]struct{}{}); call != nil {
+			return call
+		}
+	}
+	return nil
 }
 
 func xmaBloksTemplates(dataclass string) []*xmaCustomTemplateData {
@@ -719,7 +738,7 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 			continue
 		}
 		isButton := text.FindAncestor(func(comp *bloks.BloksTreeComponent) bool {
-			return findBloksOnClick(comp, "bk.action.xs.SendTextMessageCTA") != nil
+			return findBloksOnClick(comp, bundle.Layout.Payload.Scripts, "bk.action.xs.SendTextMessageCTA") != nil
 		}) != nil
 		if isButton {
 			buttons = append(buttons, fmt.Sprintf("<%s>", str))
@@ -732,7 +751,7 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	}
 	var externalURL string
 	bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
-		if call := findBloksOnClick(comp, "bk.action.navigation.OpenUrlV2"); call != nil && len(call.Args) > 0 {
+		if call := findBloksOnClick(comp, bundle.Layout.Payload.Scripts, "bk.action.navigation.OpenUrlV2"); call != nil && len(call.Args) > 0 {
 			if lit, ok := call.Args[0].Content.(*bloks.BloksScriptLiteral); ok {
 				externalURL, _ = lit.Value().(string)
 			}
