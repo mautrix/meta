@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -35,10 +37,11 @@ const (
 	FlowIDMessengerLiteIOS     = "messenger-lite"
 	FlowIDMessengerLiteAndroid = "messenger-lite-android"
 
-	LoginStepIDCookies      = "fi.mau.meta.cookies"
-	LoginStepIDPhoneCookies = "fi.mau.meta.phone_cookies"
-	LoginStepIDInboxCookies = "fi.mau.meta.inbox_cookies"
-	LoginStepIDComplete     = "fi.mau.meta.complete"
+	LoginStepIDCookies           = "fi.mau.meta.cookies"
+	LoginStepIDPhoneCookies      = "fi.mau.meta.phone_cookies"
+	LoginStepIDCheckpointCookies = "fi.mau.meta.checkpoint_cookies"
+	LoginStepIDInboxCookies      = "fi.mau.meta.inbox_cookies"
+	LoginStepIDComplete          = "fi.mau.meta.complete"
 
 	LoginStepIDCredentials = "fi.mau.meta.credentials"
 )
@@ -147,6 +150,58 @@ func cookieListToFields(cookies []cookies.MetaCookieName, domain string) []bridg
 }
 
 const facebookCookiesWaitForURLPattern = `^https://www\.facebook\.com/(?:messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
+const facebookCheckpointWaitForURLPattern = `^https://(?:www|web|m)\.facebook\.com/(?:home\.php|messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
+
+var facebookCheckpointWaitForURLRegexp = regexp.MustCompile(facebookCheckpointWaitForURLPattern)
+
+func isAllowedFacebookCheckpointURL(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+		return false
+	}
+	switch parsed.Hostname() {
+	case "www.facebook.com", "web.facebook.com", "m.facebook.com":
+	default:
+		return false
+	}
+	// Never open a landing URL with preloaded cookies, or clients will submit them immediately.
+	if parsed.Path == "" || parsed.Path == "/" {
+		return false
+	}
+	return !facebookCheckpointWaitForURLRegexp.MatchString(rawURL)
+}
+
+func facebookWebviewCookies(c *cookies.Cookies) []bridgev2.LoginCookie {
+	if c == nil || (!c.Platform.IsViaFacebook() && !c.Platform.IsMessengerLite()) || !c.IsLoggedIn() {
+		return nil
+	}
+	names := c.GetNames()
+	initial := make([]bridgev2.LoginCookie, 0, len(names))
+	for _, name := range names {
+		val := c.Get(cookies.MetaCookieName(name))
+		if val == "" || strings.ContainsAny(val, ";\r\n") {
+			continue
+		}
+		metaName := cookies.MetaCookieName(name)
+		initial = append(initial, bridgev2.LoginCookie{
+			Name:     name,
+			Value:    val,
+			Domain:   ".facebook.com",
+			Path:     "/",
+			Secure:   true,
+			HTTPOnly: metaName == cookies.FBCookieXS || metaName == cookies.MetaCookieDatr || metaName == cookies.FBCookieFR || metaName == cookies.FBCookieSB,
+		})
+	}
+	return initial
+}
+
+func facebookCheckpointCookieStep(checkpointURL string, initialCookies []bridgev2.LoginCookie) *bridgev2.LoginStep {
+	step := facebookCookieStep(LoginStepIDCheckpointCookies, msgStepCheckpointCookiesInstructions.Message())
+	step.CookiesParams.URL = checkpointURL
+	step.CookiesParams.WaitForURLPattern = facebookCheckpointWaitForURLPattern
+	step.CookiesParams.InitialCookies = initialCookies
+	return step
+}
 
 const cookieLoginJS = `(messenger => {
 	if (window.mautrixMetaLogin) {
@@ -275,7 +330,7 @@ func loginWithCookies(
 		if errors.Is(err, httpclient.ErrChallengeRequired) {
 			return nil, loginerrors.Challenge
 		} else if errors.Is(err, httpclient.ErrCheckpointRequired) {
-			return nil, loginerrors.Checkpoint
+			return nil, fmt.Errorf("%w: %w", loginerrors.Checkpoint.WithInternalError(err), err)
 		} else if errors.Is(err, httpclient.ErrConsentRequired) {
 			return nil, loginerrors.Consent
 		} else if errors.Is(err, httpclient.ErrTokenInvalidated) {
@@ -373,11 +428,13 @@ type MetaNativeLogin struct {
 	User *bridgev2.User
 	Main *MetaConnector
 
-	SavedClient         *messagix.Client
-	startParams         bridgev2.LoginStartParams
-	loginDevice         types.MessengerLoginDevice
-	phoneCookieFallback bool
-	inboxCookieFallback bool
+	SavedClient              *messagix.Client
+	startParams              bridgev2.LoginStartParams
+	loginDevice              types.MessengerLoginDevice
+	phoneCookieFallback      bool
+	checkpointCookieFallback bool
+	checkpointFallbackUsed   bool
+	inboxCookieFallback      bool
 }
 
 var errUnsupportedLoginStep = bridgev2.RespError{ErrCode: "FI.MAU.META_UNSUPPORTED_LOGIN_STEP", Err: "Facebook asked for a sign-in step this bridge doesn't support yet. Log in from the official app or website first, then try again.", StatusCode: http.StatusBadRequest, LoginErrorKind: mautrix.LoginErrorKindUnsupported}
@@ -477,11 +534,42 @@ func (m *MetaNativeLogin) setupClient(ctx context.Context) error {
 	return nil
 }
 
+func (m *MetaNativeLogin) waitingForWebCookies() bool {
+	return m.phoneCookieFallback || m.checkpointCookieFallback || m.inboxCookieFallback
+}
+
+func (m *MetaNativeLogin) savedCookiesForUser(expectedUID int64) *cookies.Cookies {
+	if expectedUID == 0 {
+		return nil
+	}
+	check := func(ul *bridgev2.UserLogin) *cookies.Cookies {
+		if ul == nil {
+			return nil
+		}
+		meta, ok := ul.Metadata.(*metaid.UserLoginMetadata)
+		if !ok || meta == nil || meta.Cookies == nil || meta.Cookies.GetUserID() != expectedUID {
+			return nil
+		}
+		return meta.Cookies
+	}
+	if c := check(m.startParams.Override); c != nil {
+		return c
+	}
+	if m.User != nil {
+		for _, ul := range m.User.GetUserLogins() {
+			if c := check(ul); c != nil {
+				return c
+			}
+		}
+	}
+	return nil
+}
+
 func (m *MetaNativeLogin) SubmitUserInput(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
 	if m.historyComplete != nil {
 		return m.MessengerHistoryLogin.SubmitUserInput(ctx, input)
 	}
-	if m.phoneCookieFallback || m.inboxCookieFallback {
+	if m.waitingForWebCookies() {
 		return nil, fmt.Errorf("waiting for browser login cookies")
 	}
 	if m.SavedClient == nil {
@@ -495,14 +583,14 @@ func (m *MetaNativeLogin) SubmitUserInput(ctx context.Context, input map[string]
 func (m *MetaNativeLogin) SubmitCookies(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
 	if m.inboxCookieFallback {
 		return m.submitWebCookies(ctx, m.Main, m.User, types.Messenger, input)
-	} else if m.phoneCookieFallback {
-		return m.completePhoneCookieLogin(ctx, input)
+	} else if m.phoneCookieFallback || m.checkpointCookieFallback {
+		return m.completeWebCookieLogin(ctx, input)
 	}
 	return m.proceed(ctx, input)
 }
 
 func (m *MetaNativeLogin) Wait(ctx context.Context) (*bridgev2.LoginStep, error) {
-	if m.phoneCookieFallback || m.inboxCookieFallback {
+	if m.waitingForWebCookies() {
 		return nil, fmt.Errorf("waiting for browser login cookies")
 	}
 	return m.proceed(ctx, nil)
@@ -512,7 +600,7 @@ func (m *MetaNativeLogin) CancelStep(ctx context.Context) (*bridgev2.LoginStep, 
 	if m.historyComplete != nil {
 		return m.finishHistory(ctx)
 	}
-	if m.phoneCookieFallback || m.inboxCookieFallback {
+	if m.waitingForWebCookies() {
 		return nil, fmt.Errorf("current login step cannot be cancelled")
 	}
 	if err := m.SavedClient.MessengerLite.CancelLoginStep(ctx); err != nil {
@@ -521,7 +609,7 @@ func (m *MetaNativeLogin) CancelStep(ctx context.Context) (*bridgev2.LoginStep, 
 	return m.proceed(ctx, nil)
 }
 
-func (m *MetaNativeLogin) completePhoneCookieLogin(ctx context.Context, strCookies map[string]string) (*bridgev2.LoginStep, error) {
+func (m *MetaNativeLogin) completeWebCookieLogin(ctx context.Context, strCookies map[string]string) (*bridgev2.LoginStep, error) {
 	webCookies := &cookies.Cookies{Platform: types.Facebook}
 	cookieMap := make(map[cookies.MetaCookieName]string, len(strCookies))
 	for key, val := range strCookies {
@@ -546,7 +634,7 @@ func (m *MetaNativeLogin) completePhoneCookieLogin(ctx context.Context, strCooki
 	log.Debug().
 		Bool("known_device", knownDevice.DeviceID != uuid.Nil).
 		Bool("has_machine_id", knownDevice.MachineID != "").
-		Msg("Exchanging phone-login cookies for native session")
+		Msg("Exchanging browser-login cookies for native session")
 	nativeCookies, nativeSession, err := m.SavedClient.MessengerLite.ExchangeCookiesForNativeSession(ctx, webCookies, device)
 	if m.Mode == types.MessengerLiteAndroid {
 		m.SavedClient.MessengerLite.SetLoginDevice(device)
@@ -557,7 +645,7 @@ func (m *MetaNativeLogin) completePhoneCookieLogin(ctx context.Context, strCooki
 		}
 	}
 	if err != nil {
-		log.Error().Err(err).Msg("Failed to exchange phone-login cookies for native session")
+		log.Error().Err(err).Msg("Failed to exchange browser-login cookies for native session")
 		var respErr bridgev2.RespError
 		switch {
 		case errors.As(err, &respErr):
@@ -567,9 +655,10 @@ func (m *MetaNativeLogin) completePhoneCookieLogin(ctx context.Context, strCooki
 		case errors.Is(err, httpclient.ErrCheckpointRequired), errors.Is(err, messagix.ErrMRegNonceRejected):
 			log.Warn().Msg("Continuing Messenger Lite login on facebook.com without a native session")
 			m.phoneCookieFallback = false
+			m.checkpointCookieFallback = false
 			step, err := m.submitWebCookies(ctx, m.Main, m.User, types.Facebook, strCookies)
 			if err != nil {
-				return m.handleLoginError(ctx, err)
+				return m.handleLoginError(ctx, err, webCookies)
 			}
 			return step, nil
 		case errors.Is(err, httpclient.ErrTokenInvalidated):
@@ -592,9 +681,10 @@ func (m *MetaNativeLogin) completePhoneCookieLogin(ctx context.Context, strCooki
 	m.historyRelogin = slices.Contains(m.User.GetUserLoginIDs(), metaid.MakeUserLoginID(nativeCookies.GetUserID()))
 	step, err := loginWithCookies(ctx, log, newClient, m.User, m.Main, nativeCookies, nativeSession)
 	if err != nil {
-		return m.handleLoginError(ctx, err)
+		return m.handleLoginError(ctx, err, nativeCookies)
 	}
 	m.phoneCookieFallback = false
+	m.checkpointCookieFallback = false
 	return m.startHistory(ctx, step)
 }
 
@@ -611,10 +701,22 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 				msgStepPhoneCookiesInstructions.Message(),
 			), nil
 		}
+		var checkpointErr bloks.CheckpointError
+		if errors.As(err, &checkpointErr) {
+			if !m.checkpointFallbackUsed && checkpointErr.StartInternalWebviewFromURL && isAllowedFacebookCheckpointURL(checkpointErr.URL) {
+				initialCookies := facebookWebviewCookies(m.savedCookiesForUser(checkpointErr.UID))
+				log.Warn().
+					Bool("has_initial_cookies", len(initialCookies) > 0).
+					Msg("Continuing Messenger Lite login in browser to complete checkpoint")
+				m.checkpointFallbackUsed = true
+				m.checkpointCookieFallback = true
+				return facebookCheckpointCookieStep(checkpointErr.URL, initialCookies), nil
+			}
+			log.Error().Err(err).Msg("Login steps returned error")
+			return nil, loginerrors.Checkpoint
+		}
 		log.Error().Err(err).Msg("Login steps returned error")
-		if errors.As(err, &bloks.CheckpointError{}) {
-			err = loginerrors.Checkpoint
-		} else if httpclient.IsClientHTTPError(err) {
+		if httpclient.IsClientHTTPError(err) {
 			err = loginerrors.ClientHTTPFailed.WithInternalError(err)
 		} else if bloks.IsRateLimitError(err) {
 			err = loginerrors.RateLimited.WithInternalError(err)
@@ -642,13 +744,25 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 	m.historyRelogin = slices.Contains(m.User.GetUserLoginIDs(), metaid.MakeUserLoginID(newCookies.GetUserID()))
 	step, err = loginWithCookies(ctx, log, newClient, m.User, m.Main, newCookies, m.SavedClient.MessengerLite.GetNativeSession())
 	if err != nil {
-		return m.handleLoginError(ctx, err)
+		return m.handleLoginError(ctx, err, newCookies)
 	}
 
 	return m.startHistory(ctx, step)
 }
 
-func (m *MetaNativeLogin) handleLoginError(ctx context.Context, err error) (*bridgev2.LoginStep, error) {
+func (m *MetaNativeLogin) handleLoginError(ctx context.Context, err error, loginCookies *cookies.Cookies) (*bridgev2.LoginStep, error) {
+	if errors.Is(err, httpclient.ErrCheckpointRequired) && !m.checkpointFallbackUsed {
+		if redirectURL := httpclient.GetErrorRedirectURL(err); isAllowedFacebookCheckpointURL(redirectURL) {
+			initialCookies := facebookWebviewCookies(loginCookies)
+			zerolog.Ctx(ctx).Warn().
+				Bool("has_initial_cookies", len(initialCookies) > 0).
+				Msg("Continuing Messenger Lite login in browser after inbox checkpoint")
+			m.phoneCookieFallback = false
+			m.checkpointFallbackUsed = true
+			m.checkpointCookieFallback = true
+			return facebookCheckpointCookieStep(redirectURL, initialCookies), nil
+		}
+	}
 	if !errors.Is(err, httpclient.ErrPageInternalServerError) {
 		return nil, err
 	}
@@ -659,6 +773,7 @@ func (m *MetaNativeLogin) handleLoginError(ctx context.Context, err error) (*bri
 	//}
 	zerolog.Ctx(ctx).Warn().Err(err).Msg("Continuing Messenger Lite login on messenger.com after inbox load failure")
 	m.phoneCookieFallback = false
+	m.checkpointCookieFallback = false
 	m.inboxCookieFallback = true
 	return messengerCookieStep(LoginStepIDInboxCookies, msgStepInboxCookiesInstructions.Message()), nil
 }
