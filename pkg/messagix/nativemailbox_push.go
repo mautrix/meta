@@ -83,6 +83,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 	push := &nativeMailboxPush{Program: program}
 	tbl, rows := push.Table()
 	push.complete = push.Complete() && !xmatemplate.HasUnrenderable(tbl)
+	c.logHeldXMAShapes(ctx, push, tbl)
 	push.covered = push.complete && !hasAdminMessage(tbl)
 	c.nativeMailbox.notePush(push)
 	zerolog.Ctx(ctx).Debug().
