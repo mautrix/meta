@@ -572,7 +572,11 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 		}
 	}
 	if errors.Is(err, mediadl.ErrURLNotFound) && len(att.Items) > 0 {
-		if parts := mc.xmaItemsToMatrix(ctx, att.Items); len(parts) > 0 {
+		var ctaURL string
+		if att.CTA != nil && len(att.Items) == 1 {
+			ctaURL = att.CTA.ActionUrl
+		}
+		if parts := mc.xmaItemsToMatrix(ctx, att.Items, ctaURL); len(parts) > 0 {
 			return parts
 		}
 	}
@@ -744,7 +748,7 @@ func (mc *MessageConverter) xmaCardToMatrix(ctx context.Context, lines, buttons 
 	return converted
 }
 
-func (mc *MessageConverter) xmaItemsToMatrix(ctx context.Context, items []*table.LSInsertAttachmentItem) []*bridgev2.ConvertedMessagePart {
+func (mc *MessageConverter) xmaItemsToMatrix(ctx context.Context, items []*table.LSInsertAttachmentItem, ctaURL string) []*bridgev2.ConvertedMessagePart {
 	basePartID, _ := ctx.Value(mediadl.ContextKeyPartID).(networkid.PartID)
 	var parts []*bridgev2.ConvertedMessagePart
 	mediaParts := 0
@@ -768,7 +772,7 @@ func (mc *MessageConverter) xmaItemsToMatrix(ctx context.Context, items []*table
 		if mediaParts > 0 && basePartID != "" {
 			itemCtx = context.WithValue(ctx, mediadl.ContextKeyPartID, networkid.PartID(fmt.Sprintf("%s_%d", basePartID, mediaParts)))
 		}
-		externalURL := removeLPHP(item.DefaultActionUrl)
+		externalURL := removeLPHP(cmp.Or(item.DefaultActionUrl, ctaURL))
 		if !strings.HasPrefix(externalURL, "https://") && !strings.HasPrefix(externalURL, "http://") {
 			externalURL = ""
 		}
