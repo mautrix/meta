@@ -346,12 +346,13 @@ type BrowserConfig struct {
 }
 
 type browserScreen struct {
-	page         *BloksBundle
-	state        BrowserState
-	name         string
-	tag          string
-	afadInterval time.Duration
-	afadCallback func(context.Context) error
+	page             *BloksBundle
+	state            BrowserState
+	name             string
+	tag              string
+	afadInterval     time.Duration
+	afadCallback     func(context.Context) error
+	initialLocalVars map[BloksVariableID]*BloksScriptLiteral
 }
 
 type afadTimerState struct {
@@ -368,12 +369,13 @@ type Browser struct {
 	State         BrowserState
 	PreviousState BrowserState
 
-	CurrentPage         *BloksBundle
-	currentScreenName   string
-	currentScreenTag    string
-	screenStack         []browserScreen
-	mfaPickerTransition *mfaPickerTransition
-	setupAFADTimers     []*afadTimerState
+	CurrentPage                   *BloksBundle
+	currentScreenName             string
+	currentScreenTag              string
+	currentScreenInitialLocalVars map[BloksVariableID]*BloksScriptLiteral
+	screenStack                   []browserScreen
+	mfaPickerTransition           *mfaPickerTransition
+	setupAFADTimers               []*afadTimerState
 
 	Config  *BrowserConfig
 	Bridge  *InterpBridge
@@ -404,12 +406,13 @@ type Browser struct {
 
 func (b *Browser) currentScreen() browserScreen {
 	return browserScreen{
-		page:         b.CurrentPage,
-		state:        b.State,
-		name:         b.currentScreenName,
-		tag:          b.currentScreenTag,
-		afadInterval: b.AFADInterval,
-		afadCallback: b.AFADCallback,
+		page:             b.CurrentPage,
+		state:            b.State,
+		name:             b.currentScreenName,
+		tag:              b.currentScreenTag,
+		afadInterval:     b.AFADInterval,
+		afadCallback:     b.AFADCallback,
+		initialLocalVars: b.currentScreenInitialLocalVars,
 	}
 }
 
@@ -420,14 +423,24 @@ func (b *Browser) previousScreen() browserScreen {
 	return b.screenStack[len(b.screenStack)-1]
 }
 
+func (b *Browser) resetMFAPickerLocalVars() {
+	if b.State != StateChooseMFAPage || b.CurrentPage == nil || b.CurrentPage.Interpreter == nil || b.currentScreenInitialLocalVars == nil {
+		return
+	}
+	// Meta's method_picker sets a local loading guard on Continue and relies on VisibilityExtension.on_appear to clear it when the screen reappears.
+	b.CurrentPage.Interpreter.LocalVars = cloneBloksLiteralMap(b.currentScreenInitialLocalVars, 0)
+}
+
 func (b *Browser) setScreen(screen browserScreen) {
 	b.CurrentPage = screen.page
 	b.State = screen.state
 	b.currentScreenName = screen.name
 	b.currentScreenTag = screen.tag
+	b.currentScreenInitialLocalVars = screen.initialLocalVars
 	b.AuthCodeEntryChosen = false
 	b.AFADInterval = screen.afadInterval
 	b.AFADCallback = screen.afadCallback
+	b.resetMFAPickerLocalVars()
 }
 
 func (b *Browser) pushScreen(
@@ -444,13 +457,18 @@ func (b *Browser) pushScreen(
 		}
 		b.screenStack = append(b.screenStack, saved)
 	}
+	var initialLocalVars map[BloksVariableID]*BloksScriptLiteral
+	if (state == StateChooseMFAPage || state == StateMFALandingPage) && page != nil && page.Interpreter != nil {
+		initialLocalVars = cloneBloksLiteralMap(page.Interpreter.LocalVars, 0)
+	}
 	b.setScreen(browserScreen{
-		page:         page,
-		state:        state,
-		name:         name,
-		tag:          tag,
-		afadInterval: afadInterval,
-		afadCallback: afadCallback,
+		page:             page,
+		state:            state,
+		name:             name,
+		tag:              tag,
+		afadInterval:     afadInterval,
+		afadCallback:     afadCallback,
+		initialLocalVars: initialLocalVars,
 	})
 	b.PageTransitionCount++
 }
@@ -487,6 +505,7 @@ func (b *Browser) restoreMFAPicker(pickerTransition *mfaPickerTransition) {
 
 func (b *Browser) rejectMFALandingFromPicker(pickerTransition *mfaPickerTransition, singleMethodErr error) error {
 	b.restoreMFAPicker(pickerTransition)
+	b.resetMFAPickerLocalVars()
 	if !b.MFACanGoBack {
 		return singleMethodErr
 	}
@@ -1339,6 +1358,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				return fmt.Errorf("can't unwind to screen with empty tag")
 			}
 			if b.currentScreenTag == tag {
+				b.resetMFAPickerLocalVars()
 				return nil
 			}
 			idx := -1
@@ -2386,6 +2406,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if err != nil {
 			b.restoreMFAPicker(b.mfaPickerTransition)
 			b.mfaPickerTransition = nil
+			restorePickerState()
 			return nil, b.profile.mfaMethodTapError(chosenMethod, err)
 		}
 		if err = b.finishMFAPickerTransition(); err != nil {
@@ -2407,6 +2428,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if err != nil && (errors.As(err, &checkpointErr) || !isToast && !strings.HasSuffix(err.Error(), ": Please try again.")) {
 			b.restoreMFAPicker(b.mfaPickerTransition)
 			b.mfaPickerTransition = nil
+			restorePickerState()
 			return nil, fmt.Errorf("tapping continue button: %w", err)
 		}
 		if err = b.finishMFAPickerTransition(); err != nil {
