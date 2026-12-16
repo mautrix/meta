@@ -337,6 +337,9 @@ func (m *MetaConnector) applyRefreshedMediaURLs(
 				if url == "" {
 					url, expiry = item.ImageUrl, 0
 				}
+				if url == "" {
+					url, expiry = item.PlayableUrl, item.PlayableUrlExpirationTimestampMs
+				}
 				if url != "" {
 					key := refreshKey(&mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFbid, ItemIndex: ptr.Ptr(int(item.AttachmentIndex))})
 					attachmentURLs[key] = url
