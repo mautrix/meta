@@ -1711,7 +1711,8 @@
     "㚮": "buttonExtension",
     "㚱": "accessibilityExtension",
     "帍": "webview",
-    "捽": "iosWebview"
+    "捽": "iosWebview",
+    "㐗": "bk.components.Text"
   },
   "properties": {
     "bk.components.FoaTouchExtension": {
@@ -1881,6 +1882,18 @@
     "iosWebview": {
       "3": "callback",
       "8": "url"
+    },
+    "bk.components.Text": {
+      "3": "font_family",
+      "6": "max_number_of_lines",
+      "9": "text",
+      "10": "text_align",
+      "13": "text_size",
+      "14": "text_style",
+      "16": "text_themed_color",
+      "27": "line_height",
+      "100": "_style",
+      "103": "on_bind"
     }
   }
 }
