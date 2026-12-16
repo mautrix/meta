@@ -621,12 +621,33 @@ func findBloksCall(node *bloks.BloksScriptNode, fn bloks.BloksFunctionID) *bloks
 	return nil
 }
 
-func findBloksOnClick(comp *bloks.BloksTreeComponent, fn bloks.BloksFunctionID) *bloks.BloksScriptFuncall {
-	script := comp.GetScript("on_click")
-	if script == nil {
-		return nil
+func findBloksOnClick(comp *bloks.BloksTreeComponent, scripts map[bloks.BloksScriptID]bloks.BloksTreeScript, fn bloks.BloksFunctionID) *bloks.BloksScriptFuncall {
+	handlers := []*bloks.BloksTreeScript{comp.GetScript("on_click")}
+	for _, ext := range comp.GetChildren("extensions") {
+		handlers = append(handlers, ext.GetScript("on_touch_up"))
 	}
-	return findBloksCall(&script.AST, fn)
+	for _, handler := range handlers {
+		if handler == nil {
+			continue
+		} else if call := findBloksCall(&handler.AST, fn); call != nil {
+			return call
+		}
+		ref := findBloksCall(&handler.AST, "bk.action.bloks.GetScript")
+		if ref == nil || len(ref.Args) == 0 {
+			continue
+		}
+		lit, ok := ref.Args[0].Content.(*bloks.BloksScriptLiteral)
+		if !ok {
+			continue
+		}
+		id, _ := lit.Value().(string)
+		if script, ok := scripts[bloks.BloksScriptID(id)]; ok {
+			if call := findBloksCall(&script.AST, fn); call != nil {
+				return call
+			}
+		}
+	}
+	return nil
 }
 
 func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, dataclass string) []*bridgev2.ConvertedMessagePart {
@@ -675,7 +696,7 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 			continue
 		}
 		isButton := text.FindAncestor(func(comp *bloks.BloksTreeComponent) bool {
-			return findBloksOnClick(comp, "bk.action.xs.SendTextMessageCTA") != nil
+			return findBloksOnClick(comp, bundle.Layout.Payload.Scripts, "bk.action.xs.SendTextMessageCTA") != nil
 		}) != nil
 		if isButton {
 			buttons = append(buttons, fmt.Sprintf("<%s>", str))
@@ -692,7 +713,7 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	}
 	var externalURL string
 	bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
-		if call := findBloksOnClick(comp, "bk.action.navigation.OpenUrlV2"); call != nil && len(call.Args) > 0 {
+		if call := findBloksOnClick(comp, bundle.Layout.Payload.Scripts, "bk.action.navigation.OpenUrlV2"); call != nil && len(call.Args) > 0 {
 			if lit, ok := call.Args[0].Content.(*bloks.BloksScriptLiteral); ok {
 				externalURL, _ = lit.Value().(string)
 			}
