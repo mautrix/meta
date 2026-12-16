@@ -40,6 +40,7 @@ func (c *Client) logHeldXMAShapes(ctx context.Context, push *nativeMailboxPush, 
 				Str("xma_diag_message_id", xma.MessageId).
 				Any("xma_row", datascript.DescribeRow(xma.LSInsertXmaAttachment)).
 				Int("items", len(xma.Items)).
+				Any("item_rows", datascript.DescribeItems(xma.Items)).
 				Any("dataclass", xmatemplate.DescribeDataclass(xma.XmaDataclass)).
 				Ints64("sequence_ids", push.SequenceIDs).
 				Msg("XMA diag: held native push with unrenderable XMA")

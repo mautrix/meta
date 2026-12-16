@@ -21,6 +21,7 @@ func logXMADiag(ctx context.Context, att *table.WrappedXMA) {
 		Any("xma_row", datascript.DescribeRow(att.LSInsertXmaAttachment)).
 		Any("cta_row", cta).
 		Int("items", len(att.Items)).
+		Any("item_rows", datascript.DescribeItems(att.Items)).
 		Any("dataclass", xmatemplate.DescribeDataclass(att.XmaDataclass)).
 		Msg("XMA diag: converter could not render XMA")
 	messagix.NoteXMADiag(att.MessageId)

@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 )
 
 func DescribeValue(v any) map[string]any {
@@ -137,6 +139,17 @@ func DescribeRow(row any) []map[string]any {
 		desc["web_index"] = rt.Field(i).Tag.Get("index")
 		desc["dsindex"] = rt.Field(i).Tag.Get("dsindex")
 		out = append(out, desc)
+	}
+	return out
+}
+
+func DescribeItems(items []*table.LSInsertAttachmentItem) [][]map[string]any {
+	out := make([][]map[string]any, 0, len(items))
+	for _, item := range items {
+		if len(out) == 10 {
+			break
+		}
+		out = append(out, DescribeRow(item))
 	}
 	return out
 }
