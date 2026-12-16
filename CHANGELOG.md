@@ -1,3 +1,27 @@
+# v26.12
+
+* Switched Instagram Android logins to use the Android API.
+* Added support for polls and view-once media on Instagram Android logins.
+* Added support for importing sticker packs.
+* Added support for sending `@room` to Instagram groups.
+* Added automatic downscaling when sending large GIFs to unencrypted Messenger
+  or Instagram chats.
+* Added automatic retries for some errors when sending to Instagram.
+* Moved proxy URL config to top level config shared with bridgev2.
+* Changed chat info event handling to try to associate the events with the
+  ghost of the user who made the change.
+* Changed broadcast channels to be read-only on Matrix.
+* Various fixes to native login on Instagram and Messenger.
+* Fixed left groups not being removed from Matrix automatically.
+* Fixed registering e2ee device after an API change on the Messenger side.
+* Fixed receiving unencrypted group messages for some accounts that Messenger
+  has switched to a new API.
+* Fixed incorrect image size limits when sending to unencrypted Messenger chats.
+* Fixed converted voice messages having an incorrect size in file info.
+* Fixed marketplace portals not being created automatically.
+* Fixed blocking users on Instagram.
+* Fixed refreshing direct media URLs for encrypted historical media.
+
 # v26.11
 
 * Added support for polls on Messenger.
