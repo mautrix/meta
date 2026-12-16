@@ -158,6 +158,9 @@ func (p *Program) Table() (tbl *table.LSTable, rows int) {
 	for _, cta := range tbl.LSInsertAttachmentCta {
 		cta.ActionUrl = webActionURL(cta.ActionUrl)
 	}
+	for _, item := range tbl.LSInsertAttachmentItem {
+		item.DefaultActionUrl = webActionURL(item.DefaultActionUrl)
+	}
 	return tbl, rows
 }
 
