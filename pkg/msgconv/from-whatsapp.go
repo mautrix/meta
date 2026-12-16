@@ -512,7 +512,9 @@ func (mc *MessageConverter) waConsumerToMatrix(ctx context.Context, rawContent *
 		*waConsumerApplication.ConsumerApplication_Content_VideoMessage:
 		converted, caption, err := mc.convertWhatsAppMedia(ctx, rawContent)
 		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to convert media message")
+			if _, ok := err.(userVisibleError); !ok {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to convert media message")
+			}
 			converted = wrapError("Failed to transfer media", err)
 		}
 		parts = append(parts, converted)
