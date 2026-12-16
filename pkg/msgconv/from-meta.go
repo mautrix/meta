@@ -17,6 +17,7 @@
 package msgconv
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -566,7 +567,16 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 			},
 		}}
 	} else if errors.Is(err, mediadl.ErrURLNotFound) && att.XmaDataclass != "" {
-		if parts := mc.xmaBloksTemplatesToMatrix(ctx, att.XmaDataclass); len(parts) > 0 {
+		if parts := mc.xmaBloksTemplatesToMatrix(ctx, att.AttachmentFbid, att.XmaDataclass); len(parts) > 0 {
+			return parts
+		}
+	}
+	if errors.Is(err, mediadl.ErrURLNotFound) && len(att.Items) > 0 {
+		var ctaURL string
+		if att.CTA != nil && len(att.Items) == 1 {
+			ctaURL = att.CTA.ActionUrl
+		}
+		if parts := mc.xmaItemsToMatrix(ctx, att.Items, ctaURL); len(parts) > 0 {
 			return parts
 		}
 	}
@@ -629,7 +639,7 @@ func findBloksOnClick(comp *bloks.BloksTreeComponent, fn bloks.BloksFunctionID) 
 	return findBloksCall(&script.AST, fn)
 }
 
-func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, dataclass string) []*bridgev2.ConvertedMessagePart {
+func xmaBloksTemplates(dataclass string) []*xmaCustomTemplateData {
 	var dc xmaTemplateDataclass
 	if err := json.Unmarshal([]byte(dataclass), &dc); err != nil {
 		return nil
@@ -638,10 +648,39 @@ func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, datac
 	for _, item := range dc.Content.List {
 		templates = append(templates, item.CustomTemplateData)
 	}
+	return templates
+}
+
+func bloksTemplateImageURL(bundle *bloks.BloksBundle) string {
+	return bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
+		return comp.ComponentID == "bk.components.Image"
+	}).GetAttribute("url")
+}
+
+// XMABloksTemplateImageURLs returns the image URL of each template in an XMA dataclass,
+// keyed by the template index used in MediaRefreshMeta.TemplateIndex.
+func XMABloksTemplateImageURLs(dataclass string) map[int]string {
+	urls := make(map[int]string)
+	for i, template := range xmaBloksTemplates(dataclass) {
+		if template == nil {
+			continue
+		}
+		var bundle bloks.BloksBundle
+		if json.Unmarshal([]byte(template.Payload), &bundle) != nil {
+			continue
+		}
+		if imageURL := bloksTemplateImageURL(&bundle); imageURL != "" {
+			urls[i] = imageURL
+		}
+	}
+	return urls
+}
+
+func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, attachmentFBID, dataclass string) []*bridgev2.ConvertedMessagePart {
 	basePartID, _ := ctx.Value(mediadl.ContextKeyPartID).(networkid.PartID)
 	var parts []*bridgev2.ConvertedMessagePart
 	mediaParts := 0
-	for _, template := range templates {
+	for i, template := range xmaBloksTemplates(dataclass) {
 		if template == nil {
 			continue
 		}
@@ -649,9 +688,10 @@ func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, datac
 		if mediaParts > 0 && basePartID != "" {
 			itemCtx = context.WithValue(ctx, mediadl.ContextKeyPartID, networkid.PartID(fmt.Sprintf("%s_%d", basePartID, mediaParts)))
 		}
-		if part := mc.xmaBloksTemplateToMatrix(itemCtx, template.Payload); part != nil {
+		refreshMeta := &mediadl.MediaRefreshMeta{AttachmentFBID: attachmentFBID, TemplateIndex: ptr.Ptr(i)}
+		if part := mc.xmaBloksTemplateToMatrix(itemCtx, template.Payload, refreshMeta); part != nil {
 			parts = append(parts, part)
-			if part.ID != "" {
+			if isMediaPart(part) {
 				mediaParts++
 			}
 		}
@@ -659,7 +699,11 @@ func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, datac
 	return parts
 }
 
-func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payload string) *bridgev2.ConvertedMessagePart {
+func isMediaPart(part *bridgev2.ConvertedMessagePart) bool {
+	return part.Content.URL != "" || part.Content.File != nil
+}
+
+func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payload string, refreshMeta *mediadl.MediaRefreshMeta) *bridgev2.ConvertedMessagePart {
 	var bundle bloks.BloksBundle
 	if err := json.Unmarshal([]byte(payload), &bundle); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to parse XMA Bloks template")
@@ -686,10 +730,6 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	if len(lines) == 0 && len(buttons) == 0 {
 		return nil
 	}
-	body := strings.Join(lines, "\n")
-	if len(buttons) > 0 {
-		body = strings.TrimSpace(fmt.Sprintf("%s\n\n%s\nUse the %s to click buttons", body, strings.Join(buttons, " - "), appName(ctx)))
-	}
 	var externalURL string
 	bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
 		if call := findBloksOnClick(comp, "bk.action.navigation.OpenUrlV2"); call != nil && len(call.Args) > 0 {
@@ -699,17 +739,31 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 		}
 		return externalURL != ""
 	})
-	imageURL := bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
-		return comp.ComponentID == "bk.components.Image"
-	}).GetAttribute("url")
+	image := xmaCardImage{URL: bloksTemplateImageURL(&bundle), RefreshMeta: refreshMeta}
+	return mc.xmaCardToMatrix(ctx, lines, buttons, externalURL, image)
+}
 
+type xmaCardImage struct {
+	URL           string
+	MimeType      string
+	Width, Height int
+	RefreshMeta   *mediadl.MediaRefreshMeta
+}
+
+func (mc *MessageConverter) xmaCardToMatrix(ctx context.Context, lines, buttons []string, externalURL string, image xmaCardImage) *bridgev2.ConvertedMessagePart {
+	body := strings.Join(lines, "\n")
+	if len(buttons) > 0 {
+		body = strings.TrimSpace(fmt.Sprintf("%s\n\n%s\nUse the %s to click buttons", body, strings.Join(buttons, " - "), appName(ctx)))
+	}
 	var converted *bridgev2.ConvertedMessagePart
-	if imageURL != "" {
+	if image.URL != "" {
 		var err error
-		converted, err = mc.reuploadAttachment(ctx, table.AttachmentTypeImage, imageURL, "", "", 0, 0, 0, 0, nil)
+		converted, err = mc.reuploadAttachment(
+			ctx, table.AttachmentTypeImage, image.URL, "", image.MimeType, 0, image.Width, image.Height, 0, image.RefreshMeta,
+		)
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer XMA template image")
-		} else {
+		} else if body != "" {
 			converted.Content.FileName = converted.Content.Body
 			converted.Content.Body = body
 		}
@@ -732,6 +786,62 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 		addExternalURLCaption(converted.Content, externalURL)
 	}
 	return converted
+}
+
+func (mc *MessageConverter) xmaItemsToMatrix(ctx context.Context, items []*table.LSInsertAttachmentItem, ctaURL string) []*bridgev2.ConvertedMessagePart {
+	basePartID, _ := ctx.Value(mediadl.ContextKeyPartID).(networkid.PartID)
+	var parts []*bridgev2.ConvertedMessagePart
+	mediaParts := 0
+	for _, item := range items {
+		var lines, buttons []string
+		for _, text := range []string{item.TitleText, item.SubtitleText} {
+			if text != "" {
+				lines = append(lines, text)
+			}
+		}
+		for _, title := range []string{item.Cta1Title, item.Cta2Title, item.Cta3Title} {
+			if title != "" {
+				buttons = append(buttons, fmt.Sprintf("<%s>", title))
+			}
+		}
+		image := xmaCardImage{
+			URL:      item.PreviewUrl,
+			MimeType: item.PreviewUrlMimeType,
+			Width:    int(item.PreviewWidth),
+			Height:   int(item.PreviewHeight),
+			RefreshMeta: &mediadl.MediaRefreshMeta{
+				ExpiresAt:      jsontime.UMInt(item.PreviewUrlExpirationTimestampMs),
+				AttachmentFBID: item.AttachmentFbid,
+				ItemIndex:      ptr.Ptr(int(item.AttachmentIndex)),
+			},
+		}
+		if image.URL == "" {
+			image = xmaCardImage{URL: item.ImageUrl, RefreshMeta: &mediadl.MediaRefreshMeta{
+				AttachmentFBID: item.AttachmentFbid,
+				ItemIndex:      ptr.Ptr(int(item.AttachmentIndex)),
+			}}
+		}
+		if len(lines) == 0 && len(buttons) == 0 && image.URL == "" {
+			continue
+		}
+		itemCtx := ctx
+		if mediaParts > 0 && basePartID != "" {
+			itemCtx = context.WithValue(ctx, mediadl.ContextKeyPartID, networkid.PartID(fmt.Sprintf("%s_%d", basePartID, mediaParts)))
+		}
+		externalURL := removeLPHP(cmp.Or(item.DefaultActionUrl, ctaURL))
+		if !strings.HasPrefix(externalURL, "https://") && !strings.HasPrefix(externalURL, "http://") {
+			externalURL = ""
+		}
+		part := mc.xmaCardToMatrix(itemCtx, lines, buttons, externalURL, image)
+		if !isMediaPart(part) && len(lines) == 0 && len(buttons) == 0 {
+			continue
+		}
+		parts = append(parts, part)
+		if isMediaPart(part) {
+			mediaParts++
+		}
+	}
+	return parts
 }
 
 func (mc *MessageConverter) reuploadAttachment(
