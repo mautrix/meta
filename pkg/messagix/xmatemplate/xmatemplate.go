@@ -233,10 +233,11 @@ func Renderable(xma *table.WrappedXMA) bool {
 	return false
 }
 
-func HasUnrenderable(tbl *table.LSTable) bool {
+func UnrenderableThreads(tbl *table.LSTable) map[int64]struct{} {
 	if len(tbl.LSInsertXmaAttachment) == 0 {
-		return false
+		return nil
 	}
+	var threads map[int64]struct{}
 	upsert, insert := tbl.WrapMessages()
 	messages := insert
 	for _, chat := range upsert {
@@ -248,9 +249,12 @@ func HasUnrenderable(tbl *table.LSTable) bool {
 		}
 		for _, xma := range msg.XMAAttachments {
 			if !xma.IsURLPreview() && !xma.IsPoll() && !Renderable(xma) {
-				return true
+				if threads == nil {
+					threads = make(map[int64]struct{})
+				}
+				threads[msg.ThreadKey] = struct{}{}
 			}
 		}
 	}
-	return false
+	return threads
 }

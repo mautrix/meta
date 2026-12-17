@@ -81,7 +81,7 @@ func isSequenceOnlyMailboxTransaction(tbl *table.LSTable) bool {
 	return true
 }
 
-func filterTableThreads(tbl *table.LSTable, threads map[int64]struct{}) {
+func filterTableThreads(tbl *table.LSTable, threads map[int64]struct{}, keep bool) {
 	val := reflect.ValueOf(tbl).Elem()
 	for i := range val.NumField() {
 		field := val.Field(i)
@@ -94,7 +94,7 @@ func filterTableThreads(tbl *table.LSTable, threads map[int64]struct{}) {
 		}
 		kept := reflect.MakeSlice(field.Type(), 0, field.Len())
 		for j := range field.Len() {
-			if _, ok = threads[field.Index(j).Elem().FieldByIndex(threadKey.Index).Int()]; ok {
+			if _, ok = threads[field.Index(j).Elem().FieldByIndex(threadKey.Index).Int()]; ok == keep {
 				kept = reflect.Append(kept, field.Index(j))
 			}
 		}
@@ -156,7 +156,7 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 			Ints64("changed_threads", changedKeys).
 			Msg("Resnapshotted mailbox")
 		if len(changed) > 0 {
-			filterTableThreads(tbl, changed)
+			filterTableThreads(tbl, changed, true)
 			tbl.LSExecuteFirstBlockForSyncTransactionV4 = nil
 			tbl.LSExecuteFirstBlockForSyncTransaction = nil
 			tbl.LSExecuteFinallyBlockForSyncTransaction = nil

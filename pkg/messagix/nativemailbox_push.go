@@ -14,12 +14,13 @@ import (
 type nativeMailboxPush struct {
 	*datascript.Program
 	complete bool
+	withheld bool
 	covered  bool
 }
 
 // dropped reports whether the push changed something the bridge didn't apply.
 func (push *nativeMailboxPush) dropped() bool {
-	return !push.complete && push.HasChanges()
+	return (!push.complete || push.withheld) && push.HasChanges()
 }
 
 func nativeMailboxNextCursor(payload []byte) (string, error) {
@@ -82,8 +83,12 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 	}
 	push := &nativeMailboxPush{Program: program}
 	tbl, rows := push.Table()
-	push.complete = push.Complete() && !xmatemplate.HasUnrenderable(tbl)
-	push.covered = push.complete && !hasAdminMessage(tbl)
+	push.complete = push.Complete()
+	if held := xmatemplate.UnrenderableThreads(tbl); push.complete && len(held) > 0 {
+		filterTableThreads(tbl, held, false)
+		push.withheld = true
+	}
+	push.covered = push.complete && !push.withheld && !hasAdminMessage(tbl)
 	c.nativeMailbox.notePush(push)
 	zerolog.Ctx(ctx).Debug().
 		Int("payload_bytes", len(payload)).
