@@ -10,6 +10,8 @@ import (
 	"strconv"
 )
 
+const RecoveryCodeLength = 40
+
 type EncryptedSecrets struct {
 	EpochAnonID              []byte `json:"encrypted_epoch_anon_id"`
 	EpochRootKey             []byte `json:"encrypted_epoch_root_key"`
@@ -116,7 +118,7 @@ func validEpochAnonID(id []byte) bool {
 
 func (c *Client) GetVirtualDevice(ctx context.Context, backup *Backup, userID int64, code []byte) (*VirtualDevice, error) {
 	if backup == nil || backup.ID == "" {
-		return nil, ErrNoPINBackup
+		return nil, ErrNoBackup
 	} else if userID <= 0 && backup.DelegatorID == "" {
 		return nil, errors.New("invalid Messenger recovery account")
 	}
@@ -144,7 +146,7 @@ func (c *Client) GetVirtualDevice(ctx context.Context, backup *Backup, userID in
 }
 
 func deriveVirtualDevice(code []byte, userID string) ([]byte, []byte, error) {
-	if len(code) != 40 || (code[0] != '1' && code[0] != '2') || userID == "" {
+	if len(code) != RecoveryCodeLength || (code[0] != '1' && code[0] != '2') || userID == "" {
 		return nil, nil, errors.New("invalid Messenger recovery code or account")
 	}
 	secretLen, idLen := 34, 16

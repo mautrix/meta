@@ -87,6 +87,7 @@ type MetaClient struct {
 	stopE2EEReconnect     atomic.Pointer[context.CancelFunc]
 	e2eeReconnectAttempts atomic.Int32
 	e2eeLogoutRetried     atomic.Bool
+	restoringHistory      atomic.Bool
 
 	metaState status.BridgeState
 	waState   status.BridgeState
@@ -280,40 +281,9 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 			if err != nil {
 				zerolog.Ctx(ctx).Err(err).Msg("Failed to save user login after clearing cookies")
 			}
-		} else if errors.Is(err, httpclient.ErrChallengeRequired) {
-			// Note: this is probably exclusive to instagram
+		} else if state, ok := metaAccountErrorState(err); ok {
 			m.permanentErrored.Store(true)
-			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent: status.StateBadCredentials,
-				Error:      FBChallengeRequired,
-				UserAction: status.UserActionRestart,
-				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
-			})
-		} else if errors.Is(err, httpclient.ErrAccountSuspended) {
-			// Note: this is probably exclusive to instagram
-			m.permanentErrored.Store(true)
-			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent: status.StateBadCredentials,
-				Error:      FBAccountSuspended,
-				UserAction: status.UserActionRestart,
-				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
-			})
-		} else if errors.Is(err, httpclient.ErrCheckpointRequired) {
-			m.permanentErrored.Store(true)
-			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent: status.StateBadCredentials,
-				Error:      FBCheckpointRequired,
-				UserAction: status.UserActionRestart,
-				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
-			})
-		} else if errors.Is(err, httpclient.ErrConsentRequired) {
-			m.permanentErrored.Store(true)
-			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent: status.StateBadCredentials,
-				Error:      FBConsentRequired,
-				UserAction: status.UserActionRestart,
-				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
-			})
+			m.UserLogin.BridgeState.Send(state)
 		} else if lsErr := (&types.ErrorResponse{}); errors.As(err, &lsErr) {
 			stateEvt := status.StateUnknownError
 			if lsErr.ErrorCode == 1357053 {
@@ -669,6 +639,8 @@ func (m *MetaClient) Disconnect() {
 
 func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
 	m.permanentErrored.Store(false)
+	m.connectWaiter.Clear()
+	m.e2eeConnectWaiter.Clear()
 	if stopConnectAttempt := m.stopConnectAttempt.Swap(nil); stopConnectAttempt != nil {
 		(*stopConnectAttempt)()
 	}
@@ -790,8 +762,6 @@ func (m *MetaClient) FullReconnect() {
 	}
 	defer m.reconnecting.Store(false)
 	ctx := m.UserLogin.Log.WithContext(m.Main.Bridge.BackgroundCtx)
-	m.connectWaiter.Clear()
-	m.e2eeConnectWaiter.Clear()
 	m.disconnect(false)
 	m.metaState = status.BridgeState{StateEvent: status.StateConnecting}
 	m.waState = status.BridgeState{StateEvent: status.StateConnecting}
@@ -842,6 +812,9 @@ func (m *MetaClient) FillBridgeState(state status.BridgeState) status.BridgeStat
 		state.Info = make(map[string]any)
 	}
 	state.Info["mode"] = m.LoginMeta.Platform.String()
+	if history := m.encryptedHistoryState(); history != "" {
+		state.Info["encrypted_history"] = history
+	}
 	if m.LoginMeta.LoginUA != "" {
 		state.Info["login_user_agent"] = m.LoginMeta.LoginUA
 	}

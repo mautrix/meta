@@ -36,6 +36,7 @@ const (
 	FlowIDMessengerCookies     = "messenger"
 	FlowIDMessengerLiteIOS     = "messenger-lite"
 	FlowIDMessengerLiteAndroid = "messenger-lite-android"
+	FlowIDMessengerHistory     = "messenger-history-restore"
 
 	LoginStepIDCookies           = "fi.mau.meta.cookies"
 	LoginStepIDPhoneCookies      = "fi.mau.meta.phone_cookies"
@@ -70,6 +71,11 @@ func (m *MetaConnector) CreateLogin(ctx context.Context, user *bridgev2.User, fl
 			User: user,
 			Main: m,
 		}, nil
+	case FlowIDMessengerHistory:
+		if !m.Config.E2EEBackfill {
+			return nil, bridgev2.ErrInvalidLoginFlowID
+		}
+		return &MessengerHistoryRestore{}, nil
 	default:
 		return nil, bridgev2.ErrInvalidLoginFlowID
 	}
@@ -113,10 +119,20 @@ var (
 		Description: msgFlowMessengerLiteAndroidDescription.Message(),
 		ID:          FlowIDMessengerLiteAndroid,
 	}
+	loginFlowMessengerHistory = bridgev2.LoginFlow{
+		Name:        msgFlowMessengerHistoryName.Message(),
+		Description: msgFlowMessengerHistoryDescription.Message(),
+		ID:          FlowIDMessengerHistory,
+		ReloginOnly: true,
+	}
 )
 
 func (m *MetaConnector) GetLoginFlows() []bridgev2.LoginFlow {
-	return []bridgev2.LoginFlow{loginFlowFacebook, loginFlowMessenger, loginFlowMessengerLiteIOS, loginFlowMessengerLiteAndroid}
+	flows := []bridgev2.LoginFlow{loginFlowFacebook, loginFlowMessenger, loginFlowMessengerLiteIOS, loginFlowMessengerLiteAndroid}
+	if m.Config.E2EEBackfill {
+		flows = append(flows, loginFlowMessengerHistory)
+	}
+	return flows
 }
 
 type MetaCookieLogin struct {
