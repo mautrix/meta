@@ -31,6 +31,7 @@ type Config struct {
 	SendPresenceOnTyping      bool `yaml:"send_presence_on_typing"`
 	DisableViewOnce           bool `yaml:"disable_view_once"`
 	MarketplaceSpace          bool `yaml:"marketplace_space"`
+	FetchMarketplaceListing   bool `yaml:"fetch_marketplace_listing"`
 	LogRedactedLoginResponses bool `yaml:"log_redacted_login_responses"`
 	E2EEBackfill              bool `yaml:"e2ee_backfill"`
 	NativeMailbox             bool `yaml:"native_mailbox"`
@@ -75,6 +76,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "send_presence_on_typing")
 	helper.Copy(up.Bool, "disable_view_once")
 	helper.Copy(up.Bool, "marketplace_space")
+	helper.Copy(up.Bool, "fetch_marketplace_listing")
 	helper.Copy(up.Bool, "log_redacted_login_responses")
 	helper.Copy(up.Bool, "e2ee_backfill")
 	helper.Copy(up.Bool, "native_mailbox")

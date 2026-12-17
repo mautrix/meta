@@ -75,6 +75,9 @@ type LSTable struct {
 	LSUpdateForRollCallMessageDeleted                []*LSUpdateForRollCallMessageDeleted                `json:",omitempty"`
 	LSInsertBlobAttachment                           []*LSInsertBlobAttachment                           `json:",omitempty"`
 	LSDeleteBannersByIds                             []*LSDeleteBannersByIds                             `json:",omitempty"`
+	LSInsertNewBanner                                []*LSInsertNewBanner                                `json:",omitempty"`
+	LSUpsertCTA                                      []*LSUpsertCTA                                      `json:",omitempty"`
+	LSUpsertOverflowMenu                             []*LSUpsertOverflowMenu                             `json:",omitempty"`
 	LSUpdateDeliveryReceipt                          []*LSUpdateDeliveryReceipt                          `json:",omitempty"`
 	LSUpdateTaskQueueName                            []*LSUpdateTaskQueueName                            `json:",omitempty"`
 	LSUpdateTaskValue                                []*LSUpdateTaskValue                                `json:",omitempty"`
@@ -250,6 +253,9 @@ var SPTable = map[string]string{
 	"updateTaskValue":                                "LSUpdateTaskValue",
 	"updateDeliveryReceipt":                          "LSUpdateDeliveryReceipt",
 	"deleteBannersByIds":                             "LSDeleteBannersByIds",
+	"insertNewBanner":                                "LSInsertNewBanner",
+	"upsertCTA":                                      "LSUpsertCTA",
+	"upsertOverflowMenu":                             "LSUpsertOverflowMenu",
 	"truncateTablesForSyncGroup":                     "LSTruncateTablesForSyncGroup",
 	"insertXmaAttachment":                            "LSInsertXmaAttachment",
 	"insertNewMessageRange":                          "LSInsertNewMessageRange",
