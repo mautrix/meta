@@ -255,6 +255,9 @@ func (c *Client) SetEventHandler(handler EventHandler) {
 }
 
 func (c *Client) HandleEvent(ctx context.Context, evt any) {
+	if tbl, ok := evt.(*table.LSTable); ok {
+		c.logPendingXMAShapes(ctx, tbl)
+	}
 	if c.eventHandler != nil {
 		c.eventHandler(ctx, evt)
 	}
