@@ -81,6 +81,10 @@ type MetaClient struct {
 	lastStateSave     time.Time
 	lastStateSaveLock sync.Mutex
 
+	nativeMailboxCursor      atomic.Pointer[messagix.NativeMailboxCursorEvent]
+	lastNativeCursorSave     time.Time
+	lastNativeCursorSaveLock sync.Mutex
+
 	E2EEClient            *whatsmeow.Client
 	WADevice              *store.Device
 	e2eeConnectLock       sync.Mutex
@@ -159,6 +163,7 @@ func (m *MetaClient) ensureMessagixClient() {
 		)
 		m.Client.SetEventHandler(m.handleMetaEvent)
 		m.Client.MessengerLite.SetNativeSession(m.LoginMeta.NativeSession)
+		m.Client.SetNativeMailboxCursor(m.LoginMeta.NativeMailboxCursor, m.LoginMeta.NativeMailboxSentinel)
 		if m.Main.Config.ProxyOther && m.Main.Bridge.Config.Proxy.IsConfigured() {
 			m.Client.GetHTTP().GetNewProxy = m.Main.Bridge.GetProxy
 		}
@@ -618,6 +623,25 @@ func (m *MetaClient) saveConnectionState(ctx context.Context, state json.RawMess
 	}
 }
 
+func (m *MetaClient) saveNativeMailboxCursor(ctx context.Context, force bool) {
+	evt := m.nativeMailboxCursor.Load()
+	if evt == nil || (evt.Cursor != "" && m.unhandledTables.Load() > 0) {
+		return
+	}
+	m.lastNativeCursorSaveLock.Lock()
+	defer m.lastNativeCursorSaveLock.Unlock()
+	if (evt.Cursor == m.LoginMeta.NativeMailboxCursor && evt.Sentinel == m.LoginMeta.NativeMailboxSentinel) ||
+		(!force && time.Since(m.lastNativeCursorSave) < time.Minute) {
+		return
+	}
+	m.lastNativeCursorSave = time.Now()
+	m.LoginMeta.NativeMailboxCursor = evt.Cursor
+	m.LoginMeta.NativeMailboxSentinel = evt.Sentinel
+	if err := m.UserLogin.Save(ctx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save native mailbox cursor")
+	}
+}
+
 func (m *MetaClient) Disconnect() {
 	state := m.disconnect(true)
 	if !m.initialTableHandled.Load() {
@@ -628,10 +652,14 @@ func (m *MetaClient) Disconnect() {
 		if state != nil {
 			m.UserLogin.Log.Warn().Msg("Some tables weren't handled before disconnect, not saving reconnection state")
 		}
-	} else if state != nil {
+	} else {
 		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		m.saveConnectionState(m.UserLogin.Log.WithContext(saveCtx), state)
+		saveCtx = m.UserLogin.Log.WithContext(saveCtx)
+		if state != nil {
+			m.saveConnectionState(saveCtx, state)
+		}
+		m.saveNativeMailboxCursor(saveCtx, true)
 	}
 	m.metaState = status.BridgeState{}
 	m.waState = status.BridgeState{}
