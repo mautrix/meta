@@ -437,16 +437,15 @@ func (c *Client) GetCursor(db int64) string {
 func (sm *SyncManager) updateThreadRanges(ranges []*table.LSUpsertSyncGroupThreadsRange) error {
 	var err error
 	for _, syncGroupData := range ranges {
-		syncGroup := syncGroupData.SyncGroup
-		if !syncGroupData.HasMoreBefore {
-			if keyStore, ok := sm.keyStore[syncGroup]; ok && syncGroupData.ParentThreadKey == 0 {
-				keyStore.HasMoreBefore = false
-				sm.markThreadRangeUpdated(syncGroup)
-			}
+		if syncGroupData.ParentThreadKey != 0 {
 			continue
 		}
+		syncGroup := syncGroupData.SyncGroup
 		keyStore, ok := sm.keyStore[syncGroup]
 		if !ok {
+			if !syncGroupData.HasMoreBefore {
+				continue
+			}
 			err = fmt.Errorf("could not find keyStore by database ID %d", syncGroup)
 			sm.client.Logger.Error().
 				Any("sync_group_data", syncGroupData).
@@ -454,10 +453,14 @@ func (sm *SyncManager) updateThreadRanges(ranges []*table.LSUpsertSyncGroupThrea
 				Msg("Could not find key store by database ID")
 			continue
 		}
-		keyStore.HasMoreBefore = syncGroupData.HasMoreBefore
-		keyStore.MinLastActivityTimestampMs = syncGroupData.MinLastActivityTimestampMS
-		keyStore.MinThreadKey = syncGroupData.MinThreadKey
-		keyStore.ParentThreadKey = syncGroupData.ParentThreadKey
+		if !syncGroupData.HasMoreBefore {
+			keyStore.HasMoreBefore = false
+		} else {
+			keyStore.HasMoreBefore = syncGroupData.HasMoreBefore
+			keyStore.MinLastActivityTimestampMs = syncGroupData.MinLastActivityTimestampMS
+			keyStore.MinThreadKey = syncGroupData.MinThreadKey
+			keyStore.ParentThreadKey = syncGroupData.ParentThreadKey
+		}
 
 		sm.client.Logger.Debug().
 			Any("key_store", keyStore).
