@@ -199,10 +199,21 @@ func (table *LSTable) WrapMessages() (upsert map[int64]*UpsertMessages, insert [
 			return cmp.Compare(a.AttachmentIndex, b.AttachmentIndex)
 		})
 	}
+	bloksPayloads := make(map[[2]string]string)
+	for _, extra := range table.LSUpdateExtraAttachmentColumns {
+		if extra.BloksPayload != "" {
+			bloksPayloads[[2]string{extra.MessageID, extra.AttachmentFBID}] = extra.BloksPayload
+		}
+	}
 	for _, xma := range table.LSInsertXmaAttachment {
 		msg, ok := messageMap[xma.MessageId]
 		if ok {
-			wrappedXMA := &WrappedXMA{LSInsertXmaAttachment: xma, CTA: ctaMap[xma.AttachmentFbid], Items: itemMap[xma.AttachmentFbid]}
+			wrappedXMA := &WrappedXMA{
+				LSInsertXmaAttachment: xma,
+				CTA:                   ctaMap[xma.AttachmentFbid],
+				Items:                 itemMap[xma.AttachmentFbid],
+				BloksPayload:          bloksPayloads[[2]string{xma.MessageId, xma.AttachmentFbid}],
+			}
 			msg.XMAAttachments = append(msg.XMAAttachments, wrappedXMA)
 			if wrappedXMA.CTA != nil && strings.HasPrefix(wrappedXMA.CTA.Type_, "xma_poll_") &&
 				xma.AttachmentFbid == strconv.FormatInt(msg.PollID, 10) {
@@ -295,4 +306,6 @@ type WrappedXMA struct {
 	*LSInsertXmaAttachment
 	CTA   *LSInsertAttachmentCta
 	Items []*LSInsertAttachmentItem
+
+	BloksPayload string
 }

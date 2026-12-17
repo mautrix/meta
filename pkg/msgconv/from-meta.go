@@ -553,8 +553,8 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 				Body:    att.TitleText,
 			},
 		}}
-	} else if errors.Is(err, mediadl.ErrURLNotFound) && att.XmaDataclass != "" {
-		if parts := mc.xmaBloksTemplatesToMatrix(ctx, att.AttachmentFbid, att.XmaDataclass); len(parts) > 0 {
+	} else if payloads := xmatemplate.XMAPayloads(att); errors.Is(err, mediadl.ErrURLNotFound) && len(payloads) > 0 {
+		if parts := mc.xmaBloksTemplatesToMatrix(ctx, att.AttachmentFbid, payloads); len(parts) > 0 {
 			return parts
 		}
 	}
@@ -585,15 +585,15 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 	return parts
 }
 
-func XMABloksTemplateImageURLs(dataclass string) map[int]string {
-	return xmatemplate.ImageURLs(dataclass)
+func XMABloksTemplateImageURLs(xma *table.WrappedXMA) map[int]string {
+	return xmatemplate.ImageURLs(xma)
 }
 
-func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, attachmentFBID, dataclass string) []*bridgev2.ConvertedMessagePart {
+func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, attachmentFBID string, payloads []string) []*bridgev2.ConvertedMessagePart {
 	basePartID, _ := ctx.Value(mediadl.ContextKeyPartID).(networkid.PartID)
 	var parts []*bridgev2.ConvertedMessagePart
 	mediaParts := 0
-	for i, payload := range xmatemplate.Payloads(dataclass) {
+	for i, payload := range payloads {
 		if payload == "" {
 			continue
 		}

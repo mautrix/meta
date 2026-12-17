@@ -104,9 +104,16 @@ func imageURL(bundle *bloks.BloksBundle) string {
 	}).GetAttribute("url")
 }
 
-func ImageURLs(dataclass string) map[int]string {
+func XMAPayloads(xma *table.WrappedXMA) []string {
+	if xma.XmaDataclass == "" && xma.BloksPayload != "" {
+		return []string{xma.BloksPayload}
+	}
+	return Payloads(xma.XmaDataclass)
+}
+
+func ImageURLs(xma *table.WrappedXMA) map[int]string {
 	urls := make(map[int]string)
-	for i, payload := range Payloads(dataclass) {
+	for i, payload := range XMAPayloads(xma) {
 		if payload == "" {
 			continue
 		}
@@ -217,7 +224,7 @@ func Renderable(xma *table.WrappedXMA) bool {
 	if xma.IsLiveLocation() || xma.IsCallLog() || xma.PlayableUrl != "" || xma.PreviewUrl != "" || xma.TitleText != "" {
 		return true
 	}
-	for _, payload := range Payloads(xma.XmaDataclass) {
+	for _, payload := range XMAPayloads(xma) {
 		if payload == "" {
 			continue
 		}

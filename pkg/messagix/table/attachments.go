@@ -132,10 +132,10 @@ type LSInsertAttachment struct {
 }
 
 type LSUpdateExtraAttachmentColumns struct {
-	ThreadKey                            int64  `index:"0" json:",omitempty"`
+	ThreadKey                            int64  `index:"0" dsindex:"0" json:",omitempty"`
 	UnknownInt64                         int64  `index:"1" json:",omitempty"` // 0
-	MessageID                            string `index:"2" json:",omitempty"`
-	AttachmentFBID                       string `index:"3" json:",omitempty"`
+	MessageID                            string `index:"2" dsindex:"2" json:",omitempty"`
+	AttachmentFBID                       string `index:"3" dsindex:"3" json:",omitempty"`
 	ListItemAccessibilityText1           string `index:"4" json:",omitempty"`
 	ListItemAccessibilityText2           string `index:"5" json:",omitempty"`
 	ListItemAccessibilityText3           string `index:"6" json:",omitempty"`
@@ -153,6 +153,7 @@ type LSUpdateExtraAttachmentColumns struct {
 	PreviewURLLarge                      string `index:"21" json:",omitempty"`
 	PreviewWidthLarge                    int64  `index:"24" json:",omitempty"`
 	PreviewHeightLarge                   int64  `index:"25" json:",omitempty"`
+	BloksPayload                         string `dsindex:"60" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
