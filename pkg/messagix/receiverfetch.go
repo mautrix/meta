@@ -384,7 +384,7 @@ func (c *Client) FetchReceiverFetchMedia(ctx context.Context, receiverFetchID st
 		return nil, err
 	}
 	result := data.Media
-	if result == nil || result.URL == "" || result.MimeType == "" {
+	if result == nil || result.URL == "" {
 		return nil, fmt.Errorf("receiver fetch response didn't contain media")
 	}
 	media = &ReceiverFetchMedia{
