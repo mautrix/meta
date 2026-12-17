@@ -28,6 +28,7 @@ import (
 	_ "image/png"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
@@ -732,8 +733,16 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	texts := bundle.FindDescendants(func(comp *bloks.BloksTreeComponent) bool {
 		return comp.ComponentID == "bk.components.Text"
 	})
+	var interp *bloks.Interpreter
+	interpUsable := true
 	for _, text := range texts {
 		str := text.GetAttribute("text")
+		if str == "" && interpUsable && text.Attributes["on_bind"] != nil {
+			if interp == nil {
+				interp = newBloksTemplateInterpreter(ctx, &bundle)
+			}
+			str, interpUsable = bloksOnBindText(ctx, interp, text)
+		}
 		if str == "" {
 			continue
 		}
@@ -760,6 +769,60 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	})
 	image := xmaCardImage{URL: bloksTemplateImageURL(&bundle), RefreshMeta: refreshMeta}
 	return mc.xmaCardToMatrix(ctx, lines, buttons, externalURL, image)
+}
+
+func newBloksTemplateInterpreter(ctx context.Context, bundle *bloks.BloksBundle) (interp *bloks.Interpreter) {
+	defer func() {
+		if recover() != nil {
+			interp = nil
+		}
+	}()
+	interp, _ = bloks.NewInterpreter(ctx, bundle, &bloks.InterpBridge{}, nil, true)
+	return
+}
+
+func bloksOnBindText(ctx context.Context, interp *bloks.Interpreter, text *bloks.BloksTreeComponent) (string, bool) {
+	if interp == nil {
+		return "", false
+	}
+	var scripts []*bloks.BloksTreeScript
+	switch content := text.Attributes["on_bind"].BloksTreeNodeContent.(type) {
+	case *bloks.BloksTreeScript:
+		scripts = append(scripts, content)
+	case *bloks.BloksTreeScriptSet:
+		for _, script := range content.Scripts {
+			script := script
+			scripts = append(scripts, &script)
+		}
+	}
+	result := make(chan string, 1)
+	go func() {
+		defer func() {
+			if recover() != nil {
+				result <- ""
+			}
+		}()
+		bindCtx := bloks.InterpBindThis(ctx, text)
+		for _, script := range scripts {
+			lit, err := interp.Evaluate(bindCtx, &script.AST)
+			if err != nil || lit == nil {
+				continue
+			}
+			if str, ok := lit.Value().(string); ok && str != "" {
+				result <- str
+				return
+			}
+		}
+		result <- ""
+	}()
+	select {
+	case str := <-result:
+		return str, true
+	case <-time.After(time.Second):
+		return "", false
+	case <-ctx.Done():
+		return "", false
+	}
 }
 
 type xmaCardImage struct {
