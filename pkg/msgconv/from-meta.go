@@ -28,6 +28,7 @@ import (
 	_ "image/png"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
@@ -732,8 +733,12 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	texts := bundle.FindDescendants(func(comp *bloks.BloksTreeComponent) bool {
 		return comp.ComponentID == "bk.components.Text"
 	})
+	boundTexts := bloksOnBindTexts(ctx, &bundle, texts)
 	for _, text := range texts {
 		str := text.GetAttribute("text")
+		if str == "" {
+			str = boundTexts[text]
+		}
 		if str == "" {
 			continue
 		}
@@ -760,6 +765,67 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	})
 	image := xmaCardImage{URL: bloksTemplateImageURL(&bundle), RefreshMeta: refreshMeta}
 	return mc.xmaCardToMatrix(ctx, lines, buttons, externalURL, image)
+}
+
+func bloksOnBindTexts(ctx context.Context, bundle *bloks.BloksBundle, texts []*bloks.BloksTreeComponent) map[*bloks.BloksTreeComponent]string {
+	var pending []*bloks.BloksTreeComponent
+	for _, text := range texts {
+		if text.GetAttribute("text") == "" && text.Attributes["on_bind"] != nil {
+			pending = append(pending, text)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	result := make(chan map[*bloks.BloksTreeComponent]string, 1)
+	go func() {
+		out := make(map[*bloks.BloksTreeComponent]string)
+		defer func() {
+			recover()
+			result <- out
+		}()
+		interp, err := bloks.NewInterpreter(ctx, bundle, &bloks.InterpBridge{}, nil, true)
+		if err != nil {
+			return
+		}
+		for _, text := range pending {
+			if str := evalBloksOnBind(ctx, interp, text); str != "" {
+				out[text] = str
+			}
+		}
+	}()
+	select {
+	case out := <-result:
+		return out
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+func evalBloksOnBind(ctx context.Context, interp *bloks.Interpreter, text *bloks.BloksTreeComponent) string {
+	var scripts []*bloks.BloksTreeScript
+	switch content := text.Attributes["on_bind"].BloksTreeNodeContent.(type) {
+	case *bloks.BloksTreeScript:
+		scripts = append(scripts, content)
+	case *bloks.BloksTreeScriptSet:
+		for _, script := range content.Scripts {
+			script := script
+			scripts = append(scripts, &script)
+		}
+	}
+	bindCtx := bloks.InterpBindThis(ctx, text)
+	for _, script := range scripts {
+		lit, err := interp.Evaluate(bindCtx, &script.AST)
+		if err != nil || lit == nil {
+			continue
+		}
+		if str, ok := lit.Value().(string); ok && str != "" {
+			return str
+		}
+	}
+	return ""
 }
 
 type xmaCardImage struct {

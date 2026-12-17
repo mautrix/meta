@@ -716,6 +716,9 @@ func getBloksType(lit *BloksScriptLiteral) (int64, error) {
 }
 
 func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*BloksScriptLiteral, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if lit, ok := form.Content.(*BloksScriptLiteral); ok {
 		return lit, nil
 	}
