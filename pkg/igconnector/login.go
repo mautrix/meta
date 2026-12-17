@@ -139,8 +139,8 @@ func (m *MetaCookieLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error
 		StepID:       LoginStepIDCookies,
 		Instructions: msgStepCookiesInstructions.Message(),
 		CookiesParams: &bridgev2.LoginCookiesParams{
-			//UserAgent:         useragent.UserAgent,
-			URL: "https://www.instagram.com/accounts/login/",
+			URL:            "https://www.instagram.com/accounts/login/",
+			UserAgentHints: []bridgev2.UserAgentHint{bridgev2.UserAgentHintDesktop},
 			Fields: append(
 				cookieListToFields(cookies.IGRequiredCookies, "instagram.com", true),
 				cookieListToFields(cookies.IGOptionalCookies, "instagram.com", false)...,

@@ -558,7 +558,8 @@ func (m *MetaNativeLogin) instagramWebviewStep(challengeURL string) *bridgev2.Lo
 		StepID:       LoginStepIDWebChallenge,
 		Instructions: msgStepWebChallengeInstructions.Message(),
 		CookiesParams: &bridgev2.LoginCookiesParams{
-			URL: challengeURL,
+			URL:            challengeURL,
+			UserAgentHints: []bridgev2.UserAgentHint{bridgev2.UserAgentHintDesktop},
 			Fields: append(
 				cookieListToFields(cookies.IGRequiredCookies, "instagram.com", true),
 				cookieListToFields(cookies.IGOptionalCookies, "instagram.com", false)...,
