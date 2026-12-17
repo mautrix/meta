@@ -167,6 +167,7 @@ func Describe(payload gjson.Result) map[string]any {
 		varModes[v.Type+"/"+v.Info.Mode]++
 	}
 	out["variable_types"] = varModes
+	out["on_bind_dry_run"] = DryRunOnBind(&bundle)
 	return out
 }
 
