@@ -733,15 +733,11 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	texts := bundle.FindDescendants(func(comp *bloks.BloksTreeComponent) bool {
 		return comp.ComponentID == "bk.components.Text"
 	})
-	var interp *bloks.Interpreter
-	interpUsable := true
+	boundTexts := bloksOnBindTexts(ctx, &bundle, texts)
 	for _, text := range texts {
 		str := text.GetAttribute("text")
-		if str == "" && interpUsable && text.Attributes["on_bind"] != nil {
-			if interp == nil {
-				interp = newBloksTemplateInterpreter(ctx, &bundle)
-			}
-			str, interpUsable = bloksOnBindText(ctx, interp, text)
+		if str == "" {
+			str = boundTexts[text]
 		}
 		if str == "" {
 			continue
@@ -771,20 +767,44 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payloa
 	return mc.xmaCardToMatrix(ctx, lines, buttons, externalURL, image)
 }
 
-func newBloksTemplateInterpreter(ctx context.Context, bundle *bloks.BloksBundle) (interp *bloks.Interpreter) {
-	defer func() {
-		if recover() != nil {
-			interp = nil
+func bloksOnBindTexts(ctx context.Context, bundle *bloks.BloksBundle, texts []*bloks.BloksTreeComponent) map[*bloks.BloksTreeComponent]string {
+	var pending []*bloks.BloksTreeComponent
+	for _, text := range texts {
+		if text.GetAttribute("text") == "" && text.Attributes["on_bind"] != nil {
+			pending = append(pending, text)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	result := make(chan map[*bloks.BloksTreeComponent]string, 1)
+	go func() {
+		out := make(map[*bloks.BloksTreeComponent]string)
+		defer func() {
+			recover()
+			result <- out
+		}()
+		interp, err := bloks.NewInterpreter(ctx, bundle, &bloks.InterpBridge{}, nil, true)
+		if err != nil {
+			return
+		}
+		for _, text := range pending {
+			if str := evalBloksOnBind(ctx, interp, text); str != "" {
+				out[text] = str
+			}
 		}
 	}()
-	interp, _ = bloks.NewInterpreter(ctx, bundle, &bloks.InterpBridge{}, nil, true)
-	return
+	select {
+	case out := <-result:
+		return out
+	case <-ctx.Done():
+		return nil
+	}
 }
 
-func bloksOnBindText(ctx context.Context, interp *bloks.Interpreter, text *bloks.BloksTreeComponent) (string, bool) {
-	if interp == nil {
-		return "", false
-	}
+func evalBloksOnBind(ctx context.Context, interp *bloks.Interpreter, text *bloks.BloksTreeComponent) string {
 	var scripts []*bloks.BloksTreeScript
 	switch content := text.Attributes["on_bind"].BloksTreeNodeContent.(type) {
 	case *bloks.BloksTreeScript:
@@ -795,34 +815,17 @@ func bloksOnBindText(ctx context.Context, interp *bloks.Interpreter, text *bloks
 			scripts = append(scripts, &script)
 		}
 	}
-	result := make(chan string, 1)
-	go func() {
-		defer func() {
-			if recover() != nil {
-				result <- ""
-			}
-		}()
-		bindCtx := bloks.InterpBindThis(ctx, text)
-		for _, script := range scripts {
-			lit, err := interp.Evaluate(bindCtx, &script.AST)
-			if err != nil || lit == nil {
-				continue
-			}
-			if str, ok := lit.Value().(string); ok && str != "" {
-				result <- str
-				return
-			}
+	bindCtx := bloks.InterpBindThis(ctx, text)
+	for _, script := range scripts {
+		lit, err := interp.Evaluate(bindCtx, &script.AST)
+		if err != nil || lit == nil {
+			continue
 		}
-		result <- ""
-	}()
-	select {
-	case str := <-result:
-		return str, true
-	case <-time.After(time.Second):
-		return "", false
-	case <-ctx.Done():
-		return "", false
+		if str, ok := lit.Value().(string); ok && str != "" {
+			return str
+		}
 	}
+	return ""
 }
 
 type xmaCardImage struct {
