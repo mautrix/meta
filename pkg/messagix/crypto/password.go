@@ -104,6 +104,8 @@ func EncryptMessengerAndroidPassword(pubKeyID int, publicKey, password string) (
 	return encryptPasswordRSA(pubKeyID, []byte(publicKey), password, "#PWD_MSGR:2")
 }
 
+const maxRSAKeyBits = 4096
+
 func encryptPasswordRSA(pubKeyID int, publicKeyBytes []byte, password, format string) (string, error) {
 	if block, _ := pem.Decode(publicKeyBytes); block != nil {
 		publicKeyBytes = block.Bytes
@@ -119,6 +121,8 @@ func encryptPasswordRSA(pubKeyID int, publicKeyBytes []byte, password, format st
 	rsaKey, ok := parsedKey.(*rsa.PublicKey)
 	if !ok {
 		return "", errors.New("app public key is not RSA")
+	} else if rsaKey.N.BitLen() > maxRSAKeyBits {
+		return "", fmt.Errorf("app public key is too large (%d bits)", rsaKey.N.BitLen())
 	}
 
 	sessionKey := random.Bytes(32)

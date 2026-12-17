@@ -679,7 +679,7 @@ func (m *MetaClient) updateMessageRequest(tk handlerParams, threadKey int64, isM
 	}, changeType)
 }
 
-func (m *MetaClient) handleDeleteThreadKey(tk handlerParams, threadKey int64, onlyForMe bool) bridgev2.RemoteEvent {
+func (m *MetaClient) handleDeleteThreadKey(tk handlerParams, threadKey int64) bridgev2.RemoteEvent {
 	// Only issue the delete if we're confident it's not a delete then insert combination
 	if tk.activeThreads.Has(threadKey) {
 		zerolog.Ctx(tk.ctx).Debug().
@@ -695,17 +695,17 @@ func (m *MetaClient) handleDeleteThreadKey(tk handlerParams, threadKey int64, on
 			PortalKey:         tk.Portal,
 			UncertainReceiver: tk.IsUncertainReceiver(),
 		},
-		OnlyForMe: onlyForMe,
+		OnlyForMe: true,
 	}
 }
 
 func (m *MetaClient) handleDeleteThread(tk handlerParams, msg *table.LSDeleteThread) bridgev2.RemoteEvent {
-	return m.handleDeleteThreadKey(tk, tk.ID, false /* OnlyForMe */)
+	return m.handleDeleteThreadKey(tk, tk.ID)
 }
 
 func (m *MetaClient) handleDeletePartialThread(tk handlerParams, msg *table.LSDeletePartialThread) bridgev2.RemoteEvent {
 	m.mapPersistedHybridThread(&tk, msg.ThreadKey)
-	return m.handleDeleteThreadKey(tk, tk.ID, true /* OnlyForMe */)
+	return m.handleDeleteThreadKey(tk, tk.ID)
 }
 
 func (m *MetaClient) mapPersistedHybridThread(tk *handlerParams, threadKey int64) {
@@ -851,7 +851,7 @@ func (m *MetaClient) handleSelfLeaveThread(tk handlerParams, evt *table.LSRemove
 		Int64("thread_key", tk.ID).
 		Msg("Left thread ourselves, deleting")
 
-	return m.handleDeleteThreadKey(tk, tk.ID, true /* OnlyForMe */)
+	return m.handleDeleteThreadKey(tk, tk.ID)
 }
 
 func (m *MetaClient) handleRemoveParticipant(tk handlerParams, evt *table.LSRemoveParticipantFromThread) bridgev2.RemoteEvent {

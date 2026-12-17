@@ -127,7 +127,7 @@ func (c *Client) ContinueInstagramWebSessionAfterCookieConsent(ctx context.Conte
 	body = bytes.TrimPrefix(bytes.TrimSpace(body), httpclient.AntiJSPrefix)
 	root := gjson.ParseBytes(body)
 	graphErrors := root.Get("errors")
-	if !gjson.ValidBytes(body) || root.Get("data.ig_browser_terminal_consent_mutation.success").Type != gjson.True || root.Get("error").Exists() ||
+	if !json.Valid(body) || root.Get("data.ig_browser_terminal_consent_mutation.success").Type != gjson.True || root.Get("error").Exists() ||
 		(graphErrors.Type != gjson.Null && (!graphErrors.IsArray() || len(graphErrors.Array()) != 0)) {
 		return nil, ErrInstagramWebCheckpointRequestFailed
 	}

@@ -101,7 +101,7 @@ func parseInstagramCAALoginPage(body []byte) (*instagramCAALoginPage, error) {
 		}
 	}
 	err := visitInstagramJSONScripts(body, func(data []byte) error {
-		if !gjson.ValidBytes(data) {
+		if !json.Valid(data) {
 			return ErrInstagramWebCheckpointUnsupported
 		}
 		visit(gjson.ParseBytes(data), 0)
@@ -214,7 +214,7 @@ func instagramWebChallengeFromRedirect(data gjson.Result) *InstagramWebTwoFactor
 
 func (c *Client) handleInstagramCAAWebLoginResponse(ctx context.Context, body []byte, identifier, csrf string) (*InstagramWebTwoFactorChallenge, error) {
 	body = bytes.TrimPrefix(bytes.TrimSpace(body), httpclient.AntiJSPrefix)
-	if !gjson.ValidBytes(body) {
+	if !json.Valid(body) {
 		return nil, ErrInstagramWebCheckpointRequestFailed
 	}
 	root := gjson.ParseBytes(body)

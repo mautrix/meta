@@ -536,8 +536,7 @@ func (ic *IGConnector) refreshXMAMedia(
 				return extractBestURL(&item.Items)
 			}
 		}
-		// If exact match not found, use first item
-		return extractBestURL(&reel.Items[0].Items)
+		return "", fmt.Errorf("story not found in reel")
 	}
 
 	// Handle story refresh (type 2: has StoryMediaID but not StoryReelID)
