@@ -117,6 +117,9 @@ func DryRunOnBind(bundle *bloks.BloksBundle) (results []map[string]any) {
 			entry["runs"] = runs
 		case nil:
 			entry["on_bind"] = "none"
+		case *bloks.BloksTreeLiteral:
+			entry["on_bind"] = "literal"
+			entry["literal"] = describeTreeLiteral(content, payload)
 		default:
 			entry["on_bind"] = fmt.Sprintf("%T", content)
 		}
@@ -130,4 +133,41 @@ func attrContent(node *bloks.BloksTreeNode) bloks.BloksTreeNodeContent {
 		return nil
 	}
 	return node.BloksTreeNodeContent
+}
+
+func describeTreeLiteral(lit *bloks.BloksTreeLiteral, payload *bloks.BloksPayload) map[string]any {
+	out := map[string]any{"type": fmt.Sprintf("%T", lit.BloksJavaScriptValue)}
+	str, ok := lit.BloksJavaScriptValue.(string)
+	if !ok {
+		if arr, ok := lit.BloksJavaScriptValue.([]any); ok {
+			out["array_len"] = len(arr)
+			var kinds []string
+			for _, el := range arr {
+				if len(kinds) == 6 {
+					break
+				}
+				if s, ok := el.(string); ok {
+					kinds = append(kinds, fmt.Sprintf("string:%d:script=%t", len(s), strings.HasPrefix(s, "\t") || strings.HasPrefix(s, "(")))
+				} else {
+					kinds = append(kinds, fmt.Sprintf("%T", el))
+				}
+			}
+			out["array_kinds"] = kinds
+		}
+		return out
+	}
+	out["len"] = len(str)
+	out["has_space"] = strings.Contains(str, " ")
+	_, out["is_script_id"] = payload.Scripts[bloks.BloksScriptID(str)]
+	for _, v := range payload.Variables {
+		if string(v.ID) == str {
+			out["is_variable_id"] = true
+		}
+	}
+	for _, v := range payload.Values {
+		if string(v.ID) == str {
+			out["is_value_id"] = true
+		}
+	}
+	return out
 }
