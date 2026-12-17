@@ -124,12 +124,29 @@ func (s *nativeMailboxState) getCursor() (cursor, sentinel string) {
 	return s.cursor, s.sentinel
 }
 
-func (s *nativeMailboxState) setCursor(cursor, sentinel string) {
+func (s *nativeMailboxState) setCursor(cursor, sentinel string) (*NativeMailboxCursorEvent, bool) {
 	s.cursorLock.Lock()
 	defer s.cursorLock.Unlock()
+	changed := s.cursor != cursor || (sentinel != "" && s.sentinel != sentinel)
 	s.cursor = cursor
 	if sentinel != "" {
 		s.sentinel = sentinel
+	}
+	return &NativeMailboxCursorEvent{Cursor: s.cursor, Sentinel: s.sentinel}, changed
+}
+
+type NativeMailboxCursorEvent struct {
+	Cursor   string
+	Sentinel string
+}
+
+func (c *Client) SetNativeMailboxCursor(cursor, sentinel string) {
+	c.nativeMailbox.setCursor(cursor, sentinel)
+}
+
+func (conn *nativeMailboxConn) setCursor(ctx context.Context, cursor, sentinel string) {
+	if evt, changed := conn.c.nativeMailbox.setCursor(cursor, sentinel); changed {
+		conn.c.HandleEvent(ctx, evt)
 	}
 }
 
@@ -299,9 +316,11 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 			log.Warn().Err(err).Msg("Native mailbox stream unauthorized, falling back to mailbox resnapshots")
 			return
 		}
-		if time.Since(start) > nativeMailboxStableAfter {
+		stable := time.Since(start) > nativeMailboxStableAfter
+		if stable {
 			backoff = 0
-		} else {
+		}
+		if !stable || errors.Is(err, dgw.ErrDrainFrame) {
 			backoff = min(max(backoff*2, 5*time.Second), nativeMailboxMaxBackoff)
 		}
 		log.Warn().Err(err).Dur("reconnect_in", backoff).Msg("Native mailbox stream disconnected")
@@ -436,13 +455,13 @@ func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fat
 		if err != nil {
 			return false, err
 		}
-		state.setCursor(cursor, sentinel)
+		conn.setCursor(ctx, cursor, sentinel)
 	}
 	var frames atomic.Int64
 	liveStep := newNativeMailboxStep("live")
 	liveStep.onClose = func() {
 		if frames.Load() == 0 {
-			state.setCursor("", "")
+			conn.setCursor(ctx, "", "")
 		}
 		fatalError(errors.New("native mailbox live stream closed"))
 	}
@@ -460,11 +479,11 @@ func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fat
 		if push.NextCursor == "" {
 			return nil
 		} else if n == 1 && push.NextCursor == sentinel {
-			state.setCursor("", "")
+			conn.setCursor(ctx, "", "")
 			fatalError(errors.New("native mailbox cursor was rejected"))
 			return nil
 		}
-		state.setCursor(push.NextCursor, "")
+		conn.setCursor(ctx, push.NextCursor, "")
 		return nil
 	})
 	if err != nil {
