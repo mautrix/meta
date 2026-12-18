@@ -47,6 +47,7 @@ type LSTable struct {
 	LSCheckAuthoritativeMessageExists                []*LSCheckAuthoritativeMessageExists                `json:",omitempty"`
 	LSMoveThreadToInboxAndUpdateParent               []*LSMoveThreadToInboxAndUpdateParent               `json:",omitempty"`
 	LSUpdateThreadSnippet                            []*LSUpdateThreadSnippet                            `json:",omitempty"`
+	LSUpdateThreadCustomEmoji                        []*LSUpdateThreadCustomEmoji                        `json:",omitempty"`
 	LSVerifyThreadExists                             []*LSVerifyThreadExists                             `json:",omitempty"`
 	LSBumpThread                                     []*LSBumpThread                                     `json:",omitempty"`
 	LSUpdateParticipantLastMessageSendTimestamp      []*LSUpdateParticipantLastMessageSendTimestamp      `json:",omitempty"`
@@ -294,6 +295,7 @@ var SPTable = map[string]string{
 	"checkAuthoritativeMessageExists":                "LSCheckAuthoritativeMessageExists",
 	"moveThreadToInboxAndUpdateParent":               "LSMoveThreadToInboxAndUpdateParent",
 	"updateThreadSnippet":                            "LSUpdateThreadSnippet",
+	"updateThreadCustomEmoji":                        "LSUpdateThreadCustomEmoji",
 	"setMessageDisplayedContentTypes":                "LSSetMessageDisplayedContentTypes",
 	"verifyThreadExists":                             "LSVerifyThreadExists",
 	"updateReadReceipt":                              "LSUpdateReadReceipt",
