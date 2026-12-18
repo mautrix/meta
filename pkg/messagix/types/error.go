@@ -1,6 +1,8 @@
 package types
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,12 +12,26 @@ import (
 )
 
 type ErrorResponse struct {
-	ErrorCode        int    `json:"error,omitempty"`
-	ErrorSummary     string `json:"errorSummary,omitempty"`
-	ErrorDescription string `json:"errorDescription,omitempty"`
-	RedirectTo       string `json:"redirectTo,omitempty"`
+	ErrorCode        int          `json:"error,omitempty"`
+	ErrorSummary     string       `json:"errorSummary,omitempty"`
+	ErrorDescription StringOrHTML `json:"errorDescription,omitempty"`
+	RedirectTo       string       `json:"redirectTo,omitempty"`
 
 	Errors []*GraphQLError `json:"errors,omitempty"`
+}
+
+type StringOrHTML string
+
+func (soh *StringOrHTML) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == jsontext.KindBeginObject {
+		var html struct {
+			HTML string `json:"__html"`
+		}
+		err := json.UnmarshalDecode(dec, &html)
+		*soh = StringOrHTML(html.HTML)
+		return err
+	}
+	return json.UnmarshalDecode(dec, (*string)(soh))
 }
 
 type GraphQLError struct {
@@ -79,7 +95,7 @@ func (er *ErrorResponse) WrapGQLErrors() error {
 
 func (er *ErrorResponse) HumanError() string {
 	if er.ErrorDescription != "" {
-		return er.ErrorDescription
+		return string(er.ErrorDescription)
 	}
 	return er.ErrorSummary
 }

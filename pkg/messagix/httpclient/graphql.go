@@ -290,7 +290,7 @@ func (c *HTTPClient) MakeLSRequest(ctx context.Context, variables *graphql.LSPla
 	}
 	if graphQLData.ErrorCode != 0 {
 		c.log.Warn().
-			Str("error_description", graphQLData.ErrorDescription).
+			Str("error_description", string(graphQLData.ErrorDescription)).
 			Str("error_summary", graphQLData.ErrorSummary).
 			Int("error_code", graphQLData.ErrorCode).
 			Msg("GraphQL error in lightspeed request")
