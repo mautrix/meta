@@ -117,7 +117,7 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "useIGDirectAcceptMessageRequestMutation",
 	},
 	"PolarisDirectMessageRequestQuery": {
-		DocID:        "27512223021750545",
+		DocID:        "29332705666391623",
 		FriendlyName: "PolarisDirectMessageRequestQuery",
 	},
 	"IGDirectUpdateThreadImageMutation": {

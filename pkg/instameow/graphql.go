@@ -115,6 +115,14 @@ func (c *Client) GetMailbox(ctx context.Context) (*slidetypes.MailboxResponse, e
 	)
 }
 
+func (c *Client) GetMessageRequests(ctx context.Context, newerThanTimestampMS int64) (*slidetypes.MailboxResponse, error) {
+	return makeGraphQLRequest[*slidetypes.MailboxResponse](
+		ctx, c, "PolarisDirectMessageRequestQuery",
+		slidetypes.MakeMessageRequestsRequest(c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID, newerThanTimestampMS),
+		true,
+	)
+}
+
 func (c *Client) PaginateMailbox(ctx context.Context, req *slidetypes.PaginateMailboxRequest) (*slidetypes.PaginateMailboxResponse, error) {
 	return makeGraphQLRequest[*slidetypes.PaginateMailboxResponse](ctx, c, "IGDThreadListOffMsysPaginationQuery", req, true)
 }
