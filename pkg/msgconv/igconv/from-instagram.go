@@ -176,6 +176,7 @@ func (mc *MessageConverter) ToMatrix(
 				cm.Parts = append(cm.Parts, textPart)
 			}
 		} else {
+			zerolog.Ctx(ctx).Debug().Any("unsupported_content", content).Msg("Converting unsupported Instagram XMA")
 			unrecognizedPart := mc.wrapUnsupportedContent(content)
 			unrecognizedPart.DontBridge = xmaLooksLikeWhatsAppButton(content.XMA)
 			cm.Parts = append(cm.Parts, unrecognizedPart)
@@ -186,6 +187,7 @@ func (mc *MessageConverter) ToMatrix(
 	case *slidetypes.MessageContentAISearchResponse:
 		cm.Parts = append(cm.Parts, mc.wrapText(ctx, content.MessageTextBody, nil))
 	case slidetypes.MessageContentUnknown:
+		zerolog.Ctx(ctx).Debug().Any("unsupported_content", content).Msg("Converting unknown Instagram content type")
 		cm.Parts = append(cm.Parts, mc.wrapUnsupportedContent(content))
 	default:
 		// This shouldn't happen since all the structs are defined in our code
