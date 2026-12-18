@@ -87,7 +87,9 @@ func (mc *MessageConverter) ToMatrix(
 	}
 	switch content := msg.Content.Content.(type) {
 	case *slidetypes.MessageContentText:
-		cm.Parts = append(cm.Parts, mc.wrapText(ctx, content.TextBody, msg.Mentions))
+		textPart := mc.wrapText(ctx, content.TextBody, msg.Mentions)
+		appendButtonsToText(textPart, mc.recoverTextQuickReplies(ctx, msg, content.Unrecognized))
+		cm.Parts = append(cm.Parts, textPart)
 	case *slidetypes.MessageContentPoll:
 		cm.Parts = append(cm.Parts, convertPollStart(msg, content))
 	case *slidetypes.MessageContentAdminText:
@@ -167,8 +169,9 @@ func (mc *MessageConverter) ToMatrix(
 					part.Content.FormattedBody,
 				)
 			}
+			appendButtonsToText(part, mc.recoverTextQuickReplies(ctx, msg, content.Unrecognized))
 			cm.Parts = append(cm.Parts, part)
-		} else if xmaPart := mc.wrapXMA(ctx, content.XMA); xmaPart != nil {
+		} else if xmaPart := mc.wrapXMA(ctx, content.XMA, msg); xmaPart != nil {
 			cm.Parts = append(cm.Parts, xmaPart)
 			if content.XMATextBody != "" {
 				textPart := mc.wrapText(ctx, content.XMATextBody, msg.Mentions)

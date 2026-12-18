@@ -58,9 +58,13 @@ func (c *Client) SetTyping(ctx context.Context, threadID string, typing bool) er
 	if err != nil {
 		return fmt.Errorf("failed to marshal indicate activity request: %w", err)
 	}
+	return c.publishMQTTBypass(ctx, marshaledReq)
+}
+
+func (c *Client) publishMQTTBypass(ctx context.Context, body []byte) error {
 	payload, err := thrift.Marshal(&mqttbypass.RequestPayload{
 		PublishRequest: &mqttbypass.PublishRequest{
-			Payload:   marshaledReq,
+			Payload:   body,
 			MqttTopic: "/ig_send_message",
 		},
 	})

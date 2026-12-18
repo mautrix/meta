@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -61,7 +62,23 @@ func (mc *MessageConverter) wrapXMAPreviewImage(ctx context.Context, xma *slidet
 	})
 }
 
-func (mc *MessageConverter) wrapXMACaption(ctx context.Context, xma *slidetypes.XMAContent) *event.MessageEventContent {
+func (mc *MessageConverter) wrapXMACaption(ctx context.Context, xma *slidetypes.XMAContent, buttons Buttons) *event.MessageEventContent {
+	if _, err := url.Parse(xma.TargetURL); err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Str("url", xma.TargetURL).Msg("Failed to parse XMA target URL")
+	}
+	captionHTML := CaptionHTML(xma, buttons)
+	if captionHTML == "" {
+		return nil
+	}
+	return ptr.Ptr(format.HTMLToContent(captionHTML))
+}
+
+// CaptionHTML builds the formatted caption of an XMA card: eyebrow, title, subtitle, body, target
+// link and then the CTA buttons block. It returns "" if the card has no caption text or link.
+func CaptionHTML(xma *slidetypes.XMAContent, buttons Buttons) string {
+	if xma == nil {
+		return ""
+	}
 	var captionHTML string
 	if xma.EyebrowText != "" {
 		captionHTML += fmt.Sprintf("<blockquote>%s</blockquote>", html.EscapeString(xma.EyebrowText))
@@ -79,23 +96,18 @@ func (mc *MessageConverter) wrapXMACaption(ctx context.Context, xma *slidetypes.
 	if xma.CaptionBodyText != "" {
 		captionHTML += fmt.Sprintf("<p>%s</p>", event.TextToHTML(xma.CaptionBodyText))
 	}
-
-	targetURL, err := url.Parse(xma.TargetURL)
-	if err == nil {
+	if targetURL, err := url.Parse(xma.TargetURL); err == nil {
 		targetURL = unwrapLinkShim(targetURL)
-	}
-	if err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Str("url", xma.TargetURL).Msg("Failed to parse XMA target URL")
-	} else if targetURL.String() != "" {
-		fullTargetURL := targetURL.String()
-		targetURL.RawQuery = ""
-		captionHTML += fmt.Sprintf(`<p><a href="%s">%s</a></p>`, html.EscapeString(fullTargetURL), html.EscapeString(targetURL.String()))
+		if targetURL.String() != "" {
+			fullTargetURL := targetURL.String()
+			targetURL.RawQuery = ""
+			captionHTML += fmt.Sprintf(`<p><a href="%s">%s</a></p>`, html.EscapeString(fullTargetURL), html.EscapeString(targetURL.String()))
+		}
 	}
 	if captionHTML == "" {
-		return nil
+		return ""
 	}
-	captionHTML += xmaCTAButtonsHTML(xma.CTAButtons)
-	return ptr.Ptr(format.HTMLToContent(captionHTML))
+	return captionHTML + xmaCTAButtonsHTML(xma.CTAButtons, buttons.Postbacks, buttons.QuickReplies)
 }
 
 func unwrapLinkShim(u *url.URL) *url.URL {
@@ -107,8 +119,17 @@ func unwrapLinkShim(u *url.URL) *url.URL {
 	return u
 }
 
-func xmaCTAButtonsHTML(ctas []*slidetypes.CTAButton) string {
-	var links, buttons []string
+// PostbackTapCommand is the bridge command that sends a recovered postback or quick reply.
+const PostbackTapCommand = "!ig tap"
+
+const appFallbackSnippet = "Use the Instagram app to click buttons"
+
+// xmaCTAButtonsHTML renders http(s) CTAs as links. Recovered postbacks and quick replies
+// become a numbered list for PostbackTapCommand. Titles whose payload was not recovered
+// keep the Instagram app fallback.
+func xmaCTAButtonsHTML(ctas []*slidetypes.CTAButton, postbacks, quickReplies []*metaid.PostbackButton) string {
+	tap := metaid.TapButtons(postbacks, quickReplies)
+	var links, unrecovered []string
 	for _, cta := range ctas {
 		if cta == nil || cta.Title == "" {
 			continue
@@ -119,32 +140,52 @@ func xmaCTAButtonsHTML(ctas []*slidetypes.CTAButton) string {
 		}
 		if err == nil && (actionURL.Scheme == "https" || actionURL.Scheme == "http") {
 			links = append(links, fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(actionURL.String()), html.EscapeString(cta.Title)))
-		} else {
-			buttons = append(buttons, html.EscapeString(cta.Title))
+			continue
+		}
+		if !slices.ContainsFunc(tap, func(b *metaid.PostbackButton) bool { return b != nil && b.Title == cta.Title }) {
+			unrecovered = append(unrecovered, html.EscapeString(cta.Title))
 		}
 	}
-	var out string
+	var out strings.Builder
 	if len(links) > 0 {
-		out += fmt.Sprintf("<p>%s</p>", strings.Join(links, " - "))
+		fmt.Fprintf(&out, "<p>%s</p>", strings.Join(links, " - "))
 	}
-	if len(buttons) > 0 {
-		out += fmt.Sprintf("<p>%s<br>Use the Instagram app to click buttons</p>", strings.Join(buttons, " - "))
+	if len(tap) > 0 {
+		out.WriteString("<ol>")
+		for _, button := range tap {
+			if button == nil || button.Title == "" {
+				continue
+			}
+			fmt.Fprintf(&out, "<li>%s</li>", html.EscapeString(button.Title))
+		}
+		out.WriteString("</ol>")
+		fmt.Fprintf(&out, "<p>Tap a button with <code>%s</code></p>", html.EscapeString(PostbackTapCommand))
 	}
-	return out
+	if len(unrecovered) > 0 {
+		fmt.Fprintf(&out, "<p>%s<br>%s</p>", strings.Join(unrecovered, " - "), appFallbackSnippet)
+	}
+	return out.String()
 }
 
 func xmaLooksLikeWhatsAppButton(xma *slidetypes.XMAContent) bool {
 	return xma != nil && len(xma.CTAButtons) == 1 && strings.HasPrefix(xma.CTAButtons[0].ActionURL, "https://api.whatsapp.com/send")
 }
 
-func (mc *MessageConverter) wrapXMA(ctx context.Context, xma *slidetypes.XMAContent) *bridgev2.ConvertedMessagePart {
+func (mc *MessageConverter) wrapXMA(ctx context.Context, xma *slidetypes.XMAContent, msg *slidetypes.Message) *bridgev2.ConvertedMessagePart {
 	if xma == nil {
 		return nil
 	}
+	buttons := mc.recoverButtons(ctx, xma, msg)
+	part := mc.wrapXMAWithButtons(ctx, xma, buttons)
+	attachButtons(part, buttons)
+	return part
+}
+
+func (mc *MessageConverter) wrapXMAWithButtons(ctx context.Context, xma *slidetypes.XMAContent, buttons Buttons) *bridgev2.ConvertedMessagePart {
 	previewPart := mc.wrapXMAPreviewImage(ctx, xma)
-	captionPart := mc.wrapXMACaption(ctx, xma)
-	if previewPart != nil && captionPart == nil {
-		if buttonsHTML := xmaCTAButtonsHTML(xma.CTAButtons); buttonsHTML != "" {
+	captionPart := mc.wrapXMACaption(ctx, xma, buttons)
+	if captionPart == nil {
+		if buttonsHTML := xmaCTAButtonsHTML(xma.CTAButtons, buttons.Postbacks, buttons.QuickReplies); buttonsHTML != "" {
 			captionPart = ptr.Ptr(format.HTMLToContent(buttonsHTML))
 		}
 	}
