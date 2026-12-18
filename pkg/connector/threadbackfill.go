@@ -6,10 +6,11 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
-func (m *MetaClient) StartThreadBackfill(ctx context.Context) error {
+func (m *MetaClient) StartThreadBackfill(ctx context.Context, cli *messagix.Client) error {
 	if m.Main.Config.ThreadBackfill.BatchCount == 0 {
 		return nil
 	}
@@ -21,27 +22,27 @@ func (m *MetaClient) StartThreadBackfill(ctx context.Context) error {
 		log.Debug().Msg("Thread backfill already completed, skipping")
 	} else {
 		log.Info().Msg("Starting thread backfill")
-		if err := m.runThreadBackfill(ctx); err != nil {
+		if err := m.runThreadBackfill(ctx, cli); err != nil {
 			return err
 		}
 	}
 
 	if !m.LoginMeta.E2EEBackfillCompleted {
 		log.Info().Msg("Starting E2EE thread backfill")
-		return m.runE2EEThreadBackfill(ctx)
+		return m.runE2EEThreadBackfill(ctx, cli)
 	}
 	return nil
 }
 
-func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context) error {
+func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context, cli *messagix.Client) error {
 	const syncGroup = 95
 	log := zerolog.Ctx(ctx)
-	if err := m.Client.WaitForInitialThreadRange(ctx, syncGroup); err != nil {
+	if err := cli.WaitForInitialThreadRange(ctx, syncGroup); err != nil {
 		return err
 	}
 	batchCount := 0
 	for {
-		keyStore := m.Client.GetSyncGroupKeyStore(syncGroup)
+		keyStore := cli.GetSyncGroupKeyStore(syncGroup)
 		if keyStore == nil || !keyStore.HasMoreBefore {
 			log.Info().Int("batches_processed", batchCount).Msg("E2EE thread backfill complete")
 			break
@@ -50,15 +51,15 @@ func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context) error {
 			break
 		}
 		prevMinThreadKey := keyStore.MinThreadKey
-		gen := m.Client.ThreadRangeGeneration(syncGroup)
-		_, tbl, err := m.Client.FetchMoreThreads(ctx, syncGroup)
+		gen := cli.ThreadRangeGeneration(syncGroup)
+		_, tbl, err := cli.FetchMoreThreads(ctx, syncGroup)
 		if err != nil {
 			log.Err(err).Msg("Failed to fetch more E2EE threads")
 			return err
 		} else if tbl != nil {
 			m.parseAndQueueTable(ctx, tbl, false)
 		}
-		if err = m.Client.WaitForThreadRange(ctx, syncGroup, gen); err != nil {
+		if err = cli.WaitForThreadRange(ctx, syncGroup, gen); err != nil {
 			return err
 		}
 		batchCount++
@@ -84,7 +85,7 @@ func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context) error {
 	return nil
 }
 
-func (m *MetaClient) runThreadBackfill(ctx context.Context) error {
+func (m *MetaClient) runThreadBackfill(ctx context.Context, cli *messagix.Client) error {
 	log := zerolog.Ctx(ctx)
 	delay := m.Main.Config.ThreadBackfill.BatchDelay
 	batchLimit := m.Main.Config.ThreadBackfill.BatchCount
@@ -97,7 +98,7 @@ func (m *MetaClient) runThreadBackfill(ctx context.Context) error {
 		}
 
 		// Fetch next batch of threads, TODO: other SyncGroups?
-		keyStore, tbl, err := m.Client.FetchMoreThreads(ctx, 1) // SyncGroup 1
+		keyStore, tbl, err := cli.FetchMoreThreads(ctx, 1) // SyncGroup 1
 		if err != nil {
 			log.Err(err).Msg("Failed to fetch more threads")
 			return err
