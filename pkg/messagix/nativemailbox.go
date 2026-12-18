@@ -150,6 +150,12 @@ func (s *nativeMailboxState) holdGeneration() uint64 {
 	return s.holdGen
 }
 
+func (s *nativeMailboxState) cursorHeld() bool {
+	s.cursorLock.Lock()
+	defer s.cursorLock.Unlock()
+	return s.held
+}
+
 func (s *nativeMailboxState) releaseCursor(gen uint64) (*NativeMailboxCursorEvent, bool) {
 	s.cursorLock.Lock()
 	defer s.cursorLock.Unlock()

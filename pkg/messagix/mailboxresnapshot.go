@@ -170,6 +170,9 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 	if err != nil {
 		if ctx.Err() == nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to resync mailbox")
+			if c.nativeMailbox.cursorHeld() {
+				c.scheduleMailboxResnapshot(ctx)
+			}
 		}
 	} else if evt, ok := c.nativeMailbox.releaseCursor(holdGen); ok {
 		c.HandleEvent(ctx, evt)
