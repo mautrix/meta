@@ -383,7 +383,7 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 		msg.SenderFBID = viewerFBID
 	}
 	if item.IsDisappearing {
-		msg.IGEphemeral = &slidetypes.DMSettings{Mode: 1, TTLSec: item.EphemeralDurationSec, ViewTTLSec: -1}
+		msg.IGEphemeral = &slidetypes.DMSettings{Mode: true, TTLSec: item.EphemeralDurationSec, ViewTTLSec: -1}
 		if item.EphemeralViewDurationSec != nil {
 			msg.IGEphemeral.ViewTTLSec = *item.EphemeralViewDurationSec
 		}

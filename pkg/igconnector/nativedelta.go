@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -34,6 +35,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
@@ -128,13 +130,9 @@ func (ic *IGClient) handleNativeOp(
 			}
 		}
 	case directtypes.PatchTargetDMSettings:
-		if op.Op == "replace" {
-			var update directtypes.Thread
-			if err := json.Unmarshal(op.Value, &update.DMSettings); err != nil {
-				return ignoreInvalidNativeOp(ctx, err)
-			}
+		if op.Op == "replace" || op.Op == "add" {
 			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
-				return ic.handleNativeThreadUpdate(ctx, thread, evt, &update)
+				return ic.handleNativeDMSettings(ctx, thread, op.Value)
 			}
 		}
 	case directtypes.PatchTargetSeen:
@@ -389,18 +387,38 @@ func (ic *IGClient) handleNativeReaction(
 	}), nil
 }
 
+func (ic *IGClient) handleNativeDMSettings(ctx context.Context, thread nativeThread, value json.RawMessage) (bridgev2.EventHandlingResult, error) {
+	var settings *slidetypes.DMSettings
+	if err := json.Unmarshal(value, &settings); err != nil {
+		return ignoreInvalidNativeOp(ctx, err)
+	} else if settings == nil {
+		return bridgev2.EventHandlingResultIgnored, nil
+	}
+	var sender bridgev2.EventSender
+	if actorPK, _ := strconv.ParseInt(string(settings.LastSetActorID), 10, 64); actorPK != 0 {
+		if fbid, err := ic.resolveNativeUser(ctx, actorPK); err != nil {
+			return bridgev2.EventHandlingResult{}, err
+		} else if fbid != 0 {
+			sender = ic.makeEventSender(fbid)
+		}
+	}
+	return ic.handleDisappearingSetting(thread.portalKey, sender, settings), nil
+}
+
 func (ic *IGClient) handleNativeSeen(ctx context.Context, thread nativeThread, userPK int64, value json.RawMessage) (bridgev2.EventHandlingResult, error) {
 	var seen struct {
 		CreatedAt                     jsontime.UnixMicro `json:"created_at"`
 		DisappearingMessagesSeenState struct {
-			CreatedAt jsontime.UnixMicro `json:"created_at"`
+			CreatedAt types.StringOrInt `json:"created_at"`
 		} `json:"disappearing_messages_seen_state"`
 	}
 	if err := json.Unmarshal(value, &seen); err != nil {
 		return ignoreInvalidNativeOp(ctx, err)
 	}
-	if seen.DisappearingMessagesSeenState.CreatedAt.After(seen.CreatedAt.Time) {
-		seen.CreatedAt = seen.DisappearingMessagesSeenState.CreatedAt
+	if seen.DisappearingMessagesSeenState.CreatedAt > 0 {
+		if dmTime := time.UnixMicro(int64(seen.DisappearingMessagesSeenState.CreatedAt)); dmTime.After(seen.CreatedAt.Time) {
+			seen.CreatedAt = jsontime.UMicro(dmTime)
+		}
 	}
 	if seen.CreatedAt.IsZero() {
 		zerolog.Ctx(ctx).Debug().Msg("Ignoring native seen marker without a timestamp")
@@ -434,19 +452,6 @@ func (ic *IGClient) handleNativeThreadUpdate(
 			return bridgev2.EventHandlingResultIgnored, nil
 		}
 		return ic.handleMuteThread(thread.portalKey, *update.Muted), nil
-	case slidetypes.NativeDeltaGenericMapMutation:
-		if update.DMSettings == nil {
-			return bridgev2.EventHandlingResultIgnored, nil
-		}
-		var sender bridgev2.EventSender
-		if actorPK, _ := update.DMSettings.LastSetActorID.Int64(); actorPK != 0 {
-			if fbid, err := ic.resolveNativeUser(ctx, actorPK); err != nil {
-				return bridgev2.EventHandlingResult{}, err
-			} else if fbid != 0 {
-				sender = ic.makeEventSender(fbid)
-			}
-		}
-		return ic.handleDisappearingSetting(thread.portalKey, sender, update.DMSettings), nil
 	case slidetypes.NativeDeltaNonPersisted:
 		if update.IsPin == nil {
 			return bridgev2.EventHandlingResultIgnored, nil

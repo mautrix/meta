@@ -63,6 +63,29 @@ func (son *StringOrNumber) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	return nil
 }
 
+type BoolOrInt bool
+
+func (boi *BoolOrInt) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return err
+	}
+	switch tok.Kind() {
+	case jsontext.KindTrue, jsontext.KindFalse:
+		*boi = BoolOrInt(tok.Bool())
+	case jsontext.KindNumber:
+		val, err := tok.Int()
+		if err != nil {
+			return err
+		}
+		*boi = val != 0
+	case jsontext.KindNull:
+	default:
+		return fmt.Errorf("unexpected %s for bool or int", tok.Kind())
+	}
+	return nil
+}
+
 type FileMetadata struct {
 	FileID       StringOrInt `json:"file_id,omitempty"`
 	AudioID      StringOrInt `json:"audio_id,omitempty"`

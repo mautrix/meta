@@ -278,10 +278,6 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 		members.OtherUserID = metaid.MakeUserID(info.ThreadKey)
 		members.MemberMap = makeNoteToSelfMembers(members.OtherUserID, viewerInfo)
 	}
-	var disappear *database.DisappearingSetting
-	if info.DMSettings != nil {
-		disappear = ptr.Ptr(igconv.DisappearingSetting(info.DMSettings))
-	}
 	var blocked *bool
 	if roomType == database.RoomTypeDM && len(info.Users) == 1 {
 		blocked = info.Users[0].FriendshipStatus.Blocking
@@ -292,7 +288,6 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 		Avatar:      avatar,
 		Members:     members,
 		Type:        &roomType,
-		Disappear:   disappear,
 		UserLocal: &bridgev2.UserLocalPortalInfo{
 			MutedUntil: mutedUntil,
 			Tag:        tag,
@@ -328,21 +323,43 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 						Msg("Failed to save FBID for IG chat")
 				}
 			}
-			return updateDMSettings(meta, info.DMSettings) || changed
+			return applyDMSettings(ctx, portal, info.DMSettings, bridgev2.UpdateDisappearingSettingOpts{
+				ExcludeFromTimeline: true,
+			}, false) || changed
 		},
 	}
 }
 
-func updateDMSettings(meta *metaid.PortalMetadata, settings *slidetypes.DMSettings) bool {
+func applyDMSettings(
+	ctx context.Context,
+	portal *bridgev2.Portal,
+	settings *slidetypes.DMSettings,
+	opts bridgev2.UpdateDisappearingSettingOpts,
+	fromDelta bool,
+) bool {
 	if settings == nil {
 		return false
 	}
-	stored := slidetypes.DMSettings{Mode: settings.Mode, TTLSec: settings.TTLSec, ViewTTLSec: settings.ViewTTLSec}
-	if meta.IGDMSettings != nil && *meta.IGDMSettings == stored {
+	meta := portal.Metadata.(*metaid.PortalMetadata)
+	ts := int64(settings.LastSetTimestampMS)
+	if ts > 0 && ts < meta.EphemeralSettingTimestamp {
 		return false
 	}
-	meta.IGDMSettings = &stored
-	return true
+	var stored *slidetypes.DMSettings
+	if settings.Mode {
+		stored = &slidetypes.DMSettings{Mode: settings.Mode, TTLSec: settings.TTLSec, ViewTTLSec: settings.ViewTTLSec}
+	}
+	metaChanged := (meta.IGDMSettings == nil) != (stored == nil) ||
+		(stored != nil && *meta.IGDMSettings != *stored)
+	if metaChanged {
+		meta.IGDMSettings = stored
+	}
+	if ts > meta.EphemeralSettingTimestamp && (metaChanged || stored != nil || fromDelta) {
+		meta.EphemeralSettingTimestamp = ts
+		metaChanged = true
+	}
+	disappearChanged := portal.UpdateDisappearingSetting(ctx, igconv.DisappearingSetting(settings), opts)
+	return metaChanged || disappearChanged
 }
 
 func makeNoteToSelfMembers(otherUserID networkid.UserID, info *bridgev2.UserInfo) map[networkid.UserID]bridgev2.ChatMember {

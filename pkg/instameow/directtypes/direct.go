@@ -131,7 +131,10 @@ type Thread struct {
 	Nicknames          []slidetypes.Nickname  `json:"nicknames"`
 	ThreadImage        *Media                 `json:"thread_image"`
 	LastSeenAt         map[string]*struct {
-		CreatedAt jsontime.UnixMicroString `json:"created_at"`
+		CreatedAt                     jsontime.UnixMicroString `json:"created_at"`
+		DisappearingMessagesSeenState *struct {
+			CreatedAt types.StringOrInt `json:"created_at"`
+		} `json:"disappearing_messages_seen_state"`
 	} `json:"last_seen_at"`
 	Items        []*Item `json:"items"`
 	HasOlder     bool    `json:"has_older"`
@@ -218,9 +221,15 @@ func (thread *Thread) ToSlideInfo(viewer *User) *slidetypes.ThreadInfo {
 	for pk, seen := range thread.LastSeenAt {
 		userPK, _ := strconv.ParseInt(pk, 10, 64)
 		if fbid := fbids[userPK]; fbid != 0 && seen != nil {
+			createdAt := seen.CreatedAt.Time
+			if dm := seen.DisappearingMessagesSeenState; dm != nil && dm.CreatedAt > 0 {
+				if dmTime := time.UnixMicro(int64(dm.CreatedAt)); dmTime.After(createdAt) {
+					createdAt = dmTime
+				}
+			}
 			info.SlideReadReceipts = append(info.SlideReadReceipts, slidetypes.ReadReceipt{
 				ParticipantFBID:      fbid,
-				WatermarkTimestampMS: jsontime.UnixMilliString{Time: seen.CreatedAt.Truncate(time.Millisecond)},
+				WatermarkTimestampMS: jsontime.UnixMilliString{Time: createdAt.Truncate(time.Millisecond)},
 			})
 		}
 	}

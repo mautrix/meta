@@ -206,31 +206,34 @@ func (mc *MessageConverter) ToMatrix(
 			partMeta.IGItemID = msg.IGItemID
 			partMeta.IGClientContext = msg.OfflineThreadingID
 			partMeta.IGItemType = msg.IGItemType
+			partMeta.IGDisappearing = msg.IGEphemeral != nil
 		}
 	}
 	return cm
 }
 
 func DisappearingSetting(settings *slidetypes.DMSettings) database.DisappearingSetting {
-	if settings == nil || settings.Mode == 0 {
+	if settings == nil || !settings.Mode {
 		return database.DisappearingSetting{}
 	}
 	switch {
 	case settings.ViewTTLSec > 0:
 		return database.DisappearingSetting{
-			Type:  event.DisappearingTypeAfterRead,
+			Type:  event.DisappearingTypeAfterReadByRecipient,
 			Timer: time.Duration(settings.ViewTTLSec) * time.Second,
 		}
 	case settings.ViewTTLSec == 0:
 		return database.DisappearingSetting{
-			Type:  event.DisappearingTypeAfterRead,
+			Type:  event.DisappearingTypeAfterReadByRecipient,
 			Timer: 5 * time.Minute,
 		}
-	default:
+	case settings.TTLSec > 0:
 		return database.DisappearingSetting{
 			Type:  event.DisappearingTypeAfterSend,
 			Timer: time.Duration(settings.TTLSec) * time.Second,
-		}.Normalize()
+		}
+	default:
+		return database.DisappearingSetting{}
 	}
 }
 

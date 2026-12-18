@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -806,18 +805,23 @@ func (ic *IGClient) handleMuteThread(portalKey networkid.PortalKey, isMuted bool
 func (ic *IGClient) handleDisappearingSetting(
 	portalKey networkid.PortalKey, sender bridgev2.EventSender, settings *slidetypes.DMSettings,
 ) bridgev2.EventHandlingResult {
+	ts := settings.LastSetTime()
 	return ic.UserLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
 		EventMeta: simplevent.EventMeta{
 			Type:      bridgev2.RemoteEventChatInfoChange,
 			PortalKey: portalKey,
 			Sender:    sender,
-			Timestamp: settings.LastSetTimestampMS.Time,
+			Timestamp: ts,
 		},
 		ChatInfoChange: &bridgev2.ChatInfoChange{
 			ChatInfo: &bridgev2.ChatInfo{
-				Disappear: ptr.Ptr(igconv.DisappearingSetting(settings)),
 				ExtraUpdates: func(ctx context.Context, portal *bridgev2.Portal) bool {
-					return updateDMSettings(portal.Metadata.(*metaid.PortalMetadata), settings)
+					intent, _ := portal.GetIntentFor(ctx, sender, ic.UserLogin, bridgev2.RemoteEventChatInfoChange)
+					return applyDMSettings(ctx, portal, settings, bridgev2.UpdateDisappearingSettingOpts{
+						Sender:     intent,
+						Timestamp:  ts,
+						SendNotice: true,
+					}, true)
 				},
 			},
 		},

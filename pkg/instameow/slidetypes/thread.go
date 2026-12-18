@@ -18,8 +18,11 @@ package slidetypes
 
 import (
 	"encoding/json"
+	"time"
 
 	"go.mau.fi/util/jsontime"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
 type WrappedThreadInfo = AsThread[ThreadInfo]
@@ -85,11 +88,18 @@ type ThreadInfo struct {
 }
 
 type DMSettings struct {
-	Mode               int                `json:"mode"`
-	TTLSec             int                `json:"ttl_sec"`
-	ViewTTLSec         int                `json:"view_ttl_sec"`
-	LastSetActorID     json.Number        `json:"last_set_actor_id,omitempty"`
-	LastSetTimestampMS jsontime.UnixMilli `json:"last_set_timestamp_ms,omitzero"`
+	Mode               types.BoolOrInt      `json:"mode"`
+	TTLSec             int                  `json:"ttl_sec"`
+	ViewTTLSec         int                  `json:"view_ttl_sec"`
+	LastSetActorID     types.StringOrNumber `json:"last_set_actor_id,omitempty"`
+	LastSetTimestampMS types.StringOrInt    `json:"last_set_timestamp_ms,omitempty"`
+}
+
+func (s *DMSettings) LastSetTime() time.Time {
+	if s == nil || s.LastSetTimestampMS <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(int64(s.LastSetTimestampMS))
 }
 
 func (s *DMSettings) UnmarshalJSON(data []byte) error {

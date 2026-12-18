@@ -23,6 +23,7 @@ type MessageMetadata struct {
 	IGItemID        string `json:"ig_item_id,omitempty"`
 	IGClientContext string `json:"ig_client_context,omitempty"`
 	IGItemType      string `json:"ig_item_type,omitempty"`
+	IGDisappearing  bool   `json:"ig_disappearing,omitzero"`
 	ViewLimit       int    `json:"view_limit,omitzero"`
 	EditTimestamp   int64  `json:"edit_timestamp,omitempty"`
 	// Default direct media meta. Used for blob media, whatsapp media and old XMA media

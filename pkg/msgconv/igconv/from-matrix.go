@@ -150,15 +150,18 @@ func (mc *MessageConverter) ToInstagram(
 					}
 				}
 				isVoice := content.MsgType == event.MsgAudio && content.MSC3245Voice != nil
+				isFile := content.MsgType == event.MsgFile || (content.MsgType == event.MsgAudio && !isVoice)
 				req := &directtypes.SendMediaRequest{
 					ThreadID:      meta.IGThreadID,
 					ClientContext: strconv.FormatInt(otid, 10),
 					Data:          data,
 					MimeType:      mimeType,
 					FileName:      content.GetFileName(),
-					IsFile:        content.MsgType == event.MsgFile || (content.MsgType == event.MsgAudio && !isVoice),
+					IsFile:        isFile,
 					IsVoice:       isVoice,
-					Ephemeral:     meta.IGDMSettings,
+				}
+				if !isFile {
+					req.Ephemeral = meta.IGDMSettings
 				}
 				if isVoice {
 					waveform := mediadl.VoiceWaveform(content)

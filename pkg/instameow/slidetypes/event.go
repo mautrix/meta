@@ -205,12 +205,11 @@ type Delta struct {
 }
 
 const (
-	NativeDeltaMarkThreadUnread   = "deltaIGMarkThreadUnread"
-	NativeDeltaThreadName         = "deltaThreadName"
-	NativeDeltaThreadMute         = "deltaThreadMuteSettings"
-	NativeDeltaNonPersisted       = "deltaNonPersistedPayload"
-	NativeDeltaGenericMapMutation = "deltaGenericMapMutation"
-	NativeDeltaNoOp               = "deltaNoOp"
+	NativeDeltaMarkThreadUnread = "deltaIGMarkThreadUnread"
+	NativeDeltaThreadName       = "deltaThreadName"
+	NativeDeltaThreadMute       = "deltaThreadMuteSettings"
+	NativeDeltaNonPersisted     = "deltaNonPersistedPayload"
+	NativeDeltaNoOp             = "deltaNoOp"
 )
 
 type NativePatchEvent struct {
