@@ -24,6 +24,9 @@ type MetaConnector struct {
 
 	mediaEditCache     MediaEditCache
 	mediaEditCacheLock sync.RWMutex
+
+	historyOnCreateSlots     chan struct{}
+	historyOnCreateSlotsOnce sync.Once
 }
 
 var (
