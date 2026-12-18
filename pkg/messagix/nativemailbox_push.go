@@ -8,16 +8,19 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/datascript"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
+	"go.mau.fi/mautrix-meta/pkg/messagix/xmatemplate"
 )
 
 type nativeMailboxPush struct {
 	*datascript.Program
-	covered bool
+	complete bool
+	withheld bool
+	covered  bool
 }
 
 // dropped reports whether the push changed something the bridge didn't apply.
 func (push *nativeMailboxPush) dropped() bool {
-	return !push.Complete() && push.HasChanges()
+	return (!push.complete || push.withheld) && push.HasChanges()
 }
 
 func nativeMailboxNextCursor(payload []byte) (string, error) {
@@ -72,7 +75,7 @@ func (c *Client) handleNativeMailboxFrame(ctx context.Context, frame []byte) (*n
 
 func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte) (*nativeMailboxPush, error) {
 	if len(payload) == 0 {
-		return &nativeMailboxPush{Program: &datascript.Program{}, covered: true}, nil
+		return &nativeMailboxPush{Program: &datascript.Program{}, complete: true, covered: true}, nil
 	}
 	program, err := datascript.Parse(payload)
 	if err != nil {
@@ -80,8 +83,13 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 	}
 	push := &nativeMailboxPush{Program: program}
 	tbl, rows := push.Table()
-	complete := push.Complete()
-	push.covered = complete && !hasAdminMessage(tbl)
+	push.complete = push.Complete()
+	if held := xmatemplate.UnrenderableThreads(ctx, tbl); push.complete && len(held) > 0 {
+		filterTableThreads(tbl, held, false)
+		push.withheld = true
+		c.nativeMailbox.holdCursor()
+	}
+	push.covered = push.complete && !push.withheld && !hasAdminMessage(tbl)
 	c.nativeMailbox.notePush(push)
 	zerolog.Ctx(ctx).Debug().
 		Int("payload_bytes", len(payload)).
@@ -92,7 +100,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 		Ints64("unknown", push.Unknown).
 		Bool("covered", push.covered).
 		Msg("Received native mailbox push")
-	if complete && rows > 0 {
+	if push.complete && rows > 0 {
 		c.HandleEvent(ctx, tbl)
 	}
 	return push, nil
