@@ -563,6 +563,7 @@ func (c *HTTPClient) makeRequest(
 ) (*http.Response, []byte, error) {
 	var attempts int
 	var changedProxy bool
+	var rateLimitErr error
 	for {
 		attempts++
 		start := time.Now()
@@ -577,13 +578,17 @@ func (c *HTTPClient) makeRequest(
 				Int("status_code", resp.StatusCode).
 				Msg("Request successful")
 			return resp, respDat, nil
-		} else if errors.Is(err, ErrRateLimited) && !changedProxy && !isClientHTTP(resp, err) && c.changeProxyAfter(ctx, proxyAddr, "rate_limited") {
+		} else if errors.Is(err, ErrRateLimited) && !changedProxy && !isClientHTTP(resp, err) && ctx.Err() == nil && c.changeProxyAfter(ctx, proxyAddr, "rate_limited") {
 			changedProxy = true
+			rateLimitErr = err
 			logContext(c.log.Warn().Err(err)).
 				Str("url", url).
 				Str("method", method).
 				Dur("duration", dur).
 				Msg("Request rate limited, retrying with new proxy")
+			if ctx.Err() != nil {
+				return resp, respDat, err
+			}
 			continue
 		} else if attempts > MaxHTTPRetries {
 			logContext(c.log.Err(err)).
@@ -601,6 +606,9 @@ func (c *HTTPClient) makeRequest(
 				Str("method", method).
 				Dur("duration", dur).
 				Msg("Request failed, cannot be retried")
+			if rateLimitErr != nil && ctx.Err() != nil && !errors.Is(err, ErrRateLimited) {
+				return resp, respDat, fmt.Errorf("%w: %w", rateLimitErr, err)
+			}
 			return resp, respDat, err
 		}
 		backoff := time.Duration(attempts) * 3 * time.Second
@@ -616,6 +624,9 @@ func (c *HTTPClient) makeRequest(
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
+			if rateLimitErr != nil {
+				return resp, nil, fmt.Errorf("%w: %w", rateLimitErr, ctx.Err())
+			}
 			return resp, nil, ctx.Err()
 		}
 	}
@@ -663,7 +674,9 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		if challengePath || checkpointPath {
 			err = errors.Unwrap(err)
 		}
-		c.UpdateProxy(ctx, fmt.Sprintf("http request error: %v", err.Error()))
+		if ctx.Err() == nil {
+			c.UpdateProxy(ctx, fmt.Sprintf("http request error: %v", err.Error()))
+		}
 		return nil, nil, fmt.Errorf("%w: %w", ErrRequestFailed, err)
 	}
 	responseBody, readErr := io.ReadAll(response.Body)
