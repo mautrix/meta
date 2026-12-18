@@ -35,6 +35,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"go.mau.fi/mautrix-meta/pkg/msgconv/igconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
@@ -277,6 +278,10 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 		members.OtherUserID = metaid.MakeUserID(info.ThreadKey)
 		members.MemberMap = makeNoteToSelfMembers(members.OtherUserID, viewerInfo)
 	}
+	var disappear *database.DisappearingSetting
+	if info.DMSettings != nil {
+		disappear = ptr.Ptr(igconv.DisappearingSetting(info.DMSettings))
+	}
 	var blocked *bool
 	if roomType == database.RoomTypeDM && len(info.Users) == 1 {
 		blocked = info.Users[0].FriendshipStatus.Blocking
@@ -287,7 +292,7 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 		Avatar:      avatar,
 		Members:     members,
 		Type:        &roomType,
-		Disappear:   nil, // TODO
+		Disappear:   disappear,
 		UserLocal: &bridgev2.UserLocalPortalInfo{
 			MutedUntil: mutedUntil,
 			Tag:        tag,
@@ -323,9 +328,21 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 						Msg("Failed to save FBID for IG chat")
 				}
 			}
-			return
+			return updateDMSettings(meta, info.DMSettings) || changed
 		},
 	}
+}
+
+func updateDMSettings(meta *metaid.PortalMetadata, settings *slidetypes.DMSettings) bool {
+	if settings == nil {
+		return false
+	}
+	stored := slidetypes.DMSettings{Mode: settings.Mode, TTLSec: settings.TTLSec, ViewTTLSec: settings.ViewTTLSec}
+	if meta.IGDMSettings != nil && *meta.IGDMSettings == stored {
+		return false
+	}
+	meta.IGDMSettings = &stored
+	return true
 }
 
 func makeNoteToSelfMembers(otherUserID networkid.UserID, info *bridgev2.UserInfo) map[networkid.UserID]bridgev2.ChatMember {

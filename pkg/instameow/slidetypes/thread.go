@@ -17,6 +17,8 @@
 package slidetypes
 
 import (
+	"encoding/json"
+
 	"go.mau.fi/util/jsontime"
 )
 
@@ -52,6 +54,7 @@ type ThreadInfo struct {
 	ThreadImageURL          string                   `json:"thread_image_url"`
 	Users                   []*User                  `json:"users"`
 	LeftUsers               []*User                  `json:"-"`
+	DMSettings              *DMSettings              `json:"-"`
 	Nicknames               []Nickname               `json:"nicknames"`
 	LastActivityTimestampMS jsontime.UnixMilliString `json:"last_activity_timestamp_ms"`
 	SlideMessages           *SlideMessages           `json:"slide_messages"`
@@ -79,6 +82,14 @@ type ThreadInfo struct {
 	HiddenChatInfo             any                `json:"hidden_chat_info"`
 
 	Unrecognized map[string]any `json:",unknown"`
+}
+
+type DMSettings struct {
+	Mode               int                `json:"mode"`
+	TTLSec             int                `json:"ttl_sec"`
+	ViewTTLSec         int                `json:"view_ttl_sec"`
+	LastSetActorID     json.Number        `json:"last_set_actor_id,omitempty"`
+	LastSetTimestampMS jsontime.UnixMilli `json:"last_set_timestamp_ms,omitzero"`
 }
 
 type TinyThread struct {

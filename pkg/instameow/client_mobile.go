@@ -528,6 +528,7 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 		"_uuid", session.Device.DeviceID,
 		"offline_threading_id", req.ClientContext,
 	)
+	form = appendEphemeralFields(form, req.Ephemeral)
 	if itemType == "text" {
 		form = appendJSONField(form, "mentioned_user_ids", req.MentionedUserIDs)
 		if req.ReplyTo != nil {
@@ -553,6 +554,19 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 		return nil, fmt.Errorf("failed to parse %s send response: %w", itemType, err)
 	}
 	return &slidetypes.SendTextResponse{Message: msg}, nil
+}
+
+func appendEphemeralFields(form []string, settings *slidetypes.DMSettings) []string {
+	if settings == nil || settings.Mode == 0 {
+		return form
+	}
+	if settings.TTLSec > 0 {
+		form = append(form, "ephemeral_duration_sec", strconv.Itoa(settings.TTLSec))
+	}
+	if settings.ViewTTLSec >= 0 {
+		form = append(form, "ephemeral_view_duration_sec", strconv.Itoa(settings.ViewTTLSec))
+	}
+	return form
 }
 
 func dropEmptyReplyFields(form []string) []string {
@@ -718,6 +732,12 @@ func (c *Client) SendNativeStoreSticker(ctx context.Context, req *directtypes.Se
 	if req.ReplyTo != nil {
 		vars.Data.RepliedToClientContext = &req.ReplyTo.ClientContext
 		vars.Data.RepliedToItemID = &req.ReplyTo.ItemID
+	}
+	if settings := req.Ephemeral; settings != nil && settings.Mode != 0 {
+		vars.Data.EphemeralDurationSec = &settings.TTLSec
+		if settings.ViewTTLSec >= 0 {
+			vars.Data.EphemeralViewDurationSec = &settings.ViewTTLSec
+		}
 	}
 	resp, err := makeNativeGraphQLRequest[struct {
 		Sent bool `json:"xig_direct_store_sticker_send"`
@@ -890,7 +910,7 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 			"offline_threading_id", req.ClientContext,
 		}
 	}
-	form = dropEmptyReplyFields(form)
+	form = appendEphemeralFields(dropEmptyReplyFields(form), req.Ephemeral)
 	body, err := c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/"+path, orderedQuery(form...))
 	if err != nil {
 		return nil, fmt.Errorf("failed to send media: %w", err)

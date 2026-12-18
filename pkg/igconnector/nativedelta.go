@@ -127,6 +127,16 @@ func (ic *IGClient) handleNativeOp(
 				return ic.handleNativeReaction(ctx, thread, target.ItemID, target.UserPK, op.Op == "remove", op.Value)
 			}
 		}
+	case directtypes.PatchTargetDMSettings:
+		if op.Op == "replace" {
+			var update directtypes.Thread
+			if err := json.Unmarshal(op.Value, &update.DMSettings); err != nil {
+				return ignoreInvalidNativeOp(ctx, err)
+			}
+			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
+				return ic.handleNativeThreadUpdate(ctx, thread, evt, &update)
+			}
+		}
 	case directtypes.PatchTargetSeen:
 		if op.Op == "replace" {
 			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
@@ -381,11 +391,18 @@ func (ic *IGClient) handleNativeReaction(
 
 func (ic *IGClient) handleNativeSeen(ctx context.Context, thread nativeThread, userPK int64, value json.RawMessage) (bridgev2.EventHandlingResult, error) {
 	var seen struct {
-		CreatedAt jsontime.UnixMicro `json:"created_at"`
+		CreatedAt                     jsontime.UnixMicro `json:"created_at"`
+		DisappearingMessagesSeenState struct {
+			CreatedAt jsontime.UnixMicro `json:"created_at"`
+		} `json:"disappearing_messages_seen_state"`
 	}
 	if err := json.Unmarshal(value, &seen); err != nil {
 		return ignoreInvalidNativeOp(ctx, err)
-	} else if seen.CreatedAt.IsZero() {
+	}
+	if seen.DisappearingMessagesSeenState.CreatedAt.After(seen.CreatedAt.Time) {
+		seen.CreatedAt = seen.DisappearingMessagesSeenState.CreatedAt
+	}
+	if seen.CreatedAt.IsZero() {
 		zerolog.Ctx(ctx).Debug().Msg("Ignoring native seen marker without a timestamp")
 		return bridgev2.EventHandlingResultIgnored, nil
 	}
@@ -417,6 +434,19 @@ func (ic *IGClient) handleNativeThreadUpdate(
 			return bridgev2.EventHandlingResultIgnored, nil
 		}
 		return ic.handleMuteThread(thread.portalKey, *update.Muted), nil
+	case slidetypes.NativeDeltaGenericMapMutation:
+		if update.DMSettings == nil {
+			return bridgev2.EventHandlingResultIgnored, nil
+		}
+		var sender bridgev2.EventSender
+		if actorPK, _ := update.DMSettings.LastSetActorID.Int64(); actorPK != 0 {
+			if fbid, err := ic.resolveNativeUser(ctx, actorPK); err != nil {
+				return bridgev2.EventHandlingResult{}, err
+			} else if fbid != 0 {
+				sender = ic.makeEventSender(fbid)
+			}
+		}
+		return ic.handleDisappearingSetting(thread.portalKey, sender, update.DMSettings), nil
 	case slidetypes.NativeDeltaNonPersisted:
 		if update.IsPin == nil {
 			return bridgev2.EventHandlingResultIgnored, nil

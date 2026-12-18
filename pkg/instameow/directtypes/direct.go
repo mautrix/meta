@@ -72,6 +72,7 @@ type SendMediaRequest struct {
 	WaveformFrequency int
 	ReplyTo           *ItemRef
 	ReplyToUserID     string
+	Ephemeral         *slidetypes.DMSettings
 }
 
 type SendStoreStickerRequest struct {
@@ -79,6 +80,7 @@ type SendStoreStickerRequest struct {
 	ClientContext string
 	StickerID     string
 	ReplyTo       *ItemRef
+	Ephemeral     *slidetypes.DMSettings
 }
 
 type SendTextRequest struct {
@@ -91,6 +93,7 @@ type SendTextRequest struct {
 	MentionedUserIDs  []string
 	ReplyTo           *ItemRef
 	ReplyToUserID     string
+	Ephemeral         *slidetypes.DMSettings
 }
 
 type CommandType int
@@ -110,22 +113,23 @@ type ItemRef struct {
 }
 
 type Thread struct {
-	ThreadID           string                `json:"thread_id"`
-	ThreadV2ID         string                `json:"thread_v2_id"`
-	MessagingThreadKey int64                 `json:"messaging_thread_key"`
-	ThreadTitle        string                `json:"thread_title"`
-	IsGroup            bool                  `json:"is_group"`
-	Users              []*User               `json:"users"`
-	LeftUsers          []*User               `json:"left_users"`
-	AdminUserIDs       []json.Number         `json:"admin_user_ids"`
-	LastActivityAt     jsontime.UnixMicro    `json:"last_activity_at"`
-	Muted              *bool                 `json:"muted"`
-	IsPin              *bool                 `json:"is_pin"`
-	Pending            bool                  `json:"pending"`
-	Spam               bool                  `json:"spam"`
-	MarkedAsUnread     bool                  `json:"marked_as_unread"`
-	Nicknames          []slidetypes.Nickname `json:"nicknames"`
-	ThreadImage        *Media                `json:"thread_image"`
+	ThreadID           string                 `json:"thread_id"`
+	ThreadV2ID         string                 `json:"thread_v2_id"`
+	MessagingThreadKey int64                  `json:"messaging_thread_key"`
+	ThreadTitle        string                 `json:"thread_title"`
+	IsGroup            bool                   `json:"is_group"`
+	Users              []*User                `json:"users"`
+	LeftUsers          []*User                `json:"left_users"`
+	AdminUserIDs       []json.Number          `json:"admin_user_ids"`
+	LastActivityAt     jsontime.UnixMicro     `json:"last_activity_at"`
+	Muted              *bool                  `json:"muted"`
+	IsPin              *bool                  `json:"is_pin"`
+	DMSettings         *slidetypes.DMSettings `json:"dm_settings"`
+	Pending            bool                   `json:"pending"`
+	Spam               bool                   `json:"spam"`
+	MarkedAsUnread     bool                   `json:"marked_as_unread"`
+	Nicknames          []slidetypes.Nickname  `json:"nicknames"`
+	ThreadImage        *Media                 `json:"thread_image"`
 	LastSeenAt         map[string]*struct {
 		CreatedAt jsontime.UnixMicroString `json:"created_at"`
 	} `json:"last_seen_at"`
@@ -182,6 +186,7 @@ func (thread *Thread) ToSlideInfo(viewer *User) *slidetypes.ThreadInfo {
 		Viewer:         viewer.ToSlide(),
 		IsMuted:        thread.Muted,
 		IsPin:          thread.IsPin,
+		DMSettings:     thread.DMSettings,
 		MarkedAsUnread: thread.MarkedAsUnread,
 		Nicknames:      thread.Nicknames,
 

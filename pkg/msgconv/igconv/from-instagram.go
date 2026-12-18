@@ -26,10 +26,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/format"
@@ -192,6 +194,9 @@ func (mc *MessageConverter) ToMatrix(
 		zerolog.Ctx(ctx).Warn().Type("content_struct", content).Msg("Unrecognized content struct in message")
 		cm.Parts = append(cm.Parts, mc.wrapUnsupportedContent(content))
 	}
+	if msg.IGEphemeral != nil {
+		cm.Disappear = DisappearingSetting(msg.IGEphemeral)
+	}
 	if msg.IGItemID != "" {
 		for _, part := range cm.Parts {
 			if part.DBMetadata == nil {
@@ -204,6 +209,29 @@ func (mc *MessageConverter) ToMatrix(
 		}
 	}
 	return cm
+}
+
+func DisappearingSetting(settings *slidetypes.DMSettings) database.DisappearingSetting {
+	if settings == nil || settings.Mode == 0 {
+		return database.DisappearingSetting{}
+	}
+	switch {
+	case settings.ViewTTLSec > 0:
+		return database.DisappearingSetting{
+			Type:  event.DisappearingTypeAfterRead,
+			Timer: time.Duration(settings.ViewTTLSec) * time.Second,
+		}
+	case settings.ViewTTLSec == 0:
+		return database.DisappearingSetting{
+			Type:  event.DisappearingTypeAfterRead,
+			Timer: 5 * time.Minute,
+		}
+	default:
+		return database.DisappearingSetting{
+			Type:  event.DisappearingTypeAfterSend,
+			Timer: time.Duration(settings.TTLSec) * time.Second,
+		}.Normalize()
+	}
 }
 
 func (mc *MessageConverter) MetaToMatrixText(ctx context.Context, text string, mentions slidetypes.MentionList) *event.MessageEventContent {
