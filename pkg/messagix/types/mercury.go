@@ -74,7 +74,7 @@ func (boi *BoolOrInt) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	case jsontext.KindTrue, jsontext.KindFalse:
 		*boi = BoolOrInt(tok.Bool())
 	case jsontext.KindNumber:
-		val, err := tok.Int()
+		val, err := strconv.ParseInt(tok.String(), 10, 64)
 		if err != nil {
 			return err
 		}
