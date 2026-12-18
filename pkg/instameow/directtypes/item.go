@@ -118,7 +118,7 @@ type Item struct {
 	} `json:"reactions"`
 	IsDisappearing           bool `json:"is_disappearing"`
 	EphemeralDurationSec     int  `json:"ephemeral_duration_sec"`
-	EphemeralViewDurationSec int  `json:"ephemeral_view_duration_sec"`
+	EphemeralViewDurationSec *int `json:"ephemeral_view_duration_sec"`
 }
 
 type Placeholder struct {
@@ -383,10 +383,9 @@ func (item *Item) ToSlide(userFBIDs map[int64]int64, viewerFBID int64) *slidetyp
 		msg.SenderFBID = viewerFBID
 	}
 	if item.IsDisappearing {
-		msg.IGEphemeral = &slidetypes.DMSettings{
-			Mode:       1,
-			TTLSec:     item.EphemeralDurationSec,
-			ViewTTLSec: item.EphemeralViewDurationSec,
+		msg.IGEphemeral = &slidetypes.DMSettings{Mode: 1, TTLSec: item.EphemeralDurationSec, ViewTTLSec: -1}
+		if item.EphemeralViewDurationSec != nil {
+			msg.IGEphemeral.ViewTTLSec = *item.EphemeralViewDurationSec
 		}
 	}
 	msg.Content.Content = item.slideContent(msg, userFBIDs)
