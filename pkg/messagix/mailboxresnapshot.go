@@ -145,6 +145,7 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	holdGen := c.nativeMailbox.holdGeneration()
 	err := c.syncManager.ResyncDatabase(ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) {
 		changed := c.mailboxResnapshot.updateActivity(tbl.LSDeleteThenInsertThread)
 		changedKeys := make([]int64, 0, len(changed))
@@ -166,7 +167,11 @@ func (c *Client) resnapshotMailbox(ctx context.Context) {
 			c.mailboxResnapshot.expectEcho(cursor)
 		}
 	})
-	if err != nil && ctx.Err() == nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to resync mailbox")
+	if err != nil {
+		if ctx.Err() == nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to resync mailbox")
+		}
+	} else if evt, ok := c.nativeMailbox.releaseCursor(holdGen); ok {
+		c.HandleEvent(ctx, evt)
 	}
 }

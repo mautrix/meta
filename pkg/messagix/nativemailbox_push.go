@@ -87,6 +87,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 	if held := xmatemplate.UnrenderableThreads(ctx, tbl); push.complete && len(held) > 0 {
 		filterTableThreads(tbl, held, false)
 		push.withheld = true
+		c.nativeMailbox.holdCursor()
 	}
 	push.covered = push.complete && !push.withheld && !hasAdminMessage(tbl)
 	c.nativeMailbox.notePush(push)
