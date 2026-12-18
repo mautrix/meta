@@ -734,7 +734,9 @@ func (c *Client) SendNativeStoreSticker(ctx context.Context, req *directtypes.Se
 		vars.Data.RepliedToItemID = &req.ReplyTo.ItemID
 	}
 	if settings := req.Ephemeral; settings != nil && settings.Mode != 0 {
-		vars.Data.EphemeralDurationSec = &settings.TTLSec
+		if settings.TTLSec > 0 {
+			vars.Data.EphemeralDurationSec = &settings.TTLSec
+		}
 		if settings.ViewTTLSec >= 0 {
 			vars.Data.EphemeralViewDurationSec = &settings.ViewTTLSec
 		}

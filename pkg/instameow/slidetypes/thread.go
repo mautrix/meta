@@ -92,6 +92,16 @@ type DMSettings struct {
 	LastSetTimestampMS jsontime.UnixMilli `json:"last_set_timestamp_ms,omitzero"`
 }
 
+func (s *DMSettings) UnmarshalJSON(data []byte) error {
+	type rawDMSettings DMSettings
+	raw := rawDMSettings{ViewTTLSec: -1}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*s = DMSettings(raw)
+	return nil
+}
+
 type TinyThread struct {
 	ID          string `json:"id"`
 	ThreadTitle string `json:"thread_title"`
