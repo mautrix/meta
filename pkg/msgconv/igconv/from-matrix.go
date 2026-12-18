@@ -68,6 +68,7 @@ func (mc *MessageConverter) ToInstagram(
 					ThreadID:      meta.IGThreadID,
 					ClientContext: strconv.FormatInt(otid, 10),
 					StickerID:     nativeStickerID,
+					Ephemeral:     meta.IGDMSettings,
 				}, nil
 			} else if meta.IGID == "" {
 				return nil, fmt.Errorf("no IGID for thread saved")
@@ -149,14 +150,18 @@ func (mc *MessageConverter) ToInstagram(
 					}
 				}
 				isVoice := content.MsgType == event.MsgAudio && content.MSC3245Voice != nil
+				isFile := content.MsgType == event.MsgFile || (content.MsgType == event.MsgAudio && !isVoice)
 				req := &directtypes.SendMediaRequest{
 					ThreadID:      meta.IGThreadID,
 					ClientContext: strconv.FormatInt(otid, 10),
 					Data:          data,
 					MimeType:      mimeType,
 					FileName:      content.GetFileName(),
-					IsFile:        content.MsgType == event.MsgFile || (content.MsgType == event.MsgAudio && !isVoice),
+					IsFile:        isFile,
 					IsVoice:       isVoice,
+				}
+				if !isFile {
+					req.Ephemeral = meta.IGDMSettings
 				}
 				if isVoice {
 					waveform := mediadl.VoiceWaveform(content)
@@ -215,10 +220,12 @@ func (mc *MessageConverter) toNativeText(
 	mentions socket.Mentions,
 	otid int64,
 ) (*directtypes.SendTextRequest, error) {
+	meta := portal.Metadata.(*metaid.PortalMetadata)
 	req := &directtypes.SendTextRequest{
-		ThreadID:      portal.Metadata.(*metaid.PortalMetadata).IGThreadID,
+		ThreadID:      meta.IGThreadID,
 		ClientContext: strconv.FormatInt(otid, 10),
 		Text:          text,
+		Ephemeral:     meta.IGDMSettings,
 	}
 	if req.ThreadID == "" {
 		if portal.RoomType != database.RoomTypeDM {

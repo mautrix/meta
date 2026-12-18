@@ -17,7 +17,12 @@
 package slidetypes
 
 import (
+	"encoding/json"
+	"time"
+
 	"go.mau.fi/util/jsontime"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
 type WrappedThreadInfo = AsThread[ThreadInfo]
@@ -52,6 +57,7 @@ type ThreadInfo struct {
 	ThreadImageURL          string                   `json:"thread_image_url"`
 	Users                   []*User                  `json:"users"`
 	LeftUsers               []*User                  `json:"-"`
+	DMSettings              *DMSettings              `json:"-"`
 	Nicknames               []Nickname               `json:"nicknames"`
 	LastActivityTimestampMS jsontime.UnixMilliString `json:"last_activity_timestamp_ms"`
 	SlideMessages           *SlideMessages           `json:"slide_messages"`
@@ -79,6 +85,31 @@ type ThreadInfo struct {
 	HiddenChatInfo             any                `json:"hidden_chat_info"`
 
 	Unrecognized map[string]any `json:",unknown"`
+}
+
+type DMSettings struct {
+	Mode               types.BoolOrInt      `json:"mode"`
+	TTLSec             int                  `json:"ttl_sec"`
+	ViewTTLSec         int                  `json:"view_ttl_sec"`
+	LastSetActorID     types.StringOrNumber `json:"last_set_actor_id,omitempty"`
+	LastSetTimestampMS types.StringOrInt    `json:"last_set_timestamp_ms,omitempty"`
+}
+
+func (s *DMSettings) LastSetTime() time.Time {
+	if s == nil || s.LastSetTimestampMS <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(int64(s.LastSetTimestampMS))
+}
+
+func (s *DMSettings) UnmarshalJSON(data []byte) error {
+	type rawDMSettings DMSettings
+	raw := rawDMSettings{ViewTTLSec: -1}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*s = DMSettings(raw)
+	return nil
 }
 
 type TinyThread struct {

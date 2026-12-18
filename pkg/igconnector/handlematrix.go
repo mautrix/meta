@@ -42,6 +42,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"go.mau.fi/mautrix-meta/pkg/msgconv/igconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/textfmt"
 )
 
@@ -60,7 +61,13 @@ var (
 	_ bridgev2.RoomAvatarHandlingNetworkAPI       = (*IGClient)(nil)
 	_ bridgev2.UserBlockingNetworkAPI             = (*IGClient)(nil)
 	_ bridgev2.ViewLimitedMediaHandlingNetworkAPI = (*IGClient)(nil)
+	_ bridgev2.DisappearTimerChangingNetworkAPI   = (*IGClient)(nil)
+	_ bridgev2.NetworkAPIWithUserID               = (*IGClient)(nil)
 )
+
+func (ic *IGClient) GetUserID() networkid.UserID {
+	return networkid.UserID(ic.UserLogin.ID)
+}
 
 var _ bridgev2.TransactionIDGeneratingNetwork = (*IGConnector)(nil)
 
@@ -88,13 +95,18 @@ func (ic *IGClient) fetchIGIDs(ctx context.Context, portal *bridgev2.Portal) err
 	if fbid == 0 {
 		return fmt.Errorf("invalid portal ID")
 	}
-	res, err := ic.fetchIGIDsDirect(ctx, fbid)
+	res, thread, err := ic.fetchIGIDsDirect(ctx, fbid)
 	if err != nil {
 		return err
 	}
 	meta := portal.Metadata.(*metaid.PortalMetadata)
 	meta.IGThreadID = res.LongID
 	meta.IGID = res.ShortID
+	if thread != nil {
+		applyDMSettings(ctx, portal, thread.DMSettings, bridgev2.UpdateDisappearingSettingOpts{
+			ExcludeFromTimeline: true,
+		}, false)
+	}
 	return nil
 }
 
@@ -104,44 +116,44 @@ func (ic *IGClient) ensureIGIDDirect(ctx context.Context, fbid int64) (string, e
 		return "", err
 	} else if igid != "" {
 		return igid, nil
-	} else if ids, err := ic.fetchIGIDsDirect(ctx, fbid); err != nil {
+	} else if ids, _, err := ic.fetchIGIDsDirect(ctx, fbid); err != nil {
 		return "", err
 	} else {
 		return ids.ShortID, nil
 	}
 }
 
-func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameow.ThreadIGIDs, error) {
+func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameow.ThreadIGIDs, *slidetypes.ThreadInfo, error) {
 	if ic.Client.HasNativeSession() {
 		shortID, err := ic.Main.DB.GetIGChatForFBID(ctx, fbid, ic.UserLogin.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		longID, err := ic.Main.DB.GetIGThreadForFBID(ctx, fbid, ic.UserLogin.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		} else if shortID != "" && longID != "" {
-			return &instameow.ThreadIGIDs{LongID: longID, ShortID: shortID}, nil
+			return &instameow.ThreadIGIDs{LongID: longID, ShortID: shortID}, nil, nil
 		}
 		thread, _, err := ic.fetchNativeDM(ctx, fbid)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return &instameow.ThreadIGIDs{LongID: thread.ThreadID, ShortID: thread.ID}, nil
+		return &instameow.ThreadIGIDs{LongID: thread.ThreadID, ShortID: thread.ID}, thread, nil
 	}
 	res, err := ic.Client.FetchThreadID(ctx, fbid)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch IGIDs: %w", err)
+		return nil, nil, fmt.Errorf("failed to fetch IGIDs: %w", err)
 	}
 	err = ic.Main.DB.PutFBIDForIGThread(ctx, res.LongID, fbid, ic.UserLogin.ID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to save IG thread ID mapping %s<->%d: %w", res.LongID, fbid, err)
+		return nil, nil, fmt.Errorf("failed to save IG thread ID mapping %s<->%d: %w", res.LongID, fbid, err)
 	}
 	err = ic.Main.DB.PutFBIDForIGChat(ctx, res.ShortID, fbid, ic.UserLogin.ID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to save IG chat ID mapping %s<->%d: %w", res.ShortID, fbid, err)
+		return nil, nil, fmt.Errorf("failed to save IG chat ID mapping %s<->%d: %w", res.ShortID, fbid, err)
 	}
-	return res, nil
+	return res, nil, nil
 }
 
 func (ic *IGClient) fetchNativeDM(ctx context.Context, userID int64) (*slidetypes.ThreadInfo, *directtypes.User, error) {
@@ -221,11 +233,13 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 	var resp interface {
 		GetMessage() slidetypes.SentMessage
 	}
+	var nativeDisappear *database.DisappearingSetting
 	switch req := converted.(type) {
 	case *slidetypes.SendTextRequest:
 		resp, err = cli.SendMessage(ctx, req)
 	case *directtypes.SendTextRequest:
 		ic.fillNativeTextRequest(ctx, msg, req)
+		nativeDisappear = ptr.Ptr(igconv.DisappearingSetting(req.Ephemeral))
 		resp, err = cli.SendNativeText(ctx, req)
 	case *slidetypes.SendMediaRequest:
 		resp, err = retryFieldException(ctx, "media send", func() (*slidetypes.SendMediaResponse, error) {
@@ -237,8 +251,10 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		if !req.IsFile {
 			req.ReplyTo, req.ReplyToUserID = ic.fillNativeReply(ctx, msg)
 		}
+		nativeDisappear = ptr.Ptr(igconv.DisappearingSetting(req.Ephemeral))
 		resp, err = cli.SendNativeMedia(ctx, req)
 	case *directtypes.SendRavenRequest:
+		nativeDisappear = &database.DisappearingSetting{}
 		resp, err = cli.SendRaven(ctx, req)
 	default:
 		return nil, fmt.Errorf("unexpected converted request type %T", converted)
@@ -258,11 +274,13 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 			IGItemID:        respMsg.IGItemID,
 			IGClientContext: respMsg.IGClientContext,
 			IGItemType:      respMsg.IGItemType,
+			IGDisappearing:  nativeDisappear != nil && nativeDisappear.Type != event.DisappearingTypeNone,
 		}
 	}
 	return &bridgev2.MatrixMessageResponse{
 		DB:          dbMsg,
 		StreamOrder: respMsg.TimestampMS.UnixMilli(),
+		Disappear:   nativeDisappear,
 	}, nil
 }
 
@@ -278,6 +296,7 @@ func (ic *IGClient) sendNativeStoreSticker(
 				IGItemID:        echo.Data.IGItemID,
 				IGClientContext: req.ClientContext,
 				IGItemType:      echo.Data.IGItemType,
+				IGDisappearing:  echo.Data.IGEphemeral != nil,
 			}
 		case *bridgev2.BackfillMessage:
 			if len(echo.Parts) > 0 && echo.Parts[0].DBMetadata != nil {
@@ -304,7 +323,7 @@ func (ic *IGClient) ensureNativeItem(ctx context.Context, portal *bridgev2.Porta
 		if err != nil {
 			return nil, wrapInstagramError(fmt.Errorf("failed to fetch native item: %w", err))
 		}
-		msgMeta.IGItemID, msgMeta.IGClientContext, msgMeta.IGItemType = item.ItemID, item.ClientContext, item.ItemType
+		msgMeta.IGItemID, msgMeta.IGClientContext, msgMeta.IGItemType, msgMeta.IGDisappearing = item.ItemID, item.ClientContext, item.ItemType, item.IsDisappearing
 		if err = ic.Main.Bridge.DB.Message.Update(ctx, msg); err != nil {
 			return nil, fmt.Errorf("failed to save native item: %w", err)
 		}
@@ -590,15 +609,26 @@ func (ic *IGClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridge
 		}
 	}
 	if ic.Client.HasNativeSession() {
-		itemID := readUpTo.Metadata.(*metaid.MessageMetadata).IGItemID
-		if itemID == "" {
-			target, err := ic.ensureNativeItem(ctx, receipt.Portal, readUpTo)
+		msgMeta := readUpTo.Metadata.(*metaid.MessageMetadata)
+		target := &directtypes.ItemRef{
+			ItemID:        msgMeta.IGItemID,
+			ClientContext: msgMeta.IGClientContext,
+			ItemType:      msgMeta.IGItemType,
+		}
+		if target.ItemID == "" {
+			var err error
+			target, err = ic.ensureNativeItem(ctx, receipt.Portal, readUpTo)
 			if err != nil {
 				return err
 			}
-			itemID = target.ItemID
 		}
-		return wrapInstagramError(ic.Client.MarkNativeItemSeen(ctx, meta.IGThreadID, itemID))
+		var disappearing *directtypes.ItemRef
+		if msgMeta.IGDisappearing {
+			disappearing = target
+		} else {
+			disappearing = ic.findNewestDisappearingItem(ctx, receipt.Portal.PortalKey, receipt.LastRead, readUpTo.Timestamp)
+		}
+		return wrapInstagramError(ic.Client.MarkNativeItemSeen(ctx, meta.IGThreadID, target.ItemID, disappearing))
 	}
 	messageID, ok := metaid.ParseMessageID(readUpTo.ID).(metaid.ParsedFBMessageID)
 	if !ok {
@@ -629,6 +659,36 @@ func (ic *IGClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridge
 		Any("validation_resp", resp2).
 		Msg("Sent read receipt to Instagram")
 	return nil
+}
+
+func (ic *IGClient) findNewestDisappearingItem(
+	ctx context.Context, portalKey networkid.PortalKey, after, upTo time.Time,
+) *directtypes.ItemRef {
+	if minStart := upTo.Add(-7 * 24 * time.Hour); after.Before(minStart) {
+		after = minStart
+	}
+	parts, err := ic.Main.Bridge.DB.Message.GetMessagesBetweenTimeQuery(ctx, portalKey, after, upTo)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to look up disappearing messages for read receipt")
+		return nil
+	}
+	var newestTS time.Time
+	var newest *directtypes.ItemRef
+	for _, part := range parts {
+		partMeta, ok := part.Metadata.(*metaid.MessageMetadata)
+		if !ok || !partMeta.IGDisappearing || partMeta.IGItemID == "" {
+			continue
+		}
+		if newest == nil || !part.Timestamp.Before(newestTS) {
+			newestTS = part.Timestamp
+			newest = &directtypes.ItemRef{
+				ItemID:        partMeta.IGItemID,
+				ClientContext: partMeta.IGClientContext,
+				ItemType:      partMeta.IGItemType,
+			}
+		}
+	}
+	return newest
 }
 
 func (ic *IGClient) HandleMatrixViewLimitedMedia(ctx context.Context, msg *bridgev2.MatrixViewLimitedMedia) error {
@@ -720,6 +780,45 @@ func (ic *IGClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *b
 		OfflineThreadingID: strconv.FormatInt(getOTID(msg.InputTransactionID), 10),
 	})
 	return wrapInstagramError(err)
+}
+
+func (ic *IGClient) HandleMatrixDisappearingTimer(ctx context.Context, msg *bridgev2.MatrixDisappearingTimer) (bool, error) {
+	if !ic.Client.HasNativeSession() || (msg.Portal.RoomType == database.RoomTypeDM && ic.IsThisUser(ctx, msg.Portal.OtherUserID)) {
+		return false, bridgev2.ErrDisappearingTimerUnsupported
+	}
+	meta, err := ic.ensureIGID(ctx, msg.Portal)
+	if err != nil {
+		return false, err
+	}
+	var settings *slidetypes.DMSettings
+	switch msg.Content.Timer.Duration {
+	case 0:
+		settings = &slidetypes.DMSettings{Mode: false, ViewTTLSec: -1}
+	case 24 * time.Hour:
+		settings = &slidetypes.DMSettings{Mode: true, TTLSec: 604800, ViewTTLSec: 86400}
+	case 7 * 24 * time.Hour:
+		settings = &slidetypes.DMSettings{Mode: true, TTLSec: 604800, ViewTTLSec: -1}
+	default:
+		return false, bridgev2.ErrDisappearingTimerUnsupported
+	}
+	if err = ic.Client.SetNativeDisappearingSettings(ctx, meta.IGThreadID, settings); err != nil {
+		return false, wrapInstagramError(err)
+	}
+	if !settings.Mode {
+		meta.IGDMSettings = nil
+	} else {
+		meta.IGDMSettings = settings
+	}
+	desired := igconv.DisappearingSetting(settings)
+	if msg.Content.Type != desired.Type {
+		msg.Portal.Disappear = database.DisappearingSettingFromEvent(msg.Content)
+		msg.Portal.UpdateDisappearingSetting(ctx, desired, bridgev2.UpdateDisappearingSettingOpts{
+			ExcludeFromTimeline: true,
+		})
+	} else {
+		msg.Portal.Disappear = desired
+	}
+	return true, nil
 }
 
 func (ic *IGClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.MatrixRoomName) (bool, error) {

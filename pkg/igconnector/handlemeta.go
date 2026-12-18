@@ -802,6 +802,32 @@ func (ic *IGClient) handleMuteThread(portalKey networkid.PortalKey, isMuted bool
 	})
 }
 
+func (ic *IGClient) handleDisappearingSetting(
+	portalKey networkid.PortalKey, sender bridgev2.EventSender, settings *slidetypes.DMSettings,
+) bridgev2.EventHandlingResult {
+	ts := settings.LastSetTime()
+	return ic.UserLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
+		EventMeta: simplevent.EventMeta{
+			Type:      bridgev2.RemoteEventChatInfoChange,
+			PortalKey: portalKey,
+			Sender:    sender,
+			Timestamp: ts,
+		},
+		ChatInfoChange: &bridgev2.ChatInfoChange{
+			ChatInfo: &bridgev2.ChatInfo{
+				ExtraUpdates: func(ctx context.Context, portal *bridgev2.Portal) bool {
+					intent, _ := portal.GetIntentFor(ctx, sender, ic.UserLogin, bridgev2.RemoteEventChatInfoChange)
+					return applyDMSettings(ctx, portal, settings, bridgev2.UpdateDisappearingSettingOpts{
+						Sender:     intent,
+						Timestamp:  ts,
+						SendNotice: true,
+					}, true)
+				},
+			},
+		},
+	})
+}
+
 func (ic *IGClient) handlePinMessages(key networkid.PortalKey, evt *slidetypes.PinMessageEvent) bridgev2.EventHandlingResult {
 	// TODO pinned messages aren't plumbed through bridgev2 yet
 	return bridgev2.EventHandlingResultIgnored

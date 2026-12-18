@@ -30,6 +30,7 @@ const (
 	PatchTargetReaction
 	PatchTargetSeen
 	PatchTargetTyping
+	PatchTargetDMSettings
 )
 
 type PatchTarget struct {
@@ -53,6 +54,8 @@ func ParsePatchPath(path string) (target PatchTarget) {
 	parts := strings.Split(rest, "/")
 	target.ThreadID = parts[0]
 	switch {
+	case len(parts) == 2 && parts[1] == "dm_settings":
+		target.Kind = PatchTargetDMSettings
 	case len(parts) == 3 && parts[1] == "items":
 		target.Kind, target.ItemID = PatchTargetItem, parts[2]
 	case len(parts) >= 4 && parts[1] == "items" && parts[3] == "reactions":
