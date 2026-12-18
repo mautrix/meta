@@ -2,10 +2,12 @@ package xmatemplate
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -128,17 +130,22 @@ func ImageURLs(xma *table.WrappedXMA) map[int]string {
 	return urls
 }
 
-func Parse(payload string) (*Template, error) {
+func Parse(ctx context.Context, payload string) (*Template, error) {
 	var bundle bloks.BloksBundle
 	if err := json.Unmarshal([]byte(payload), &bundle); err != nil {
 		return nil, err
 	}
 	template := &Template{}
 	scripts := bundle.Layout.Payload.Scripts
-	for _, text := range bundle.FindDescendants(func(comp *bloks.BloksTreeComponent) bool {
+	texts := bundle.FindDescendants(func(comp *bloks.BloksTreeComponent) bool {
 		return comp.ComponentID == "bk.components.Text"
-	}) {
+	})
+	boundTexts := bloksOnBindTexts(ctx, &bundle, texts)
+	for _, text := range texts {
 		str := text.GetAttribute("text")
+		if str == "" {
+			str = boundTexts[text]
+		}
 		if str == "" {
 			continue
 		}
@@ -161,6 +168,67 @@ func Parse(payload string) (*Template, error) {
 	})
 	template.ImageURL = imageURL(&bundle)
 	return template, nil
+}
+
+func bloksOnBindTexts(ctx context.Context, bundle *bloks.BloksBundle, texts []*bloks.BloksTreeComponent) map[*bloks.BloksTreeComponent]string {
+	var pending []*bloks.BloksTreeComponent
+	for _, text := range texts {
+		if text.GetAttribute("text") == "" && text.Attributes["on_bind"] != nil {
+			pending = append(pending, text)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	result := make(chan map[*bloks.BloksTreeComponent]string, 1)
+	go func() {
+		out := make(map[*bloks.BloksTreeComponent]string)
+		defer func() {
+			recover()
+			result <- out
+		}()
+		interp, err := bloks.NewInterpreter(ctx, bundle, &bloks.InterpBridge{}, nil, true)
+		if err != nil {
+			return
+		}
+		for _, text := range pending {
+			if str := evalBloksOnBind(ctx, interp, text); str != "" {
+				out[text] = str
+			}
+		}
+	}()
+	select {
+	case out := <-result:
+		return out
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+func evalBloksOnBind(ctx context.Context, interp *bloks.Interpreter, text *bloks.BloksTreeComponent) string {
+	var scripts []*bloks.BloksTreeScript
+	switch content := text.Attributes["on_bind"].BloksTreeNodeContent.(type) {
+	case *bloks.BloksTreeScript:
+		scripts = append(scripts, content)
+	case *bloks.BloksTreeScriptSet:
+		for _, script := range content.Scripts {
+			script := script
+			scripts = append(scripts, &script)
+		}
+	}
+	bindCtx := bloks.InterpBindThis(ctx, text)
+	for _, script := range scripts {
+		lit, err := interp.Evaluate(bindCtx, &script.AST)
+		if err != nil || lit == nil {
+			continue
+		}
+		if str, ok := lit.Value().(string); ok && str != "" {
+			return str
+		}
+	}
+	return ""
 }
 
 func RemoveLPHP(addr string) string {
@@ -220,7 +288,7 @@ func Item(item *table.LSInsertAttachmentItem, ctaURL string) *ItemCard {
 	return card
 }
 
-func Renderable(xma *table.WrappedXMA) bool {
+func Renderable(ctx context.Context, xma *table.WrappedXMA) bool {
 	if xma.IsLiveLocation() || xma.IsCallLog() || xma.PlayableUrl != "" || xma.PreviewUrl != "" || xma.TitleText != "" {
 		return true
 	}
@@ -228,7 +296,7 @@ func Renderable(xma *table.WrappedXMA) bool {
 		if payload == "" {
 			continue
 		}
-		if template, _ := Parse(payload); template.HasText() {
+		if template, _ := Parse(ctx, payload); template.HasText() {
 			return true
 		}
 	}
@@ -240,7 +308,7 @@ func Renderable(xma *table.WrappedXMA) bool {
 	return false
 }
 
-func UnrenderableThreads(tbl *table.LSTable) map[int64]struct{} {
+func UnrenderableThreads(ctx context.Context, tbl *table.LSTable) map[int64]struct{} {
 	if len(tbl.LSInsertXmaAttachment) == 0 {
 		return nil
 	}
@@ -255,7 +323,7 @@ func UnrenderableThreads(tbl *table.LSTable) map[int64]struct{} {
 			continue
 		}
 		for _, xma := range msg.XMAAttachments {
-			if !xma.IsURLPreview() && !xma.IsPoll() && !Renderable(xma) {
+			if !xma.IsURLPreview() && !xma.IsPoll() && !Renderable(ctx, xma) {
 				if threads == nil {
 					threads = make(map[int64]struct{})
 				}

@@ -84,7 +84,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 	push := &nativeMailboxPush{Program: program}
 	tbl, rows := push.Table()
 	push.complete = push.Complete()
-	if held := xmatemplate.UnrenderableThreads(tbl); push.complete && len(held) > 0 {
+	if held := xmatemplate.UnrenderableThreads(ctx, tbl); push.complete && len(held) > 0 {
 		filterTableThreads(tbl, held, false)
 		push.withheld = true
 	}

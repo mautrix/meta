@@ -617,7 +617,7 @@ func isMediaPart(part *bridgev2.ConvertedMessagePart) bool {
 }
 
 func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, payload string, refreshMeta *mediadl.MediaRefreshMeta) *bridgev2.ConvertedMessagePart {
-	template, err := xmatemplate.Parse(payload)
+	template, err := xmatemplate.Parse(ctx, payload)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to parse XMA Bloks template")
 		return nil
