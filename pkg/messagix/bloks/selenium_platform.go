@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -189,6 +190,9 @@ func (profile browserPlatformProfile) unhandledCredentialError(
 	if !profile.isInstagram {
 		return fmt.Errorf("tapping login button: %w", err)
 	}
+	if respErr, ok := errors.AsType[bridgev2.RespError](err); ok {
+		return respErr
+	}
 	if safeDetail != "" {
 		return fmt.Errorf("tapping instagram login button failed (%s %s)", errorKind, safeDetail)
 	}
@@ -357,6 +361,8 @@ func (profile browserPlatformProfile) retryStalledCodeSubmission(
 			return nil
 		}
 	}
-	interp.LocalVars, interp.GlobalVars = localBackup, globalBackup
+	interp.LocalVars = localBackup
+	clear(interp.GlobalVars)
+	maps.Copy(interp.GlobalVars, globalBackup)
 	return nil
 }

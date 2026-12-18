@@ -13,6 +13,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
+	"go.mau.fi/util/ptr"
 	"go.mau.fi/whatsmeow"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
@@ -21,6 +22,7 @@ import (
 	"maunium.net/go/mautrix/mediaproxy"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
@@ -184,7 +186,7 @@ func (m *MetaConnector) getAlreadyRefreshedURL(ctx context.Context, msg *databas
 	}
 	var dmm mediadl.DirectMediaMeta
 	if json.Unmarshal(meta.DirectMediaMeta, &dmm) != nil ||
-		dmm.AttachmentFBID != info.AttachmentFBID ||
+		refreshKey(&dmm.MediaRefreshMeta) != refreshKey(&info.MediaRefreshMeta) ||
 		dmm.URL == info.URL ||
 		time.Now().After(dmm.ExpiresAt.Add(-5*time.Minute)) {
 		return ""
@@ -258,8 +260,33 @@ func (m *MetaConnector) refreshBlobMedia(
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	allMessages := collector.UpsertMessages.Messages
+	return m.applyRefreshedMediaURLs(ctx, msg, fbMsgID, info, collector.UpsertMessages.Messages)
+}
 
+func refreshKey(meta *mediadl.MediaRefreshMeta) string {
+	if meta.ItemIndex != nil {
+		return fmt.Sprintf("%s/item/%d", meta.AttachmentFBID, *meta.ItemIndex)
+	} else if meta.TemplateIndex != nil {
+		return fmt.Sprintf("%s/template/%d", meta.AttachmentFBID, *meta.TemplateIndex)
+	}
+	return meta.AttachmentFBID
+}
+
+func refreshedExpiry(url string, expiresAtMs int64) time.Time {
+	if expiresAtMs != 0 {
+		return time.UnixMilli(expiresAtMs)
+	}
+	return mediadl.ParseExpiryFromURL(url)
+}
+
+func (m *MetaConnector) applyRefreshedMediaURLs(
+	ctx context.Context,
+	msg *database.Message,
+	fbMsgID metaid.ParsedFBMessageID,
+	info *mediadl.DirectMediaMeta,
+	allMessages []*table.WrappedMessage,
+) (string, error) {
+	log := zerolog.Ctx(ctx)
 	var resultURL string
 	var updatedCount int
 
@@ -305,6 +332,25 @@ func (m *MetaConnector) refreshBlobMedia(
 			if att.AttachmentFbid == "" {
 				continue
 			}
+			for _, item := range att.Items {
+				url, expiry := item.PreviewUrl, item.PreviewUrlExpirationTimestampMs
+				if url == "" {
+					url, expiry = item.ImageUrl, 0
+				}
+				if url == "" {
+					url, expiry = item.PlayableUrl, item.PlayableUrlExpirationTimestampMs
+				}
+				if url != "" {
+					key := refreshKey(&mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFbid, ItemIndex: ptr.Ptr(int(item.AttachmentIndex))})
+					attachmentURLs[key] = url
+					attachmentExpiry[key] = refreshedExpiry(url, expiry)
+				}
+			}
+			for idx, url := range msgconv.XMABloksTemplateImageURLs(att.XmaDataclass) {
+				key := refreshKey(&mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFbid, TemplateIndex: ptr.Ptr(idx)})
+				attachmentURLs[key] = url
+				attachmentExpiry[key] = refreshedExpiry(url, 0)
+			}
 			url := att.PlayableUrl
 			expiry := att.PlayableUrlExpirationTimestampMs
 			if url == "" {
@@ -345,8 +391,8 @@ func (m *MetaConnector) refreshBlobMedia(
 				continue
 			}
 
-			freshURL, hasFreshURL := attachmentURLs[dmm.AttachmentFBID]
-			freshExpiry := attachmentExpiry[dmm.AttachmentFBID]
+			freshURL, hasFreshURL := attachmentURLs[refreshKey(&dmm.MediaRefreshMeta)]
+			freshExpiry := attachmentExpiry[refreshKey(&dmm.MediaRefreshMeta)]
 
 			if !hasFreshURL || freshURL == dmm.URL {
 				// No update needed
@@ -376,13 +422,13 @@ func (m *MetaConnector) refreshBlobMedia(
 				Msg("Updated attachment URL in database")
 
 			// Check if this is the attachment we're looking for
-			if wrappedMsg.MessageId == fbMsgID.ID && dmm.AttachmentFBID == info.AttachmentFBID {
+			if wrappedMsg.MessageId == fbMsgID.ID && refreshKey(&dmm.MediaRefreshMeta) == refreshKey(&info.MediaRefreshMeta) {
 				resultURL = freshURL
 			}
 		}
 
 		// Also check by part index for the target message if we haven't found our result
-		if wrappedMsg.MessageId == fbMsgID.ID && resultURL == "" {
+		if wrappedMsg.MessageId == fbMsgID.ID && resultURL == "" && info.ItemIndex == nil && info.TemplateIndex == nil {
 			if info.PartIndex >= 0 && info.PartIndex < len(wrappedMsg.BlobAttachments) {
 				att := wrappedMsg.BlobAttachments[info.PartIndex]
 				url := att.PlayableUrl

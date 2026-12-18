@@ -76,6 +76,9 @@ func (c *Client) makeNewSocket() {
 }
 
 func (c *Client) Connect(ctx context.Context) {
+	if c == nil {
+		return
+	}
 	sock := c.socket.Load()
 	if sock == nil {
 		c.log.Error().Msg("Connect() called without initializing socket")

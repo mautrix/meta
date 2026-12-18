@@ -345,13 +345,37 @@ type BrowserConfig struct {
 	AttestationKey   *ecdsa.PrivateKey
 }
 
+type browserScreen struct {
+	page             *BloksBundle
+	state            BrowserState
+	name             string
+	tag              string
+	afadInterval     time.Duration
+	afadCallback     func(context.Context) error
+	initialLocalVars map[BloksVariableID]*BloksScriptLiteral
+}
+
+type afadTimerState struct {
+	interval time.Duration
+	callback func(context.Context) error
+}
+
+type mfaPickerTransition struct {
+	screen browserScreen
+	stack  []browserScreen
+}
+
 type Browser struct {
 	State         BrowserState
 	PreviousState BrowserState
 
-	CurrentPage       *BloksBundle
-	PreviousPage      *BloksBundle
-	PreviousPageState BrowserState
+	CurrentPage                   *BloksBundle
+	currentScreenName             string
+	currentScreenTag              string
+	currentScreenInitialLocalVars map[BloksVariableID]*BloksScriptLiteral
+	screenStack                   []browserScreen
+	mfaPickerTransition           *mfaPickerTransition
+	setupAFADTimers               []*afadTimerState
 
 	Config  *BrowserConfig
 	Bridge  *InterpBridge
@@ -371,11 +395,162 @@ type Browser struct {
 	DialogPreviousState BrowserState
 
 	PasswordResetRequested bool
+	SubmittedUsername      string
 	SubmittedPassword      string
 
-	LastError           l10n.Message
-	PageTransitionCount uint64
-	ActionRPCCount      uint64
+	LastError                l10n.Message
+	PageTransitionCount      uint64
+	ActionRPCCount           uint64
+	pendingIncorrectPassword bool
+}
+
+func (b *Browser) currentScreen() browserScreen {
+	return browserScreen{
+		page:             b.CurrentPage,
+		state:            b.State,
+		name:             b.currentScreenName,
+		tag:              b.currentScreenTag,
+		afadInterval:     b.AFADInterval,
+		afadCallback:     b.AFADCallback,
+		initialLocalVars: b.currentScreenInitialLocalVars,
+	}
+}
+
+func (b *Browser) previousScreen() browserScreen {
+	if len(b.screenStack) == 0 {
+		return browserScreen{}
+	}
+	return b.screenStack[len(b.screenStack)-1]
+}
+
+func (b *Browser) resetMFAPickerLocalVars() {
+	if b.State != StateChooseMFAPage || b.CurrentPage == nil || b.CurrentPage.Interpreter == nil || b.currentScreenInitialLocalVars == nil {
+		return
+	}
+	// Meta's method_picker sets a local loading guard on Continue and relies on VisibilityExtension.on_appear to clear it when the screen reappears.
+	b.CurrentPage.Interpreter.LocalVars = cloneBloksLiteralMap(b.currentScreenInitialLocalVars, 0)
+}
+
+func (b *Browser) setScreen(screen browserScreen) {
+	b.CurrentPage = screen.page
+	b.State = screen.state
+	b.currentScreenName = screen.name
+	b.currentScreenTag = screen.tag
+	b.currentScreenInitialLocalVars = screen.initialLocalVars
+	b.AuthCodeEntryChosen = false
+	b.AFADInterval = screen.afadInterval
+	b.AFADCallback = screen.afadCallback
+	b.resetMFAPickerLocalVars()
+}
+
+func (b *Browser) pushScreen(
+	page *BloksBundle,
+	state BrowserState,
+	name, tag string,
+	afadInterval time.Duration,
+	afadCallback func(context.Context) error,
+) {
+	if b.CurrentPage != nil && b.State != StateInitialMessenger && b.State != StateInitialInstagram && b.State != StateUnknown {
+		saved := b.currentScreen()
+		if saved.state == StateAFADPageWaiting {
+			saved.state = StateAFADPage
+		}
+		b.screenStack = append(b.screenStack, saved)
+	}
+	var initialLocalVars map[BloksVariableID]*BloksScriptLiteral
+	if (state == StateChooseMFAPage || state == StateMFALandingPage) && page != nil && page.Interpreter != nil {
+		initialLocalVars = cloneBloksLiteralMap(page.Interpreter.LocalVars, 0)
+	}
+	b.setScreen(browserScreen{
+		page:             page,
+		state:            state,
+		name:             name,
+		tag:              tag,
+		afadInterval:     afadInterval,
+		afadCallback:     afadCallback,
+		initialLocalVars: initialLocalVars,
+	})
+	b.PageTransitionCount++
+}
+
+func (b *Browser) popScreen(stateOverride BrowserState) {
+	if len(b.screenStack) == 0 {
+		return
+	}
+	last := len(b.screenStack) - 1
+	prev := b.screenStack[last]
+	b.screenStack[last] = browserScreen{}
+	b.screenStack = b.screenStack[:last]
+	if stateOverride != StateUnknown {
+		prev.state = stateOverride
+	}
+	b.setScreen(prev)
+}
+
+func (b *Browser) saveMFAPickerTransition() {
+	if b.State == StateChooseMFAPage && b.mfaPickerTransition == nil {
+		b.mfaPickerTransition = &mfaPickerTransition{
+			screen: b.currentScreen(),
+			stack:  slices.Clone(b.screenStack),
+		}
+	}
+}
+
+func (b *Browser) restoreMFAPicker(pickerTransition *mfaPickerTransition) {
+	if pickerTransition != nil {
+		b.screenStack = slices.Clone(pickerTransition.stack)
+		b.setScreen(pickerTransition.screen)
+	}
+}
+
+func (b *Browser) rejectMFALandingFromPicker(pickerTransition *mfaPickerTransition, singleMethodErr error) error {
+	b.restoreMFAPicker(pickerTransition)
+	b.resetMFAPickerLocalVars()
+	if !b.MFACanGoBack {
+		return singleMethodErr
+	}
+	b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
+	return nil
+}
+
+func (b *Browser) finishMFAPickerTransition() error {
+	pickerTransition := b.mfaPickerTransition
+	b.mfaPickerTransition = nil
+	if pickerTransition == nil || b.State != StateMFALandingPage {
+		return nil
+	}
+	err := b.profile.errors.NoSupportedMFA
+	if b.currentScreenName == "com.bloks.www.ap.two_step_verification.google_oauth" {
+		err = b.profile.errors.MandatoryOAuth
+	}
+	return b.rejectMFALandingFromPicker(pickerTransition, err)
+}
+
+func (b *Browser) resolveRestoredLandingState(target browserScreen, leftMFAPicker bool) BrowserState {
+	if target.state != StateMFALandingPage {
+		return target.state
+	}
+	switch target.name {
+	case "com.bloks.www.ap.two_step_verification.approve_from_another_device",
+		"com.bloks.www.two_step_verification.approve_from_another_device":
+		if leftMFAPicker {
+			return StateAFADPage
+		}
+		return StateMFALandingPage
+	case "com.bloks.www.ap.two_step_verification.google_oauth":
+		if b.profile.hasMFAMethodsOnLanding(target.page) {
+			return StateChooseMFAPage
+		}
+		return StateMFALandingPage
+	default:
+		if resolved := b.profile.twoStepEntrypointState(target.page); resolved != StateMFALandingPage {
+			return resolved
+		}
+		if leftMFAPicker && findAFADNotification(target.page) != nil {
+			return StateAFADPage
+		}
+		return StateMFALandingPage
+	}
 }
 
 func (b *Browser) passwordResetRequiredError() error {
@@ -397,6 +572,72 @@ func isInvalidCredentialsError(err error) bool {
 	message := err.Error()
 	return strings.Contains(message, "Invalid username or password") ||
 		strings.Contains(message, "The password you entered is incorrect")
+}
+
+func isComponentHidden(ctx context.Context, interp *Interpreter, comp *BloksTreeComponent) bool {
+	if comp.Attributes["visibility"] != nil {
+		return comp.GetAttribute("visibility") != "visible"
+	}
+	bind := comp.Attributes["on_bind"]
+	if bind == nil {
+		return false
+	}
+	scripts, ok := bind.BloksTreeNodeContent.(*BloksTreeScriptSet)
+	if !ok {
+		return false
+	}
+	script, ok := scripts.Scripts["visibility"]
+	if !ok {
+		return false
+	}
+	if interp == nil {
+		return true
+	}
+	vis, err := evalAs[string](ctx, interp, &script.AST, "on_bind.visibility")
+	return err != nil || vis != "visible"
+}
+
+func hasVisibleIncorrectPasswordText(ctx context.Context, page *BloksBundle) bool {
+	if page == nil {
+		return false
+	}
+	return page.FindDescendant(func(comp *BloksTreeComponent) bool {
+		if comp.ComponentID != "bk.data.TextSpan" || !strings.Contains(comp.GetAttribute("text"), "The password you entered is incorrect") {
+			return false
+		}
+		return comp.FindAncestor(func(anc *BloksTreeComponent) bool {
+			return isComponentHidden(ctx, page.Interpreter, anc)
+		}) == nil
+	}) != nil
+}
+
+func cloneBloksLiteral(lit *BloksScriptLiteral, depth int) *BloksScriptLiteral {
+	if lit == nil || depth > 16 {
+		return lit
+	}
+	switch val := lit.Value().(type) {
+	case map[string]*BloksScriptLiteral:
+		return BloksLiteralOf(cloneBloksLiteralMap(val, depth+1))
+	case []*BloksScriptLiteral:
+		cloned := make([]*BloksScriptLiteral, len(val))
+		for i, item := range val {
+			cloned[i] = cloneBloksLiteral(item, depth+1)
+		}
+		return BloksLiteralOf(cloned)
+	default:
+		return lit
+	}
+}
+
+func cloneBloksLiteralMap[K ~string](src map[K]*BloksScriptLiteral, depth int) map[K]*BloksScriptLiteral {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[K]*BloksScriptLiteral, len(src))
+	for k, v := range src {
+		dst[k] = cloneBloksLiteral(v, depth)
+	}
+	return dst
 }
 
 func IsUnsupportedFlowError(err error) bool {
@@ -466,6 +707,13 @@ func (b *Browser) credentialsStep() *bridgev2.LoginStep {
 
 func (b *Browser) stepID(name string) string {
 	return b.profile.stepIDPrefix + "." + name
+}
+
+func (b *Browser) notConnectedMessage(username string) l10n.Message {
+	if strings.Contains(username, "@") {
+		return msgErrEmailNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
+	}
+	return msgErrUsernameNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
 }
 
 func (b *Browser) rejectedCodeMessage() l10n.Message {
@@ -867,9 +1115,18 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			}
 			return action, nil
 		},
-		DisplayNewScreen: func(ctx context.Context, name string, page *BloksBundle) error {
+		DisplayNewScreen: func(ctx context.Context, name, tag string, page *BloksBundle) (retErr error) {
 			log := zerolog.Ctx(ctx)
 			log.Debug().Str("state", string(b.State)).Str("screen", name).Msg("Displaying new screen from Bloks")
+			pickerTransition := b.mfaPickerTransition
+			b.mfaPickerTransition = nil
+			fromMFAPicker := b.State == StateChooseMFAPage || pickerTransition != nil
+			prevTransitions := b.PageTransitionCount
+			defer func() {
+				if retErr != nil && pickerTransition != nil && b.PageTransitionCount == prevTransitions {
+					b.restoreMFAPicker(pickerTransition)
+				}
+			}()
 			newState := StateUnknown
 			switch name {
 			case "com.bloks.www.caa.login.login_homepage":
@@ -893,7 +1150,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				b.MFACanGoBack = hasTryAnotherWay(page)
 				switch newState {
 				case StateTOTPPage, StateBackupCodePage, StateWhatsAppPage, StateSMSPage, StateCodeEntryPage:
-					if b.MFACanGoBack && b.State != StateChooseMFAPage {
+					if b.MFACanGoBack && !fromMFAPicker {
 						newState = StateMFALandingPage
 					}
 				}
@@ -908,7 +1165,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				// from. But in case we already went to the method picker and picked
 				// AFAD, then we will end up back here and we want to actually do
 				// AFAD, not redirect back to the picker again.
-				if b.State == StateChooseMFAPage {
+				if fromMFAPicker {
 					newState = StateAFADPage
 				} else {
 					newState = StateMFALandingPage
@@ -922,6 +1179,12 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			case "com.bloks.www.caa.ar.auth_method":
 				newState = b.profile.authMethodState
 			case "com.bloks.www.ap.two_step_verification.google_oauth":
+				if fromMFAPicker {
+					return b.rejectMFALandingFromPicker(pickerTransition, b.profile.errors.MandatoryOAuth)
+				}
+				if !hasTryAnotherWay(page) && !b.profile.hasMFAMethodsOnLanding(page) {
+					return b.profile.errors.MandatoryOAuth
+				}
 				newState = StateMFALandingPage
 			case "com.bloks.www.two_factor_login.enter_totp_code",
 				"com.bloks.www.two_step_verification.enter_totp_code",
@@ -966,17 +1229,22 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				return fmt.Errorf("can't handle new screen %s in state %s", name, b.State)
 			}
 
+			setupTimer := &afadTimerState{}
+			b.setupAFADTimers = append(b.setupAFADTimers, setupTimer)
 			err := page.SetupInterpreter(ctx, b.Bridge, b.CurrentPage.GetInterpreter(), true)
+			last := len(b.setupAFADTimers) - 1
+			b.setupAFADTimers[last] = nil
+			b.setupAFADTimers = b.setupAFADTimers[:last]
 			if err != nil {
 				return err
 			}
 
-			b.PreviousPage = b.CurrentPage
-			b.PreviousPageState = b.State
-			b.CurrentPage = page
-			b.State = newState
-			b.PageTransitionCount += 1
-			b.AuthCodeEntryChosen = false
+			incorrectPassword := newState == StateChooseMFAPage &&
+				(hasVisibleIncorrectPasswordText(ctx, page) ||
+					(b.State == StateMFALandingPage && hasVisibleIncorrectPasswordText(ctx, b.CurrentPage)))
+
+			b.pushScreen(page, newState, name, tag, setupTimer.interval, setupTimer.callback)
+			b.pendingIncorrectPassword = incorrectPassword
 			return nil
 		},
 		HandleLoginResponse: func(ctx context.Context, data string) error {
@@ -1000,8 +1268,13 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 		StartTimer: func(name string, interval time.Duration, callback func(context.Context) error) error {
 			switch name {
 			case "approve_from_another_device_polling_timer":
-				b.AFADInterval = interval
-				b.AFADCallback = callback
+				if n := len(b.setupAFADTimers); n > 0 {
+					b.setupAFADTimers[n-1].interval = interval
+					b.setupAFADTimers[n-1].callback = callback
+				} else {
+					b.AFADInterval = interval
+					b.AFADCallback = callback
+				}
 			case "afad_auto_redirect_timer":
 			case "notif_delivery_status_polling":
 				if !b.profile.supportsNotificationTimer {
@@ -1020,8 +1293,17 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			switch name {
 			case "wa_retriever":
 			case "approve_from_another_device_polling_timer":
-				b.AFADInterval = 0
-				b.AFADCallback = nil
+				if n := len(b.setupAFADTimers); n > 0 {
+					b.setupAFADTimers[n-1].interval = 0
+					b.setupAFADTimers[n-1].callback = nil
+				} else {
+					b.AFADInterval = 0
+					b.AFADCallback = nil
+					for i := range b.screenStack {
+						b.screenStack[i].afadInterval = 0
+						b.screenStack[i].afadCallback = nil
+					}
+				}
 			case "afad_auto_redirect_timer":
 			case "notif_delivery_status_polling":
 				if !b.profile.supportsNotificationTimer {
@@ -1055,15 +1337,56 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			return nil
 		},
 		PopScreen: func(ctx context.Context, style string) error {
-			if b.PreviousPage == nil || b.PreviousPageState == StateUnknown {
+			prev := b.previousScreen()
+			if prev.page == nil || prev.state == StateUnknown {
 				return fmt.Errorf("can't pop screen without page history")
 			}
+			leftMFAPicker := b.State == StateChooseMFAPage || b.mfaPickerTransition != nil
+			b.saveMFAPickerTransition()
+			prev.state = b.resolveRestoredLandingState(prev, leftMFAPicker)
 			zerolog.Ctx(ctx).Debug().
 				Str("state", string(b.State)).
 				Str("style", style).
+				Str("new_state", string(prev.state)).
 				Msg("Popping native Bloks screen")
-			b.CurrentPage, b.PreviousPage = b.PreviousPage, b.CurrentPage
-			b.State, b.PreviousPageState = b.PreviousPageState, b.State
+			b.popScreen(prev.state)
+			b.pendingIncorrectPassword = false
+			return nil
+		},
+		UnwindToScreen: func(ctx context.Context, tag string) error {
+			if tag == "" {
+				return fmt.Errorf("can't unwind to screen with empty tag")
+			}
+			if b.currentScreenTag == tag {
+				b.resetMFAPickerLocalVars()
+				return nil
+			}
+			idx := -1
+			for i := len(b.screenStack) - 1; i >= 0; i-- {
+				if b.screenStack[i].tag == tag {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return fmt.Errorf("can't unwind to screen %q that isn't in page history", tag)
+			}
+			leftMFAPicker := b.State == StateChooseMFAPage || b.mfaPickerTransition != nil ||
+				slices.ContainsFunc(b.screenStack[idx+1:], func(screen browserScreen) bool {
+					return screen.state == StateChooseMFAPage
+				})
+			b.saveMFAPickerTransition()
+			target := b.screenStack[idx]
+			target.state = b.resolveRestoredLandingState(target, leftMFAPicker)
+			zerolog.Ctx(ctx).Debug().
+				Str("state", string(b.State)).
+				Str("tag", tag).
+				Str("new_state", string(target.state)).
+				Msg("Unwinding to native Bloks screen")
+			clear(b.screenStack[idx:])
+			b.screenStack = b.screenStack[:idx]
+			b.setScreen(target)
+			b.pendingIncorrectPassword = false
 			return nil
 		},
 		HandleVariableChange: func(ctx context.Context, name string, value *BloksScriptLiteral) error {
@@ -1269,7 +1592,11 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		log.Debug().Str("cur_state", string(b.State)).Strs("user_input", fields).Msg("Executing login step")
 	}
 	prevState := b.State
+	prevPage := b.CurrentPage
 	prevPageTransitionCount := b.PageTransitionCount
+	if b.State != StateMFALandingPage {
+		b.mfaPickerTransition = nil
+	}
 	switch b.State {
 
 	case StateDialog:
@@ -1368,7 +1695,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if err != nil {
 			return nil, fmt.Errorf("rpc %s: %w", rpc, err)
 		}
-		if err = b.Bridge.DisplayNewScreen(ctx, rpc, page); err != nil {
+		if err = b.Bridge.DisplayNewScreen(ctx, rpc, "", page); err != nil {
 			return nil, fmt.Errorf("displaying initial Instagram login screen: %w", err)
 		}
 
@@ -1432,6 +1759,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		// Set up in case we don't navigate to a new page successfully
 		delete(userInput, "username")
 		delete(userInput, "password")
+		b.SubmittedUsername = username
 		b.SubmittedPassword = password
 		b.LastError = b.profile.loginRejected
 
@@ -1462,11 +1790,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				b.LastError = msgErrInvalidCredentials.Message()
 			} else if strings.Contains(err.Error(), "isn’t connected to an account") || strings.Contains(err.Error(), "isn't connected to an account") {
 				// Note matching both unicode + ASCII apostrophe - unicode appears to be what Meta uses
-				if strings.Contains(username, "@") {
-					b.LastError = msgErrEmailNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
-				} else {
-					b.LastError = msgErrUsernameNotConnected.Render(l10n.Params{"service": b.profile.serviceName})
-				}
+				b.LastError = b.notConnectedMessage(username)
 			} else if strings.Contains(err.Error(), "com.bloks.www.caa.assistive_login_confirmation") {
 				// Facebook tries to send us to this screen when they think we are
 				// demonstrating substantial incompetence at entering an email
@@ -1579,7 +1903,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 	case StatePasswordFormPage:
 		password := userInput["password"]
-		if password == "" && b.PreviousPageState == StateSuggestedAccountPage {
+		if password == "" && b.previousScreen().state == StateSuggestedAccountPage {
 			password = b.SubmittedPassword
 		}
 		b.SubmittedPassword = ""
@@ -1962,7 +2286,15 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 	case StateMFALandingPage:
+		if b.mfaPickerTransition != nil {
+			if err := b.finishMFAPickerTransition(); err != nil {
+				return nil, err
+			}
+			delete(userInput, "mfatype")
+			return b.DoLoginStep(ctx, userInput)
+		}
 		if b.profile.hasMFAMethodsOnLanding(b.CurrentPage) {
+			b.pendingIncorrectPassword = hasVisibleIncorrectPasswordText(ctx, b.CurrentPage)
 			b.State = StateChooseMFAPage
 			break
 		}
@@ -1989,7 +2321,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if len(foundMethods) == 0 {
 			if numIgnored > 0 {
 				return nil, b.profile.errors.NoSupportedMFA
-			} else if b.PreviousPageState == StatePasskeyPage {
+			} else if b.previousScreen().state == StatePasskeyPage {
 				return nil, b.profile.errors.MandatoryPasskey
 			}
 			return nil, fmt.Errorf("couldn't find any mfa types at all")
@@ -1997,10 +2329,17 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 		var landingMethod string
 		landingState := StateUnknown
-		if b.PreviousPageState == StateMFALandingPage {
-			landingState = b.profile.twoStepEntrypointState(b.PreviousPage)
+		if prev := b.previousScreen(); prev.state == StateMFALandingPage {
+			landingState = b.profile.twoStepEntrypointState(prev.page)
 			if i := slices.IndexFunc(methodNames, func(name string) bool { return mfaMethodPageState(name) == landingState }); i >= 0 {
 				landingMethod = methodNames[i]
+			}
+		}
+
+		if b.pendingIncorrectPassword {
+			b.pendingIncorrectPassword = false
+			if b.LastError.IsZero() {
+				b.LastError = msgErrIncorrectPassword.Message()
 			}
 		}
 
@@ -2033,22 +2372,50 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, b.profile.invalidMFAMethodError(chosenMethod)
 		}
 		delete(userInput, "mfatype")
+		b.LastError = l10n.Message{}
 		if chosenMethod == landingMethod {
 			log.Debug().Str("state", string(landingState)).Msg("Returning to the code page Meta opened first")
-			b.CurrentPage = b.PreviousPage
-			b.State = landingState
+			b.popScreen(landingState)
 			b.MFACanGoBack = len(foundMethods) > 1
 			break
 		}
 
+		b.MFACanGoBack = len(foundMethods) > 1
+		pickerPage := b.CurrentPage
+		var sessionStoreSnapshot map[string]*BloksScriptLiteral
+		var localVarsSnapshot map[BloksVariableID]*BloksScriptLiteral
+		if pickerPage.Interpreter != nil {
+			sessionStoreSnapshot = cloneBloksLiteralMap(pickerPage.Interpreter.SessionStore, 0)
+			localVarsSnapshot = cloneBloksLiteralMap(pickerPage.Interpreter.LocalVars, 0)
+		}
+		restorePickerState := func() {
+			if b.State != StateChooseMFAPage || b.CurrentPage != pickerPage || pickerPage.Interpreter == nil {
+				return
+			}
+			if pickerPage.Interpreter.SessionStore != nil && sessionStoreSnapshot != nil {
+				clear(pickerPage.Interpreter.SessionStore)
+				maps.Copy(pickerPage.Interpreter.SessionStore, sessionStoreSnapshot)
+			}
+			if pickerPage.Interpreter.LocalVars != nil && localVarsSnapshot != nil {
+				maps.Copy(pickerPage.Interpreter.LocalVars, localVarsSnapshot)
+			}
+		}
 		err := foundMethods[chosenMethod].
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
+			b.restoreMFAPicker(b.mfaPickerTransition)
+			b.mfaPickerTransition = nil
+			restorePickerState()
 			return nil, b.profile.mfaMethodTapError(chosenMethod, err)
 		}
-		b.MFACanGoBack = len(foundMethods) > 1
-		if !b.profile.shouldContinueAfterMFAMethod(b.State) {
+		if err = b.finishMFAPickerTransition(); err != nil {
+			return nil, err
+		}
+		if !b.LastError.IsZero() || !b.profile.shouldContinueAfterMFAMethod(b.State) {
+			if b.PageTransitionCount == prevPageTransitionCount {
+				restorePickerState()
+			}
 			break
 		}
 
@@ -2059,9 +2426,16 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		var checkpointErr CheckpointError
 		toast, isToast := errors.AsType[ToastError](err)
 		if err != nil && (errors.As(err, &checkpointErr) || !isToast && !strings.HasSuffix(err.Error(), ": Please try again.")) {
+			b.restoreMFAPicker(b.mfaPickerTransition)
+			b.mfaPickerTransition = nil
+			restorePickerState()
 			return nil, fmt.Errorf("tapping continue button: %w", err)
 		}
+		if err = b.finishMFAPickerTransition(); err != nil {
+			return nil, err
+		}
 		if b.PageTransitionCount == prevPageTransitionCount {
+			restorePickerState()
 			b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
 			if isToast {
 				b.LastError = toastMessage(toast)
@@ -2130,16 +2504,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		b.profile.finishCodeSubmission(b, StateTOTPPage, actionRPCCountBefore)
 
 	case StateAFADPage:
-		notif := b.CurrentPage.FindDescendant(FilterByAttributePrefix(
-			"bk.data.TextSpan", "text",
-			// Covers both "We sent a notification" and "We sent an Instagram notification"/etc
-			"We sent a",
-			"Open the notification",
-			"You need to sign in on",
-		))
-		if notif == nil {
-			notif = b.CurrentPage.FindDescendant(FilterByAttributePrefix("bk.data.TextSpan", "text", "Check your notifications"))
-		}
+		notif := findAFADNotification(b.CurrentPage)
 		if notif == nil {
 			return nil, fmt.Errorf("couldn't find AFAD notification info")
 		}
@@ -2343,10 +2708,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				//
 				// Warning: I haven't tested the "return to previous screen" logic.
 				log.Debug().Err(err).Msg("Got error from no-op captcha on_mount script")
-				if isInvalidCredentialsError(err) && b.PreviousState == StateEmailPasswordPage {
+				if isInvalidCredentialsError(err) && b.PreviousState == StateEmailPasswordPage && b.previousScreen().state == StateEmailPasswordPage {
 					log.Debug().Str("cur_state", string(b.State)).Str("prev_state", string(b.PreviousState)).Msg("Returning to previous Bloks screen")
-					b.State = StateEmailPasswordPage
-					b.CurrentPage = b.PreviousPage
+					b.popScreen(StateEmailPasswordPage)
 					b.LastError = msgErrInvalidCredentials.Message()
 				} else {
 					return nil, fmt.Errorf("no-op captcha on_mount script: %w", err)
@@ -2554,6 +2918,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 	case StateSuggestedAccountPage:
+		returnScreen, returnStackLen := b.previousScreen(), len(b.screenStack)-1
 		// "We couldn't find an account matching the login info you entered, but found an
 		// account that closely matches based on your login history". Identifying details of
 		// the account are shown on screen.
@@ -2568,6 +2933,17 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
 			return nil, fmt.Errorf("tapping continue: %w", err)
+		}
+		if b.PageTransitionCount > prevPageTransitionCount && b.State == StateSuggestedAccountPage {
+			if returnScreen.state != StateEmailPasswordPage || returnStackLen < 0 {
+				return nil, b.uninformativeLoginError("suggested_account")
+			}
+			clear(b.screenStack[returnStackLen:])
+			b.screenStack = b.screenStack[:returnStackLen]
+			b.setScreen(returnScreen)
+			b.pendingIncorrectPassword = false
+			b.LastError = b.notConnectedMessage(b.SubmittedUsername)
+			step = b.credentialsStep()
 		}
 
 	default:
@@ -2607,7 +2983,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				Str("cur_state", string(b.State)).
 				Bool("has_last_error", true).
 				Msg("Got intra-screen error, remaining in current state")
-		} else if b.PageTransitionCount > prevPageTransitionCount {
+		} else if b.PageTransitionCount > prevPageTransitionCount || b.CurrentPage != prevPage {
 			// This seems to happen sometimes on the CAA page. If we determine that
 			// login is never successful after that happens, we can make this an error
 			// again.
@@ -3007,6 +3383,22 @@ func hasTryAnotherWay(page *BloksBundle) bool {
 	return page.FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Try another way")).FindContainingButton() != nil
 }
 
+func findAFADNotification(page *BloksBundle) *BloksTreeComponent {
+	if page == nil {
+		return nil
+	}
+	notif := page.FindDescendant(FilterByAttributePrefix(
+		"bk.data.TextSpan", "text",
+		"We sent a",
+		"Open the notification",
+		"You need to sign in on",
+	))
+	if notif == nil {
+		notif = page.FindDescendant(FilterByAttributePrefix("bk.data.TextSpan", "text", "Check your notifications"))
+	}
+	return notif
+}
+
 func isPasskeyPrompt(page *BloksBundle) bool {
 	return page.FindDescendant(func(comp *BloksTreeComponent) bool {
 		return comp.ComponentID == "bk.data.TextSpan" &&
@@ -3047,9 +3439,9 @@ func (b *Browser) globalConsistencyString(key string) string {
 			}
 		}
 	}
-	for _, page := range []*BloksBundle{b.CurrentPage, b.PreviousPage} {
+	findInPage := func(page *BloksBundle) (string, bool) {
 		if page == nil {
-			continue
+			return "", false
 		}
 		for _, item := range page.Layout.Payload.Variables {
 			if item.Info.Name != key {
@@ -3058,10 +3450,19 @@ func (b *Browser) globalConsistencyString(key string) string {
 			for _, vars := range []map[BloksVariableID]*BloksScriptLiteral{interp.GlobalVars, interp.LocalVars} {
 				if val := vars[BloksVariableID(item.ID)]; val != nil {
 					if str, ok := val.Value().(string); ok {
-						return str
+						return str, true
 					}
 				}
 			}
+		}
+		return "", false
+	}
+	if val, ok := findInPage(b.CurrentPage); ok {
+		return val
+	}
+	for i := len(b.screenStack) - 1; i >= 0; i-- {
+		if val, ok := findInPage(b.screenStack[i].page); ok {
+			return val
 		}
 	}
 	return ""
