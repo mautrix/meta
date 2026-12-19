@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/ptr"
+	"go.mau.fi/util/shape"
 	"golang.org/x/exp/maps"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -784,7 +785,39 @@ func (m *MetaClient) wrapReaction(portalKey networkid.PortalKey, uncertainReceiv
 }
 
 func (m *MetaClient) handleUpsertReaction(tk handlerParams, evt *table.LSUpsertReaction) bridgev2.RemoteEvent {
-	return m.wrapReaction(tk.Portal, tk.IsUncertainReceiver(), evt.ActorId, evt.MessageId, evt.Reaction)
+	wrapped := m.wrapReaction(tk.Portal, tk.IsUncertainReceiver(), evt.ActorId, evt.MessageId, evt.Reaction)
+	if evt.Reaction == "" {
+		baseLogContext := wrapped.LogContext
+		wrapped.LogContext = func(c zerolog.Context) zerolog.Context {
+			return baseLogContext(c).
+				Str("reaction_source", "LSUpsertReaction").
+				Int64("authority_level", evt.AuthorityLevel).
+				Bool("has_timestamp", evt.TimestampMs != 0).
+				Str("unrecognized_shape", unrecognizedShape(evt.Unrecognized))
+		}
+	}
+	return wrapped
+}
+
+func unrecognizedShape(unrecognized map[int]any) string {
+	if len(unrecognized) == 0 {
+		return ""
+	}
+	maxIndex := 0
+	for index := range unrecognized {
+		maxIndex = max(maxIndex, index)
+	}
+	fields := make([]any, maxIndex)
+	for index, value := range unrecognized {
+		if index <= 0 {
+			continue
+		} else if number, ok := value.(int64); ok {
+			fields[index-1] = float64(number)
+		} else {
+			fields[index-1] = value
+		}
+	}
+	return shape.PbliteValue(fields)
 }
 
 func (m *MetaClient) handleDeleteReaction(tk handlerParams, evt *table.LSDeleteReaction) bridgev2.RemoteEvent {
