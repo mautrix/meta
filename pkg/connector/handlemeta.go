@@ -90,7 +90,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		}
 		m.parseAndQueueTable(ctx, evt, false)
 	case *messagix.CookiesUpdatedEvent:
-		go m.saveCookies(context.WithoutCancel(ctx))
+		m.saveCookies(context.WithoutCancel(ctx))
 	case *messagix.NativeMailboxCursorEvent:
 		m.nativeMailboxCursor.Store(evt)
 		if evt.Cursor == "" {
