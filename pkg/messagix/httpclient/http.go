@@ -48,6 +48,9 @@ type HTTPClient struct {
 
 	LogRedactedLoginResponses bool
 	USDID                     string
+
+	// OnCookiesUpdated is called after a response changed the stored cookies.
+	OnCookiesUpdated func(ctx context.Context)
 }
 
 type Client interface {
@@ -690,7 +693,7 @@ func (c *HTTPClient) fetchPageData(ctx context.Context, page string) ([]byte, er
 		return e.Strs("cookie_names", c.parent.GetCookies().GetNames())
 	})
 	if response != nil {
-		c.parent.GetCookies().UpdateFromResponse(response)
+		c.updateCookies(ctx, response)
 		if err != nil && c.LogRedactedLoginResponses {
 			evt := c.log.Debug().
 				Str("url", page).
@@ -704,6 +707,12 @@ func (c *HTTPClient) fetchPageData(ctx context.Context, page string) ([]byte, er
 		}
 	}
 	return responseBody, err
+}
+
+func (c *HTTPClient) updateCookies(ctx context.Context, resp *http.Response) {
+	if c.parent.GetCookies().UpdateFromResponse(resp) && c.OnCookiesUpdated != nil {
+		c.OnCookiesUpdated(ctx)
+	}
 }
 
 func (c *HTTPClient) BuildHeaders(withCookies, isSecFetchDocument bool) http.Header {

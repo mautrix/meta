@@ -193,9 +193,11 @@ func (c *Cookies) SetWWWClaim(claim string) {
 	c.igWWWClaim = claim
 }
 
-func (c *Cookies) UpdateFromResponse(r *http.Response) {
+// UpdateFromResponse applies the Set-Cookie headers of a response and reports
+// whether any stored cookie value was added, changed or removed.
+func (c *Cookies) UpdateFromResponse(r *http.Response) (changed bool) {
 	if c == nil || r == nil {
-		return
+		return false
 	}
 	c.lock.Lock()
 	defer c.lock.Unlock()
@@ -204,10 +206,14 @@ func (c *Cookies) UpdateFromResponse(r *http.Response) {
 	}
 	now := time.Now()
 	for _, cookie := range r.Cookies() {
+		name := MetaCookieName(cookie.Name)
+		oldValue, existed := c.values[name]
 		if cookie.MaxAge < 0 || (cookie.MaxAge == 0 && !cookie.Expires.IsZero() && cookie.Expires.Before(now)) {
-			delete(c.values, MetaCookieName(cookie.Name))
+			delete(c.values, name)
+			changed = changed || existed
 		} else {
-			c.values[MetaCookieName(cookie.Name)] = cookie.Value
+			c.values[name] = cookie.Value
+			changed = changed || !existed || oldValue != cookie.Value
 		}
 	}
 	if c.Platform == types.Instagram {
@@ -218,6 +224,7 @@ func (c *Cookies) UpdateFromResponse(r *http.Response) {
 	if wwwClaim := r.Header.Get("x-ig-set-www-claim"); wwwClaim != "" {
 		c.igWWWClaim = wwwClaim
 	}
+	return
 }
 
 func (c *Cookies) updateRawIGRoutingCookie(rawCookie string, now time.Time) {

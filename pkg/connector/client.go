@@ -623,6 +623,14 @@ func (m *MetaClient) saveConnectionState(ctx context.Context, state json.RawMess
 	}
 }
 
+func (m *MetaClient) saveCookies(ctx context.Context) {
+	if err := m.UserLogin.Save(ctx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save updated cookies")
+	} else {
+		zerolog.Ctx(ctx).Debug().Msg("Saved updated cookies")
+	}
+}
+
 func (m *MetaClient) saveNativeMailboxCursor(ctx context.Context, force bool) {
 	evt := m.nativeMailboxCursor.Load()
 	if evt == nil || (evt.Cursor != "" && m.unhandledTables.Load() > 0) {

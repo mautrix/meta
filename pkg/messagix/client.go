@@ -93,6 +93,9 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 	cli.configs = httpclient.NewConfigs(cli)
 	cli.http = httpclient.NewHTTPClient(cli, cli.configs, cfg.ClientSettings)
 	cli.http.LogRedactedLoginResponses = cfg.LogRedactedLoginResponses
+	cli.http.OnCookiesUpdated = func(ctx context.Context) {
+		cli.HandleEvent(ctx, &CookiesUpdatedEvent{})
+	}
 	cli.nextTaskID.Store(-1) // start from 0
 	cli.connectionLoopStopped.Set()
 
