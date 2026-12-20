@@ -193,11 +193,22 @@ func (c *Cookies) SetWWWClaim(claim string) {
 	c.igWWWClaim = claim
 }
 
+// CookieUpdate describes what a response did to the stored cookies.
+type CookieUpdate struct {
+	// Changed is true if any stored cookie value was added, changed or removed.
+	Changed bool
+	// RemovedSession is true if the response removed a session or user ID cookie
+	// (xs, c_user, sessionid or ds_user_id).
+	RemovedSession bool
+}
+
+var sessionCookies = []MetaCookieName{FBCookieXS, FBCookieCUser, IGCookieSessionID, IGCookieDSUserID}
+
 // UpdateFromResponse applies the Set-Cookie headers of a response and reports
-// whether any stored cookie value was added, changed or removed.
-func (c *Cookies) UpdateFromResponse(r *http.Response) (changed bool) {
+// what changed.
+func (c *Cookies) UpdateFromResponse(r *http.Response) (update CookieUpdate) {
 	if c == nil || r == nil {
-		return false
+		return
 	}
 	c.lock.Lock()
 	defer c.lock.Unlock()
@@ -210,10 +221,13 @@ func (c *Cookies) UpdateFromResponse(r *http.Response) (changed bool) {
 		oldValue, existed := c.values[name]
 		if cookie.MaxAge < 0 || (cookie.MaxAge == 0 && !cookie.Expires.IsZero() && cookie.Expires.Before(now)) {
 			delete(c.values, name)
-			changed = changed || existed
+			if existed {
+				update.Changed = true
+				update.RemovedSession = update.RemovedSession || slices.Contains(sessionCookies, name)
+			}
 		} else {
 			c.values[name] = cookie.Value
-			changed = changed || !existed || oldValue != cookie.Value
+			update.Changed = update.Changed || !existed || oldValue != cookie.Value
 		}
 	}
 	if c.Platform == types.Instagram {

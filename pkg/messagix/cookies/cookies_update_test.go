@@ -22,20 +22,20 @@ func TestUpdateFromResponseReportsChanges(t *testing.T) {
 	tests := []struct {
 		name       string
 		setCookies []string
-		want       bool
+		want       CookieUpdate
 	}{
-		{"no cookies", nil, false},
-		{"same value", []string{"xs=session; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, false},
-		{"new cookie", []string{"oo=v1; Max-Age=157680000; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, true},
-		{"new cookie again", []string{"oo=v1; Max-Age=157680000; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, false},
-		{"removed cookie", []string{"fr=deleted; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, true},
-		{"removing missing cookie", []string{"fr=deleted; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, false},
-		{"changed value", []string{"xs=rotated; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, true},
-		{"one of several changed", []string{"xs=rotated; Path=/", "datr=new; Path=/"}, true},
+		{"no cookies", nil, CookieUpdate{}},
+		{"same value", []string{"xs=session; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, CookieUpdate{}},
+		{"new cookie", []string{"oo=v1; Max-Age=157680000; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, CookieUpdate{Changed: true}},
+		{"new cookie again", []string{"oo=v1; Max-Age=157680000; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, CookieUpdate{}},
+		{"removed cookie", []string{"fr=deleted; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, CookieUpdate{Changed: true}},
+		{"removing missing cookie", []string{"fr=deleted; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, CookieUpdate{}},
+		{"changed session value", []string{"xs=rotated; Path=/; Domain=.facebook.com; Secure; HttpOnly"}, CookieUpdate{Changed: true}},
+		{"one of several changed", []string{"xs=rotated; Path=/", "datr=new; Path=/"}, CookieUpdate{Changed: true}},
 	}
 	for _, tt := range tests {
 		if got := c.UpdateFromResponse(responseWithCookies(tt.setCookies...)); got != tt.want {
-			t.Errorf("%s: UpdateFromResponse() = %v, want %v", tt.name, got, tt.want)
+			t.Errorf("%s: UpdateFromResponse() = %+v, want %+v", tt.name, got, tt.want)
 		}
 	}
 
@@ -56,12 +56,26 @@ func TestUpdateFromResponseReportsChanges(t *testing.T) {
 	}
 }
 
+func TestUpdateFromResponseRemovedSession(t *testing.T) {
+	for _, name := range []string{"xs", "c_user"} {
+		c := &Cookies{Platform: types.Facebook}
+		c.UpdateValues(map[MetaCookieName]string{FBCookieXS: "session", FBCookieCUser: "4"})
+		got := c.UpdateFromResponse(responseWithCookies(name + "=deleted; Max-Age=0; Path=/"))
+		if want := (CookieUpdate{Changed: true, RemovedSession: true}); got != want {
+			t.Errorf("removing %s: UpdateFromResponse() = %+v, want %+v", name, got, want)
+		}
+		if c.Get(MetaCookieName(name)) != "" {
+			t.Errorf("removing %s: cookie still set", name)
+		}
+	}
+}
+
 func TestUpdateFromResponseNil(t *testing.T) {
 	var c *Cookies
-	if c.UpdateFromResponse(responseWithCookies("xs=1")) {
+	if c.UpdateFromResponse(responseWithCookies("xs=1")).Changed {
 		t.Error("nil cookies reported a change")
 	}
-	if (&Cookies{}).UpdateFromResponse(nil) {
+	if (&Cookies{}).UpdateFromResponse(nil).Changed {
 		t.Error("nil response reported a change")
 	}
 }
