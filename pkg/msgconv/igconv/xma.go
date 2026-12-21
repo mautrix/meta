@@ -86,7 +86,7 @@ func (mc *MessageConverter) wrapXMACaption(ctx context.Context, xma *slidetypes.
 	}
 	if err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Str("url", xma.TargetURL).Msg("Failed to parse XMA target URL")
-	} else if targetURL.String() != "" {
+	} else if (targetURL.Scheme == "https" || targetURL.Scheme == "http") && targetURL.Host != "" {
 		fullTargetURL := targetURL.String()
 		targetURL.RawQuery = ""
 		captionHTML += fmt.Sprintf(`<p><a href="%s">%s</a></p>`, html.EscapeString(fullTargetURL), html.EscapeString(targetURL.String()))
@@ -99,10 +99,22 @@ func (mc *MessageConverter) wrapXMACaption(ctx context.Context, xma *slidetypes.
 }
 
 func unwrapLinkShim(u *url.URL) *url.URL {
-	if u.Host == "l.facebook.com" {
-		if realURL, err := url.Parse(u.Query().Get("u")); err == nil && realURL.String() != "" {
-			return realURL
+	for range 3 {
+		host := strings.ToLower(u.Host)
+		var raw string
+		switch {
+		case u.Scheme == "fbrpc" && (host == "nativethirdparty" || (host == "facebook" && (u.Path == "/nativethirdparty" || strings.HasPrefix(u.Path, "/nativethirdparty/")))):
+			raw = u.Query().Get("target_url")
+		case (u.Scheme == "http" || u.Scheme == "https") && (host == "l.facebook.com" || host == "l.instagram.com"):
+			raw = u.Query().Get("u")
+		default:
+			return u
 		}
+		target, err := url.Parse(raw)
+		if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
+			return u
+		}
+		u = target
 	}
 	if u.Scheme == "instagram" && u.Host == "whatsapp" {
 		if realURL, err := url.Parse(u.Query().Get("url")); err == nil && realURL.String() != "" {
@@ -125,7 +137,7 @@ func xmaCTAButtonsHTML(ctas []*slidetypes.CTAButton) string {
 		if err == nil {
 			actionURL = unwrapLinkShim(actionURL)
 		}
-		if err == nil && (actionURL.Scheme == "https" || actionURL.Scheme == "http") {
+		if err == nil && (actionURL.Scheme == "https" || actionURL.Scheme == "http") && actionURL.Host != "" {
 			links = append(links, fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(actionURL.String()), html.EscapeString(cta.Title)))
 		} else {
 			buttons = append(buttons, html.EscapeString(cta.Title))
@@ -233,17 +245,24 @@ func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMACon
 	if basePart.Extra == nil {
 		basePart.Extra = make(map[string]any)
 	}
-	basePart.Extra["external_url"] = xma.TargetURL
+	targetID, _ := strconv.ParseInt(xma.TargetID, 10, 64)
+	targetURL, _ := url.Parse(xma.TargetURL)
+	if targetURL != nil {
+		targetURL = unwrapLinkShim(targetURL)
+	}
+	if targetURL != nil && (targetURL.Scheme == "https" || targetURL.Scheme == "http") && targetURL.Host != "" {
+		basePart.Extra["external_url"] = targetURL.String()
+	}
 	if xma.TitleText != "" {
 		basePart.Extra["com.beeper.meta.full_post_title"] = xma.TitleText
 	}
-	targetID, _ := strconv.ParseInt(xma.TargetID, 10, 64)
-	targetURL, _ := url.Parse(xma.TargetURL)
 	if targetURL == nil {
 		basePart.Extra["fi.mau.instagram.xma_fetch_status"] = "unrecognized url"
 		return basePart
 	}
-	isStory := strings.HasPrefix(targetURL.Path, "/stories/") && isNumeric(path.Base(targetURL.Path))
+	host := strings.ToLower(targetURL.Hostname())
+	isStory := (host == "instagram.com" || strings.HasSuffix(host, ".instagram.com")) &&
+		strings.HasPrefix(targetURL.Path, "/stories/") && isNumeric(path.Base(targetURL.Path))
 	isMedia := targetID != 0
 	if !isStory && !isMedia {
 		zerolog.Ctx(ctx).Debug().
@@ -273,7 +292,7 @@ func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMACon
 			FullTitle: xma.TitleText,
 		}
 		basePart.DBMetadata.(*metaid.MessageMetadata).XMAFetchMeta = &metaid.XMAFetchMeta{
-			TargetURL: xma.TargetURL,
+			TargetURL: targetURL.String(),
 			TargetID:  targetID,
 			IsStory:   isStory,
 		}

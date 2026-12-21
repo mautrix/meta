@@ -292,17 +292,18 @@ func (mc *MessageConverter) wrapAdminText(fragments []slidetypes.TextFragment, s
 }
 
 func (mc *MessageConverter) wrapLinkPreview(ctx context.Context, xma *slidetypes.XMAContent) (*event.BeeperLinkPreview, any, error) {
-	if xma == nil {
+	if xma == nil || xma.TargetURL == "" {
 		return nil, nil, nil
 	}
-	realURL := xma.TargetURL
 	parsedURL, err := url.Parse(xma.TargetURL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to parse XMA target URL: %w", err)
 	}
-	if parsedURL.Host == "l.facebook.com" {
-		realURL = parsedURL.Query().Get("u")
+	parsedURL = unwrapLinkShim(parsedURL)
+	if (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+		return nil, nil, nil
 	}
+	realURL := parsedURL.String()
 	img := cmp.Or(xma.PreviewImage, xma.XMAPreviewImage)
 	if img == nil || img.URL == "" {
 		return &event.BeeperLinkPreview{
