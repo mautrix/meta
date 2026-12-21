@@ -246,7 +246,7 @@ func (c *HTTPClient) MakeGraphQLRequest(ctx context.Context, name string, variab
 		})
 	}
 	if err == nil && resp != nil {
-		c.parent.GetCookies().UpdateFromResponse(resp)
+		c.updateCookies(ctx, resp)
 	}
 	respData = bytes.TrimPrefix(respData, AntiJSPrefix)
 	return resp, respData, err

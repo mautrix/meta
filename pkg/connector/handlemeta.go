@@ -89,6 +89,8 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			log.Debug().Any("message_range", rng).Msg("Message range in publish response")
 		}
 		m.parseAndQueueTable(ctx, evt, false)
+	case *messagix.CookiesUpdatedEvent:
+		m.saveCookies(context.WithoutCancel(ctx))
 	case *messagix.NativeMailboxCursorEvent:
 		m.nativeMailboxCursor.Store(evt)
 		if evt.Cursor == "" {

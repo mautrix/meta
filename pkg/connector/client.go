@@ -85,6 +85,9 @@ type MetaClient struct {
 	lastNativeCursorSave     time.Time
 	lastNativeCursorSaveLock sync.Mutex
 
+	// cookieLock orders saving updated cookies against clearing them
+	cookieLock sync.Mutex
+
 	E2EEClient            *whatsmeow.Client
 	WADevice              *store.Device
 	e2eeConnectLock       sync.Mutex
@@ -280,9 +283,11 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				state.Error = MetaUserIDIsZero
 			}
 			m.UserLogin.BridgeState.Send(state)
+			m.cookieLock.Lock()
 			m.Client = nil
 			m.LoginMeta.Cookies = nil
 			err = m.UserLogin.Save(ctx)
+			m.cookieLock.Unlock()
 			if err != nil {
 				zerolog.Ctx(ctx).Err(err).Msg("Failed to save user login after clearing cookies")
 			}
@@ -623,6 +628,20 @@ func (m *MetaClient) saveConnectionState(ctx context.Context, state json.RawMess
 	}
 }
 
+func (m *MetaClient) saveCookies(ctx context.Context) {
+	m.cookieLock.Lock()
+	defer m.cookieLock.Unlock()
+	if cli := m.Client; cli == nil || m.LoginMeta.Cookies == nil || cli.GetCookies() != m.LoginMeta.Cookies {
+		zerolog.Ctx(ctx).Debug().Msg("Not saving updated cookies of a client that is no longer active")
+		return
+	}
+	if err := m.UserLogin.Save(ctx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save updated cookies")
+	} else {
+		zerolog.Ctx(ctx).Debug().Msg("Saved updated cookies")
+	}
+}
+
 func (m *MetaClient) saveNativeMailboxCursor(ctx context.Context, force bool) {
 	evt := m.nativeMailboxCursor.Load()
 	if evt == nil || (evt.Cursor != "" && m.unhandledTables.Load() > 0) {
@@ -754,7 +773,9 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 	m.resetWADevice()
 	m.metaState = status.BridgeState{}
 	m.waState = status.BridgeState{}
+	m.cookieLock.Lock()
 	m.LoginMeta.Cookies = nil
+	m.cookieLock.Unlock()
 	m.lastFullReconnect = time.Time{}
 }
 
