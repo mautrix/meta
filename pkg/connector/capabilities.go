@@ -39,6 +39,7 @@ var metaGeneralCaps = &bridgev2.NetworkGeneralCapabilities{
 	ImplicitReadReceipts: true,
 	Provisioning: bridgev2.ProvisioningCapabilities{
 		ImagePackImport: true,
+		ProfileUpdate:   true,
 		ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{
 			CreateDM: true,
 			Search:   true,

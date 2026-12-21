@@ -60,6 +60,11 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "VestaServerGraphQLLoginProviderFinishLoginMutation",
 		NoRetry:      true,
 	},
+	"ProfileCometProfilePictureSetMutation": {
+		DocID:        "5066134240065849",
+		FriendlyName: "ProfileCometProfilePictureSetMutation",
+		NoRetry:      true,
+	},
 	"LSPlatformGraphQLLightspeedRequestQuery": {
 		DocID:        "9697184873702141",
 		FriendlyName: "LSPlatformGraphQLLightspeedRequestQuery",
