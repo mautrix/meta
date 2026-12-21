@@ -217,6 +217,11 @@ type GroupPollOption struct {
 	VoterIGIDs []json.Number `json:"voter_igids"`
 }
 
+type GroupPollVote struct {
+	ID      int64 `json:"id"`
+	IsVoted bool  `json:"is_voted"`
+}
+
 type GroupPollDetails struct {
 	PollID   json.Number        `json:"poll_question_id"`
 	Question string             `json:"poll_question_text"`
@@ -685,12 +690,14 @@ func (xma *XMA) previewImage() *slidetypes.XMAPreviewImage {
 
 func (xma *XMA) toSlide(item *Item) *slidetypes.XMAContent {
 	content := &slidetypes.XMAContent{
-		TargetURL:       xma.TargetURL,
-		TitleText:       xma.TitleText,
-		SubtitleText:    xma.SubtitleText,
-		CaptionBodyText: xma.CaptionBodyText,
-		PreviewImage:    xma.previewImage(),
-		CTAButtons:      xma.CTAButtons,
+		TargetURL:          xma.TargetURL,
+		TitleText:          xma.TitleText,
+		HeaderTitleText:    xma.HeaderTitleText,
+		HeaderSubtitleText: xma.HeaderSubtitleText,
+		SubtitleText:       xma.SubtitleText,
+		CaptionBodyText:    xma.CaptionBodyText,
+		PreviewImage:       xma.previewImage(),
+		CTAButtons:         xma.CTAButtons,
 	}
 	for _, cta := range xma.CTAButtons {
 		if content.TargetURL == "" && cta != nil && cta.CTAType == "xma_ig_comment_media_action_url" {

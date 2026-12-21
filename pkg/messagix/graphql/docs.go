@@ -75,21 +75,21 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "MAWCatQuery",
 		Jsessw:       "1",
 	},
-	"OhaiWebClientMessengerConfigsQuery": {
-		DocID:        "25661686400163633",
-		FriendlyName: "OhaiWebClientMessengerConfigsQuery",
+	"OhaiWebPublicKeyConfigQuery": {
+		DocID:        "26996952523264441",
+		FriendlyName: "OhaiWebPublicKeyConfigQuery",
 	},
 	"MessagingWebACSGraphQLServerProviderConfigQuery": {
 		DocID:        "34400859499527881",
 		FriendlyName: "MessagingWebACSGraphQLServerProviderConfigQuery",
 	},
 	"MessagingWebACSGraphQLServerProviderTokenIssuanceQuery": {
-		DocID:        "26385769824353967",
+		DocID:        "26193605830337898",
 		FriendlyName: "MessagingWebACSGraphQLServerProviderTokenIssuanceQuery",
 	},
 	"MSGRMediaReceiverFetchDeidentifiedQuery": {
-		DocID:        "26354607094238870",
-		CallerClass:  "DeidentifiedRelayEnvironment",
+		DocID:        "27636200009321630",
+		CallerClass:  "MpsReceiverFetchCache",
 		FriendlyName: "MSGRMediaReceiverFetchDeidentifiedQuery",
 	},
 	"CometStickerPickerCardQuery": {

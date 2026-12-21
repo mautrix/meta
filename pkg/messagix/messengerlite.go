@@ -466,6 +466,8 @@ func (m *MessengerLiteMethods) SetMachineID(machineID string) {
 	m.machineID = machineID
 }
 
+const messengerLiteAutomaticStepLimit = 16
+
 func (m *MessengerLiteMethods) DoLoginSteps(ctx context.Context, userInput map[string]string) (*bridgev2.LoginStep, *cookies.Cookies, error) {
 	if m.browser == nil {
 		if m.attestationKey == nil {
@@ -496,7 +498,12 @@ func (m *MessengerLiteMethods) DoLoginSteps(ctx context.Context, userInput map[s
 		m.machineID = m.browser.Bridge.MachineID
 	}
 
-	for m.browser.State != bloks.StateSuccess {
+	for automaticSteps := 0; m.browser.State != bloks.StateSuccess; automaticSteps++ {
+		if automaticSteps >= messengerLiteAutomaticStepLimit {
+			return nil, nil, errors.New("messenger lite login exceeded automatic step limit")
+		} else if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		step, err := m.browser.DoLoginStep(ctx, userInput)
 		if err != nil {
 			return nil, nil, err

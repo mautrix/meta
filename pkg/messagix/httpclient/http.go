@@ -48,6 +48,9 @@ type HTTPClient struct {
 
 	LogRedactedLoginResponses bool
 	USDID                     string
+
+	// OnCookiesUpdated is called after a response changed the stored cookies.
+	OnCookiesUpdated func(ctx context.Context)
 }
 
 type Client interface {
@@ -690,7 +693,7 @@ func (c *HTTPClient) fetchPageData(ctx context.Context, page string) ([]byte, er
 		return e.Strs("cookie_names", c.parent.GetCookies().GetNames())
 	})
 	if response != nil {
-		c.parent.GetCookies().UpdateFromResponse(response)
+		c.updateCookies(ctx, response)
 		if err != nil && c.LogRedactedLoginResponses {
 			evt := c.log.Debug().
 				Str("url", page).
@@ -704,6 +707,26 @@ func (c *HTTPClient) fetchPageData(ctx context.Context, page string) ([]byte, er
 		}
 	}
 	return responseBody, err
+}
+
+func (c *HTTPClient) updateCookies(ctx context.Context, resp *http.Response) {
+	update := c.parent.GetCookies().UpdateFromResponse(resp)
+	if !update.Changed || c.OnCookiesUpdated == nil {
+		return
+	} else if update.RemovedSession || isAccountRedirect(resp) {
+		c.log.Debug().
+			Int("status_code", resp.StatusCode).
+			Bool("removed_session", update.RemovedSession).
+			Msg("Not reporting cookie changes from a response that ended the session or redirected away")
+		return
+	}
+	c.OnCookiesUpdated(ctx)
+}
+
+// Redirects only reach this point when checkHTTPRedirect refused to follow them
+// (login, checkpoint, challenge, consent and suspension pages).
+func isAccountRedirect(resp *http.Response) bool {
+	return resp.StatusCode >= 300 && resp.StatusCode < 400
 }
 
 func (c *HTTPClient) BuildHeaders(withCookies, isSecFetchDocument bool) http.Header {

@@ -113,6 +113,16 @@ func (ic *IGClient) ensureIGIDDirect(ctx context.Context, fbid int64) (string, e
 
 func (ic *IGClient) fetchIGIDsDirect(ctx context.Context, fbid int64) (*instameow.ThreadIGIDs, error) {
 	if ic.Client.HasNativeSession() {
+		shortID, err := ic.Main.DB.GetIGChatForFBID(ctx, fbid, ic.UserLogin.ID)
+		if err != nil {
+			return nil, err
+		}
+		longID, err := ic.Main.DB.GetIGThreadForFBID(ctx, fbid, ic.UserLogin.ID)
+		if err != nil {
+			return nil, err
+		} else if shortID != "" && longID != "" {
+			return &instameow.ThreadIGIDs{LongID: longID, ShortID: shortID}, nil
+		}
 		thread, _, err := ic.fetchNativeDM(ctx, fbid)
 		if err != nil {
 			return nil, err
@@ -485,6 +495,9 @@ func (ic *IGClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev
 }
 
 func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixEdit) error {
+	if edit.EditTarget.Metadata.(*metaid.MessageMetadata).PollResponse {
+		return bridgev2.ErrEditsNotSupported
+	}
 	if ic.LoginMeta.Cookies == nil {
 		return bridgev2.ErrNotLoggedIn
 	}
@@ -523,6 +536,9 @@ func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixE
 }
 
 func (ic *IGClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
+	if msg.TargetMessage.Metadata.(*metaid.MessageMetadata).PollResponse {
+		return bridgev2.ErrRedactionsNotSupported
+	}
 	if ic.LoginMeta.Cookies == nil {
 		return bridgev2.ErrNotLoggedIn
 	}

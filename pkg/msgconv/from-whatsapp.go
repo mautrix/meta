@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -59,8 +60,8 @@ import (
 func (mc *MessageConverter) WhatsAppTextToMatrix(ctx context.Context, text *waCommon.MessageText) *bridgev2.ConvertedMessagePart {
 	content := textfmt.MetaToMatrixText(ctx, text.GetText(), nil, mc.getBasicUserInfo)
 	silent := false
-	if len(text.Commands) > 0 {
-		for _, cmd := range text.Commands {
+	if len(text.GetCommands()) > 0 {
+		for _, cmd := range text.GetCommands() {
 			switch cmd.GetCommandType() {
 			case waCommon.Command_SILENT:
 				silent = true
@@ -242,7 +243,10 @@ func (mc *MessageConverter) reuploadWhatsAppAttachment(
 	intent := ctx.Value(mediadl.ContextKeyIntent).(bridgev2.MatrixAPI)
 	portal := ctx.Value(mediadl.ContextKeyPortal).(*bridgev2.Portal)
 	paths, _ := ctx.Value(mediadl.ContextKeyWAMediaPaths).(map[string]string)
-	if path := paths[transport.GetAncillary().GetObjectID()]; path != "" && transport.GetIntegral() != nil {
+	if transport.GetIntegral() == nil {
+		return nil, fmt.Errorf("%w: missing media transport", bridgev2.ErrMediaDownloadFailed)
+	}
+	if path := paths[transport.GetAncillary().GetObjectID()]; path != "" {
 		transport = proto.CloneOf(transport)
 		transport.Integral.DirectPath = proto.String(path)
 	}
@@ -662,7 +666,9 @@ func (mc *MessageConverter) waExtendedContentMessageToMatrix(ctx context.Context
 		if err != nil {
 			continue
 		}
-		nativeURL = parsedURL.String()
+		if (parsedURL.Scheme == "https" || parsedURL.Scheme == "http") && parsedURL.Host != "" {
+			nativeURL = parsedURL.String()
+		}
 		if parsedURL.Scheme == "messenger" && parsedURL.Host == "location_share" {
 			return mc.waLocationMessageToMatrix(ctx, content, parsedURL)
 		}
@@ -695,7 +701,7 @@ func (mc *MessageConverter) waExtendedContentMessageToMatrix(ctx context.Context
 			if nativeURL != "" {
 				part.Content.FormattedBody = fmt.Sprintf(
 					`<blockquote>Reply to <a href="%s">Facebook story</a>:</blockquote><p>%s</p>`,
-					nativeURL,
+					html.EscapeString(nativeURL),
 					part.Content.FormattedBody,
 				)
 			} else {

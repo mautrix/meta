@@ -317,6 +317,10 @@ func (m *MetaNativeLogin) SubmitUserInput(
 				), nil
 			} else if errors.Is(err, instameow.ErrInstagramWebCheckpointUnsupported) {
 				return nil, errInstagramWebCheckpointUnsupported
+			} else if errors.Is(err, instameow.ErrInstagramPasskeyRequired) {
+				return nil, errInstagramPasskeyRequired
+			} else if errors.Is(err, instameow.ErrInstagramWebCheckpointCAPTCHA) {
+				return nil, errInstagramWebCheckpointCAPTCHA
 			} else if errors.Is(err, instameow.ErrInstagramWebTwoFactorCodeResent) {
 				return instagramWebTwoFactorStep(
 					m.webTwoFactor,
@@ -525,7 +529,7 @@ func (m *MetaNativeLogin) instagramWebChallengeStep(challengeURL string) (*bridg
 		switch strings.Trim(parsed.Path, "/") {
 		case "accounts/update_risky_contactpoint":
 			return nil, errInstagramRiskyContactPoint
-		case "auth_platform/no_challenge":
+		case "auth_platform/no_challenge", "auth_platform/lrr_limbo":
 			return nil, errInstagramNoChallenge
 		case "auth_platform/reset_password":
 			return nil, errInstagramPasswordReset
@@ -554,12 +558,15 @@ func (m *MetaNativeLogin) instagramWebviewStep(challengeURL string) *bridgev2.Lo
 		StepID:       LoginStepIDWebChallenge,
 		Instructions: msgStepWebChallengeInstructions.Message(),
 		CookiesParams: &bridgev2.LoginCookiesParams{
-			URL: challengeURL,
+			URL:            challengeURL,
+			UserAgentHints: []bridgev2.UserAgentHint{bridgev2.UserAgentHintDesktop},
 			Fields: append(
 				cookieListToFields(cookies.IGRequiredCookies, "instagram.com", true),
 				cookieListToFields(cookies.IGOptionalCookies, "instagram.com", false)...,
 			),
 			WaitForURLPattern: instagramWebLoggedInURLPattern,
+			InitJS:            instagramInitJS,
+			ExtractJS:         instagramExtractJS,
 		},
 	}
 }
@@ -619,7 +626,7 @@ func (m *MetaNativeLogin) SubmitCookies(ctx context.Context, input map[string]st
 	if m.client == nil || !m.client.HasInstagramWebCaptcha() {
 		return nil, errInstagramWebCheckpointUnsupported
 	}
-	step, err := m.client.SubmitInstagramWebCaptcha(ctx, input["captcha_token"], input["captcha_user_agent"])
+	step, err := m.client.SubmitInstagramWebCaptcha(ctx, input["captcha_token"], input["captcha_user_agent"], input["captcha_client_hints"])
 	return m.handleWebAuthPlatformResult(ctx, step, err)
 }
 

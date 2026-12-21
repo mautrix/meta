@@ -81,12 +81,20 @@ type MetaClient struct {
 	lastStateSave     time.Time
 	lastStateSaveLock sync.Mutex
 
+	nativeMailboxCursor      atomic.Pointer[messagix.NativeMailboxCursorEvent]
+	lastNativeCursorSave     time.Time
+	lastNativeCursorSaveLock sync.Mutex
+
+	// cookieLock orders saving updated cookies against clearing them
+	cookieLock sync.Mutex
+
 	E2EEClient            *whatsmeow.Client
 	WADevice              *store.Device
 	e2eeConnectLock       sync.Mutex
 	stopE2EEReconnect     atomic.Pointer[context.CancelFunc]
 	e2eeReconnectAttempts atomic.Int32
 	e2eeLogoutRetried     atomic.Bool
+	restoringHistory      atomic.Bool
 
 	metaState status.BridgeState
 	waState   status.BridgeState
@@ -158,6 +166,7 @@ func (m *MetaClient) ensureMessagixClient() {
 		)
 		m.Client.SetEventHandler(m.handleMetaEvent)
 		m.Client.MessengerLite.SetNativeSession(m.LoginMeta.NativeSession)
+		m.Client.SetNativeMailboxCursor(m.LoginMeta.NativeMailboxCursor, m.LoginMeta.NativeMailboxSentinel)
 		if m.Main.Config.ProxyOther && m.Main.Bridge.Config.Proxy.IsConfigured() {
 			m.Client.GetHTTP().GetNewProxy = m.Main.Bridge.GetProxy
 		}
@@ -188,7 +197,11 @@ func (m *MetaClient) connect(ctx context.Context) {
 	m.connectWithRetry(retryCtx, ctx, 0)
 }
 
-const MaxConnectRetries = 10
+const (
+	MaxConnectRetries          = 10
+	MaxInboxServerErrorRetries = 16
+	MaxConnectRetryDelay       = time.Hour
+)
 
 func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts int) {
 	if m.LoginMeta.Platform == types.Instagram {
@@ -217,7 +230,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 		return
 	}
 	if attempts > 0 {
-		retryIn := time.Duration(1<<attempts) * time.Second
+		retryIn := min(time.Duration(1<<attempts)*time.Second, MaxConnectRetryDelay)
 		zerolog.Ctx(ctx).Debug().Stringer("retry_in", retryIn).Msg("Sleeping before retrying connection")
 		select {
 		case <-time.After(retryIn):
@@ -270,46 +283,17 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				state.Error = MetaUserIDIsZero
 			}
 			m.UserLogin.BridgeState.Send(state)
+			m.cookieLock.Lock()
 			m.Client = nil
 			m.LoginMeta.Cookies = nil
 			err = m.UserLogin.Save(ctx)
+			m.cookieLock.Unlock()
 			if err != nil {
 				zerolog.Ctx(ctx).Err(err).Msg("Failed to save user login after clearing cookies")
 			}
-		} else if errors.Is(err, httpclient.ErrChallengeRequired) {
-			// Note: this is probably exclusive to instagram
+		} else if state, ok := metaAccountErrorState(err); ok {
 			m.permanentErrored.Store(true)
-			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent: status.StateBadCredentials,
-				Error:      FBChallengeRequired,
-				UserAction: status.UserActionRestart,
-				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
-			})
-		} else if errors.Is(err, httpclient.ErrAccountSuspended) {
-			// Note: this is probably exclusive to instagram
-			m.permanentErrored.Store(true)
-			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent: status.StateBadCredentials,
-				Error:      FBAccountSuspended,
-				UserAction: status.UserActionRestart,
-				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
-			})
-		} else if errors.Is(err, httpclient.ErrCheckpointRequired) {
-			m.permanentErrored.Store(true)
-			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent: status.StateBadCredentials,
-				Error:      FBCheckpointRequired,
-				UserAction: status.UserActionRestart,
-				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
-			})
-		} else if errors.Is(err, httpclient.ErrConsentRequired) {
-			m.permanentErrored.Store(true)
-			m.UserLogin.BridgeState.Send(status.BridgeState{
-				StateEvent: status.StateBadCredentials,
-				Error:      FBConsentRequired,
-				UserAction: status.UserActionRestart,
-				Info:       map[string]any{"open_url": httpclient.GetErrorRedirectURL(err)},
-			})
+			m.UserLogin.BridgeState.Send(state)
 		} else if lsErr := (&types.ErrorResponse{}); errors.As(err, &lsErr) {
 			stateEvt := status.StateUnknownError
 			if lsErr.ErrorCode == 1357053 {
@@ -334,6 +318,12 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				Error:      MetaGraphQLError,
 				Message:    gqlErr.Message,
 			})
+		} else if m.LoginMeta.Platform.IsMessengerLite() && errors.Is(err, httpclient.ErrPageInternalServerError) && attempts < MaxInboxServerErrorRetries {
+			m.UserLogin.BridgeState.Send(status.BridgeState{
+				StateEvent: status.StateTransientDisconnect,
+				Error:      MetaConnectError,
+			})
+			m.connectWithRetry(retryCtx, ctx, attempts+1)
 		} else if attempts < MaxConnectRetries && !errors.Is(err, httpclient.ErrVersionIDNotFound) {
 			m.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
@@ -638,6 +628,39 @@ func (m *MetaClient) saveConnectionState(ctx context.Context, state json.RawMess
 	}
 }
 
+func (m *MetaClient) saveCookies(ctx context.Context) {
+	m.cookieLock.Lock()
+	defer m.cookieLock.Unlock()
+	if cli := m.Client; cli == nil || m.LoginMeta.Cookies == nil || cli.GetCookies() != m.LoginMeta.Cookies {
+		zerolog.Ctx(ctx).Debug().Msg("Not saving updated cookies of a client that is no longer active")
+		return
+	}
+	if err := m.UserLogin.Save(ctx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save updated cookies")
+	} else {
+		zerolog.Ctx(ctx).Debug().Msg("Saved updated cookies")
+	}
+}
+
+func (m *MetaClient) saveNativeMailboxCursor(ctx context.Context, force bool) {
+	evt := m.nativeMailboxCursor.Load()
+	if evt == nil || (evt.Cursor != "" && m.unhandledTables.Load() > 0) {
+		return
+	}
+	m.lastNativeCursorSaveLock.Lock()
+	defer m.lastNativeCursorSaveLock.Unlock()
+	if (evt.Cursor == m.LoginMeta.NativeMailboxCursor && evt.Sentinel == m.LoginMeta.NativeMailboxSentinel) ||
+		(!force && time.Since(m.lastNativeCursorSave) < time.Minute) {
+		return
+	}
+	m.lastNativeCursorSave = time.Now()
+	m.LoginMeta.NativeMailboxCursor = evt.Cursor
+	m.LoginMeta.NativeMailboxSentinel = evt.Sentinel
+	if err := m.UserLogin.Save(ctx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save native mailbox cursor")
+	}
+}
+
 func (m *MetaClient) Disconnect() {
 	state := m.disconnect(true)
 	if !m.initialTableHandled.Load() {
@@ -648,10 +671,14 @@ func (m *MetaClient) Disconnect() {
 		if state != nil {
 			m.UserLogin.Log.Warn().Msg("Some tables weren't handled before disconnect, not saving reconnection state")
 		}
-	} else if state != nil {
+	} else {
 		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		m.saveConnectionState(m.UserLogin.Log.WithContext(saveCtx), state)
+		saveCtx = m.UserLogin.Log.WithContext(saveCtx)
+		if state != nil {
+			m.saveConnectionState(saveCtx, state)
+		}
+		m.saveNativeMailboxCursor(saveCtx, true)
 	}
 	m.metaState = status.BridgeState{}
 	m.waState = status.BridgeState{}
@@ -659,6 +686,8 @@ func (m *MetaClient) Disconnect() {
 
 func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
 	m.permanentErrored.Store(false)
+	m.connectWaiter.Clear()
+	m.e2eeConnectWaiter.Clear()
 	if stopConnectAttempt := m.stopConnectAttempt.Swap(nil); stopConnectAttempt != nil {
 		(*stopConnectAttempt)()
 	}
@@ -744,7 +773,9 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 	m.resetWADevice()
 	m.metaState = status.BridgeState{}
 	m.waState = status.BridgeState{}
+	m.cookieLock.Lock()
 	m.LoginMeta.Cookies = nil
+	m.cookieLock.Unlock()
 	m.lastFullReconnect = time.Time{}
 }
 
@@ -780,8 +811,6 @@ func (m *MetaClient) FullReconnect() {
 	}
 	defer m.reconnecting.Store(false)
 	ctx := m.UserLogin.Log.WithContext(m.Main.Bridge.BackgroundCtx)
-	m.connectWaiter.Clear()
-	m.e2eeConnectWaiter.Clear()
 	m.disconnect(false)
 	m.metaState = status.BridgeState{StateEvent: status.StateConnecting}
 	m.waState = status.BridgeState{StateEvent: status.StateConnecting}
@@ -832,6 +861,9 @@ func (m *MetaClient) FillBridgeState(state status.BridgeState) status.BridgeStat
 		state.Info = make(map[string]any)
 	}
 	state.Info["mode"] = m.LoginMeta.Platform.String()
+	if history := m.encryptedHistoryState(); history != "" {
+		state.Info["encrypted_history"] = history
+	}
 	if m.LoginMeta.LoginUA != "" {
 		state.Info["login_user_agent"] = m.LoginMeta.LoginUA
 	}

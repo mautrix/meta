@@ -54,6 +54,10 @@ type MediaRefreshMeta struct {
 	PartIndex      int    `json:"part_index,omitempty"`
 	FallbackURL    string `json:"fallback_url,omitempty"`
 
+	// For XMA attachment items and Bloks template images, which share the XMA's AttachmentFBID
+	ItemIndex     *int `json:"item_index,omitempty"`
+	TemplateIndex *int `json:"template_index,omitempty"`
+
 	// For XMA attachments (Instagram API refresh)
 	XMATargetID  int64  `json:"xma_target_id,omitempty"`
 	XMAShortcode string `json:"xma_shortcode,omitempty"`

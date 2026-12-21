@@ -41,6 +41,8 @@ func (m *ModuleParser) HandleRawJSON(data []byte, id string) error {
 	return nil
 }
 
+const maxBitmapIndex = 1 << 20
+
 func (m *ModuleParser) handleConfigData(configData *ModuleEntry, reflectedMs reflect.Value) error {
 	if len(configData.Data) < 3 {
 		return nil
@@ -52,6 +54,8 @@ func (m *ModuleParser) handleConfigData(configData *ModuleEntry, reflectedMs ref
 	}
 	if configID <= 0 {
 		return nil
+	} else if configID > maxBitmapIndex {
+		return fmt.Errorf("config id %d of %s is out of range", configID, configData.Name)
 	}
 
 	m.configs.Bitmap.BMap = append(m.configs.Bitmap.BMap, configID)
@@ -328,6 +332,9 @@ func (m *ModuleParser) HandleBootloaderPayload(payload json.RawMessage, bootload
 
 // s always start with :
 func (m *ModuleParser) parseCSRBit(s string) ([]int, error) {
+	if s == "" {
+		return nil, nil
+	}
 	bits := make([]int, 0)
 	splitUp := strings.Split(s[1:], ",")
 	for _, b := range splitUp {
@@ -337,6 +344,8 @@ func (m *ModuleParser) parseCSRBit(s string) ([]int, error) {
 		}
 		if conv == 0 {
 			continue
+		} else if conv < 0 || conv > maxBitmapIndex {
+			return nil, fmt.Errorf("messagix-moduleparser: csrbit %d is out of range", conv)
 		}
 		bits = append(bits, int(conv))
 	}

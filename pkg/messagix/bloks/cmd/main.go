@@ -320,7 +320,7 @@ func mainE() error {
 	if *doAction {
 		gotNewScreen := false
 		if *doPageFromAction {
-			interp.Bridge.DisplayNewScreen = func(ctx context.Context, name string, newBundle *bloks.BloksBundle) error {
+			interp.Bridge.DisplayNewScreen = func(ctx context.Context, name, tag string, newBundle *bloks.BloksBundle) error {
 				bundle = newBundle
 				interp, err = bloks.NewInterpreter(ctx, bundle, &bridge, interp, true)
 				if err != nil {

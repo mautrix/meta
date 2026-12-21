@@ -28,6 +28,10 @@ type PermanentErrorEvent struct {
 type ReconnectedEvent struct{}
 type ConnectedEvent struct{}
 
+// CookiesUpdatedEvent is emitted when Meta changes the session cookies with Set-Cookie.
+// The new values should be persisted so that the next start uses the same cookies.
+type CookiesUpdatedEvent struct{}
+
 var (
 	minimalFBSync = []int64{1, 2, 95, 104}
 

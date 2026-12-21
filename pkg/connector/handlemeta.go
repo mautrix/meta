@@ -89,6 +89,13 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			log.Debug().Any("message_range", rng).Msg("Message range in publish response")
 		}
 		m.parseAndQueueTable(ctx, evt, false)
+	case *messagix.CookiesUpdatedEvent:
+		m.saveCookies(context.WithoutCancel(ctx))
+	case *messagix.NativeMailboxCursorEvent:
+		m.nativeMailboxCursor.Store(evt)
+		if evt.Cursor == "" {
+			m.saveNativeMailboxCursor(ctx, true)
+		}
 	case *messagix.ConnectedEvent:
 		log.Debug().Msg("Initial connect to Meta socket completed")
 		m.permanentErrored.Store(false)
@@ -231,6 +238,7 @@ func (m *MetaClient) handleTableLoop(ctx context.Context) {
 		m.handleParsedTable(ctx, evt.IsInitial, evt.Table, evt.Events)
 		if m.unhandledTables.Load() == 0 {
 			m.saveConnectionState(ctx, nil)
+			m.saveNativeMailboxCursor(ctx, false)
 		}
 		m.notifyBackgroundConnAboutEvent(false)
 	}
@@ -460,8 +468,6 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	collectPortalEvents(params, tbl.LSDeleteThread, m.handleDeleteThread, &innerQueue)
 	// Facebook's web client uses this procedure when deleting a chat for the current user.
 	collectPortalEvents(params, tbl.LSDeletePartialThread, m.handleDeletePartialThread, &innerQueue)
-	// Same as above, but for deleting/declining a pending message request
-	collectPortalEvents(params, tbl.LSDeleteMessageRequest, m.handleDeleteMessageRequest, &innerQueue)
 	// Similar to above - delete the thread when the user leaves it
 	collectPortalEvents(params, tbl.LSRemoveParticipantFromThread, m.handleSelfLeaveThread, &innerQueue)
 
@@ -478,6 +484,9 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	collectPortalEvents(params, tbl.LSAddParticipantIdToGroupThread, m.handleAddParticipant, &innerQueue)
 	collectPortalEvents(params, tbl.LSUpdateThreadMuteSetting, m.handleUpdateMuteSetting, &innerQueue)
 	collectPortalEvents(params, tbl.LSMoveThreadToE2EECutoverFolder, m.handleMoveThreadToE2EE, &innerQueue)
+	tbl.LSUpsertReaction = slices.DeleteFunc(tbl.LSUpsertReaction, func(r *table.LSUpsertReaction) bool {
+		return r.Reaction == ""
+	})
 	upsert, insert := tbl.WrapMessages()
 	insert = slices.DeleteFunc(insert, m.handlePendingPoll)
 	for _, data := range tbl.WrapPollData() {
@@ -528,6 +537,7 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	collectPortalEvents(params, tbl.LSUpdateTypingIndicator, m.handleTypingIndicator, &innerQueue)
 	collectPortalEvents(params, tbl.LSDeleteMessage, m.handleDeleteMessage, &innerQueue)
 	collectPortalEvents(params, tbl.LSDeleteThenInsertMessage, m.handleDeleteThenInsertMessage, &innerQueue)
+	collectPortalEvents(params, tbl.LSDeleteMessageRequest, m.handleDeleteMessageRequest, &innerQueue)
 	collectPortalEvents(params, tbl.LSDeleteThenInsertMessageRequest, m.handleDeleteThenInsertMessageRequest, &innerQueue)
 	collectPortalEvents(params, tbl.LSUpsertReaction, m.handleUpsertReaction, &innerQueue)
 	collectPortalEvents(params, tbl.LSDeleteReaction, m.handleDeleteReaction, &innerQueue)
@@ -651,7 +661,19 @@ func (m *MetaClient) handleDeleteThenInsertMessageRequest(tk handlerParams, msg 
 		Int64("message_request_status", msg.MessageRequestStatus).
 		Int64("unknown", msg.Unknown).
 		Msg("Got message request status")
-	if err := m.Main.DB.SetHybridThreadMessageRequest(tk.ctx, m.UserLogin.ID, msg.ThreadKey, isMessageRequest); err != nil {
+	return m.updateMessageRequest(tk, msg.ThreadKey, isMessageRequest, "LSDeleteThenInsertMessageRequest")
+}
+
+func (m *MetaClient) handleDeleteMessageRequest(tk handlerParams, msg *table.LSDeleteMessageRequest) bridgev2.RemoteEvent {
+	if tk.Sync != nil {
+		return nil
+	}
+	m.mapPersistedHybridThread(&tk, msg.ThreadKey)
+	return m.updateMessageRequest(tk, msg.ThreadKey, false, "LSDeleteMessageRequest")
+}
+
+func (m *MetaClient) updateMessageRequest(tk handlerParams, threadKey int64, isMessageRequest bool, changeType string) bridgev2.RemoteEvent {
+	if err := m.Main.DB.SetHybridThreadMessageRequest(tk.ctx, m.UserLogin.ID, threadKey, isMessageRequest); err != nil {
 		zerolog.Ctx(tk.ctx).Warn().Err(err).Msg("Failed to persist hybrid message request status")
 	}
 	if tk.Sync != nil {
@@ -665,10 +687,10 @@ func (m *MetaClient) handleDeleteThenInsertMessageRequest(tk handlerParams, msg 
 		ChatInfo: &bridgev2.ChatInfo{
 			MessageRequest: ptr.Ptr(isMessageRequest),
 		},
-	}, "LSDeleteThenInsertMessageRequest")
+	}, changeType)
 }
 
-func (m *MetaClient) handleDeleteThreadKey(tk handlerParams, threadKey int64, onlyForMe bool) bridgev2.RemoteEvent {
+func (m *MetaClient) handleDeleteThreadKey(tk handlerParams, threadKey int64) bridgev2.RemoteEvent {
 	// Only issue the delete if we're confident it's not a delete then insert combination
 	if tk.activeThreads.Has(threadKey) {
 		zerolog.Ctx(tk.ctx).Debug().
@@ -684,17 +706,17 @@ func (m *MetaClient) handleDeleteThreadKey(tk handlerParams, threadKey int64, on
 			PortalKey:         tk.Portal,
 			UncertainReceiver: tk.IsUncertainReceiver(),
 		},
-		OnlyForMe: onlyForMe,
+		OnlyForMe: true,
 	}
 }
 
 func (m *MetaClient) handleDeleteThread(tk handlerParams, msg *table.LSDeleteThread) bridgev2.RemoteEvent {
-	return m.handleDeleteThreadKey(tk, tk.ID, false /* OnlyForMe */)
+	return m.handleDeleteThreadKey(tk, tk.ID)
 }
 
 func (m *MetaClient) handleDeletePartialThread(tk handlerParams, msg *table.LSDeletePartialThread) bridgev2.RemoteEvent {
 	m.mapPersistedHybridThread(&tk, msg.ThreadKey)
-	return m.handleDeleteThreadKey(tk, tk.ID, true /* OnlyForMe */)
+	return m.handleDeleteThreadKey(tk, tk.ID)
 }
 
 func (m *MetaClient) mapPersistedHybridThread(tk *handlerParams, threadKey int64) {
@@ -710,10 +732,6 @@ func (m *MetaClient) mapPersistedHybridThread(tk *handlerParams, threadKey int64
 		tk.Type = table.ThreadType(threadType)
 		tk.Portal = m.makeFBPortalKey(threadJID, tk.Type)
 	}
-}
-
-func (m *MetaClient) handleDeleteMessageRequest(tk handlerParams, msg *table.LSDeleteMessageRequest) bridgev2.RemoteEvent {
-	return m.handleDeleteThreadKey(tk, tk.ID, false /* OnlyForMe */)
 }
 
 func markPortalAsEncrypted(ctx context.Context, portal *bridgev2.Portal) bool {
@@ -844,7 +862,7 @@ func (m *MetaClient) handleSelfLeaveThread(tk handlerParams, evt *table.LSRemove
 		Int64("thread_key", tk.ID).
 		Msg("Left thread ourselves, deleting")
 
-	return m.handleDeleteThreadKey(tk, tk.ID, true /* OnlyForMe */)
+	return m.handleDeleteThreadKey(tk, tk.ID)
 }
 
 func (m *MetaClient) handleRemoveParticipant(tk handlerParams, evt *table.LSRemoveParticipantFromThread) bridgev2.RemoteEvent {
