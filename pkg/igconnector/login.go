@@ -249,11 +249,12 @@ func loginWithCookies(
 			Name: user.GetName(),
 		},
 		Metadata: &metaid.UserLoginMetadata{
-			Platform:               c.Platform,
-			Cookies:                c,
-			LoginUA:                loginUA,
-			IGID:                   user.ID,
-			InstagramNativeSession: nativeSession,
+			Platform:                c.Platform,
+			Cookies:                 c,
+			LoginUA:                 loginUA,
+			IGID:                    user.ID,
+			InstagramNativeSession:  nativeSession,
+			RequestsBackfillPending: true,
 		},
 	}, nil)
 	if err != nil {
