@@ -690,12 +690,14 @@ func (xma *XMA) previewImage() *slidetypes.XMAPreviewImage {
 
 func (xma *XMA) toSlide(item *Item) *slidetypes.XMAContent {
 	content := &slidetypes.XMAContent{
-		TargetURL:       xma.TargetURL,
-		TitleText:       xma.TitleText,
-		SubtitleText:    xma.SubtitleText,
-		CaptionBodyText: xma.CaptionBodyText,
-		PreviewImage:    xma.previewImage(),
-		CTAButtons:      xma.CTAButtons,
+		TargetURL:          xma.TargetURL,
+		TitleText:          xma.TitleText,
+		HeaderTitleText:    xma.HeaderTitleText,
+		HeaderSubtitleText: xma.HeaderSubtitleText,
+		SubtitleText:       xma.SubtitleText,
+		CaptionBodyText:    xma.CaptionBodyText,
+		PreviewImage:       xma.previewImage(),
+		CTAButtons:         xma.CTAButtons,
 	}
 	for _, cta := range xma.CTAButtons {
 		if content.TargetURL == "" && cta != nil && cta.CTAType == "xma_ig_comment_media_action_url" {
