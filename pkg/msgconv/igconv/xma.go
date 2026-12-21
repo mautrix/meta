@@ -134,7 +134,15 @@ func xmaCTAButtonsHTML(ctas []*slidetypes.CTAButton) string {
 }
 
 func xmaLooksLikeWhatsAppButton(xma *slidetypes.XMAContent) bool {
-	return xma != nil && len(xma.CTAButtons) == 1 && strings.HasPrefix(xma.CTAButtons[0].ActionURL, "https://api.whatsapp.com/send")
+	if xma == nil || len(xma.CTAButtons) == 0 {
+		return false
+	}
+	for _, cta := range xma.CTAButtons {
+		if cta == nil || !strings.HasPrefix(cta.ActionURL, "https://api.whatsapp.com/") {
+			return false
+		}
+	}
+	return true
 }
 
 func (mc *MessageConverter) wrapXMA(ctx context.Context, xma *slidetypes.XMAContent) *bridgev2.ConvertedMessagePart {
