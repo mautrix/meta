@@ -104,6 +104,14 @@ func unwrapLinkShim(u *url.URL) *url.URL {
 			return realURL
 		}
 	}
+	if u.Scheme == "instagram" && u.Host == "whatsapp" {
+		if realURL, err := url.Parse(u.Query().Get("url")); err == nil && realURL.String() != "" {
+			u = realURL
+		}
+	}
+	if u.Scheme == "whatsapp" {
+		return &url.URL{Scheme: "https", Host: "api.whatsapp.com", Path: "/" + u.Host + u.Path, RawQuery: u.RawQuery}
+	}
 	return u
 }
 
