@@ -168,6 +168,7 @@ func (mc *MessageConverter) wrapXMA(ctx context.Context, xma *slidetypes.XMACont
 	}
 	if previewPart == nil && captionPart == nil {
 		captionPart = wrapXMAHeaderCard(xma)
+		zerolog.Ctx(ctx).Debug().Any("cta_buttons", xma.CTAButtons).Msg("PLAT-42240 header card buttons")
 	}
 	if previewPart == nil {
 		if captionPart == nil {
