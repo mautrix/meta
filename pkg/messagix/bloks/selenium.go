@@ -450,7 +450,8 @@ func (b *Browser) pushScreen(
 	afadInterval time.Duration,
 	afadCallback func(context.Context) error,
 ) {
-	if b.CurrentPage != nil && b.State != StateInitialMessenger && b.State != StateInitialInstagram && b.State != StateUnknown {
+	if b.CurrentPage != nil && b.State != StateInitialMessenger && b.State != StateUnknown &&
+		!(b.State == StateInitialInstagram && state == StateEmailPasswordPage) {
 		saved := b.currentScreen()
 		if saved.state == StateAFADPageWaiting {
 			saved.state = StateAFADPage
