@@ -328,9 +328,6 @@ func (st *mailboxResnapshotState) changedActivity(threads []*table.LSDeleteThenI
 		}
 		prev, known := st.lastActivity[thread.ThreadKey]
 		if !known {
-			if thread.FolderName != "inbox" {
-				continue
-			}
 			prev = st.minActivity
 		}
 		if cur, ok := changed[thread.ThreadKey]; ok && cur > prev {
