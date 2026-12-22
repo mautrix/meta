@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,6 +22,8 @@ const (
 	mailboxResnapshotInitialBackoff = time.Minute
 	mailboxResnapshotMaxBackoff     = 15 * time.Minute
 	mailboxResubscribeEchoWindow    = 5 * time.Second
+	openWriteTypingWindow           = time.Minute
+	openWriteRowsWindow             = 10 * time.Second
 )
 
 type mailboxResnapshotState struct {
@@ -229,6 +232,25 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 		})
 	} else if c.configs.MessengerOpenWrite {
 		c.scheduleMailboxResnapshot(ctx)
+	} else if typing := c.lastTypingIndicator.Load(); typing > c.lastMailboxRows.Load() && time.Since(time.Unix(0, typing)) < openWriteTypingWindow {
+		bump := time.Now().UnixNano()
+		time.AfterFunc(openWriteRowsWindow, func() {
+			if ctx.Err() != nil || c.lastMailboxRows.Load() > bump {
+				return
+			}
+			zerolog.Ctx(ctx).Debug().Msg("Sequence bump after typing had no rows while open write is off")
+			c.HandleEvent(ctx, &OpenWriteSuspectedEvent{})
+		})
+	}
+}
+
+func (c *Client) trackMailboxActivity(tbl *table.LSTable) {
+	now := time.Now().UnixNano()
+	if slices.ContainsFunc(tbl.LSUpdateTypingIndicator, func(typing *table.LSUpdateTypingIndicator) bool { return typing.IsTyping }) {
+		c.lastTypingIndicator.Store(now)
+	}
+	if len(tbl.LSUpsertSequenceId) > 0 {
+		c.lastMailboxRows.Store(now)
 	}
 }
 

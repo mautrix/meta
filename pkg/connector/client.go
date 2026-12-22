@@ -202,6 +202,8 @@ const (
 	MaxInboxServerErrorRetries = 16
 	MaxRateLimitConnectRetries = 16
 	MaxConnectRetryDelay       = time.Hour
+
+	MinOpenWriteRefreshInterval = 6 * time.Hour
 )
 
 func inspectGraphQLErrors(err error) (primary *types.GraphQLError, retryable bool) {
@@ -280,7 +282,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 	} else if state != nil {
 		if !m.Main.Config.CacheConnectionState {
 			zerolog.Ctx(ctx).Debug().Msg("Not using saved reconnection state as it's disabled in the config")
-		} else if err = cli.LoadState(state); err != nil {
+		} else if err = cli.LoadState(state, m.maxCachedStateAge()); err != nil {
 			zerolog.Ctx(ctx).Err(err).
 				Time("last_used", lastUsed).
 				Msg("Failed to load reconnection state")
@@ -494,6 +496,9 @@ func (m *MetaClient) periodicReconnect() {
 	}
 	interval := time.Duration(m.Main.Config.ForceRefreshIntervalSeconds) * time.Second
 	interval -= rand.N(interval / 10)
+	if lastPageLoad := m.Client.LastPageLoad(); !lastPageLoad.IsZero() {
+		interval = max(interval-time.Since(lastPageLoad), 0)
+	}
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	m.UserLogin.Log.Info().Stringer("interval", interval).Msg("Starting periodic reconnect loop")
@@ -842,6 +847,13 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 	m.LoginMeta.Cookies = nil
 	m.cookieLock.Unlock()
 	m.lastFullReconnect = time.Time{}
+}
+
+func (m *MetaClient) maxCachedStateAge() time.Duration {
+	if m.Main.Config.ForceRefreshIntervalSeconds <= 0 {
+		return messagix.MaxCachedStateAge
+	}
+	return min(messagix.MaxCachedStateAge, time.Duration(m.Main.Config.ForceRefreshIntervalSeconds)*time.Second)
 }
 
 func (m *MetaClient) canReconnect() bool {

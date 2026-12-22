@@ -145,6 +145,11 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			m.metaState = status.BridgeState{StateEvent: status.StateConnected}
 			m.sendBridgeState(m.metaState)
 		}
+	case *messagix.OpenWriteSuspectedEvent:
+		if lastPageLoad := m.Client.LastPageLoad(); time.Since(lastPageLoad) > MinOpenWriteRefreshInterval && m.canReconnect() {
+			log.Debug().Time("last_page_load", lastPageLoad).Msg("Doing full reconnect to reload configs after a possible open write change")
+			go m.FullReconnect()
+		}
 	case *messagix.PermanentErrorEvent:
 		if websocket.CloseStatus(evt.Err) == dgw.CloseStatusUnauthorized {
 			if m.canReconnect() {

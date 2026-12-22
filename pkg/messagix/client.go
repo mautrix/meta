@@ -55,6 +55,9 @@ type Client struct {
 	syncManager  *SyncManager
 	lastReload   time.Time
 
+	lastTypingIndicator atomic.Int64
+	lastMailboxRows     atomic.Int64
+
 	cookies *cookies.Cookies
 
 	device *store.Device
@@ -166,14 +169,14 @@ const MaxCachedStateAge = 24 * time.Hour
 
 var ErrCachedStateTooOld = errors.New("cached state is too old")
 
-func (c *Client) LoadState(state json.RawMessage) error {
+func (c *Client) LoadState(state json.RawMessage, maxAge time.Duration) error {
 	if c == nil {
 		return ErrClientIsNil
 	}
 	var dumped dumpedState
 	if err := json.Unmarshal(state, &dumped); err != nil {
 		return err
-	} else if time.Since(dumped.Timestamp) > MaxCachedStateAge {
+	} else if time.Since(dumped.Timestamp) > maxAge {
 		return fmt.Errorf("%w (created at %s)", ErrCachedStateTooOld, dumped.Timestamp)
 	}
 
@@ -190,6 +193,13 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	c.socketWasSynced.Store(true)
 	c.Logger.Info().Msg("Loaded state")
 	return nil
+}
+
+func (c *Client) LastPageLoad() time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	return c.lastReload
 }
 
 func (c *Client) LoadMessagesPage(ctx context.Context) (types.UserInfo, *table.LSTable, error) {

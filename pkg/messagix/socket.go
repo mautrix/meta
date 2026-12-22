@@ -27,6 +27,7 @@ type PermanentErrorEvent struct {
 
 type ReconnectedEvent struct{}
 type ConnectedEvent struct{}
+type OpenWriteSuspectedEvent struct{}
 
 // CookiesUpdatedEvent is emitted when Meta changes the session cookies with Set-Cookie.
 // The new values should be persisted so that the next start uses the same cookies.
@@ -169,6 +170,8 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
 		if isSequenceOnlyMailboxTransaction(tbl) {
 			c.handleMailboxSequenceBump(ctx, tbl)
+		} else {
+			c.trackMailboxActivity(tbl)
 		}
 	}
 	return nil
