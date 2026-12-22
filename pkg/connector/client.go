@@ -581,9 +581,21 @@ func (m *MetaClient) connectE2EE() error {
 	if err != nil {
 		return fmt.Errorf("failed to prepare e2ee client: %w", err)
 	}
-	if m.Main.Config.ProxyE2EE && m.Main.Bridge.Config.Proxy.URL != "" {
-		m.E2EEClient.SetProxyAddress(m.Main.Bridge.Config.Proxy.URL)
+	var e2eeProxy string
+	if m.Main.Config.ProxyE2EE {
+		e2eeProxy = m.Main.Bridge.Config.Proxy.URL
 	}
+	if e2eeProxy != "" {
+		err = m.E2EEClient.SetProxyAddress(e2eeProxy, whatsmeow.SetProxyOptions{NoWebsocket: true})
+		if err != nil {
+			return fmt.Errorf("failed to set e2ee proxy: %w", err)
+		}
+	}
+	wsClient, err := m.Client.GetHTTP().NewBrowserWebsocketClient(e2eeProxy)
+	if err != nil {
+		return fmt.Errorf("failed to create e2ee websocket client: %w", err)
+	}
+	m.E2EEClient.SetWebsocketHTTPClient(wsClient)
 	if m.Main.Bridge.Config.PortalEventBuffer == 0 {
 		m.E2EEClient.SynchronousAck = true
 		m.E2EEClient.EnableDecryptedEventBuffer = true

@@ -109,13 +109,7 @@ func (c *HTTPClient) SetConfig(settings exhttp.ClientSettings) {
 	reqClient := c.newReqClient()
 	uploadReqClient := c.newReqClient()
 	lsSyncReqClient := c.newReqClient()
-	wsClient := req.C().ImpersonateChrome()
-	forceHTTP1ChromeFingerprint(wsClient)
-	if DisableTLSVerification {
-		wsClient.SetTLSClientConfig(&tls.Config{
-			InsecureSkipVerify: true,
-		})
-	}
+	wsClient := newWebsocketReqClient()
 
 	oldHTTP := c.HTTP
 	oldTransport := c.ownedTransport
@@ -143,6 +137,30 @@ func (c *HTTPClient) SetConfig(settings exhttp.ClientSettings) {
 	if oldLSSyncHTTP != nil {
 		oldLSSyncHTTP.CloseIdleConnections()
 	}
+}
+
+func newWebsocketReqClient() *req.Client {
+	wsClient := req.C().ImpersonateChrome()
+	forceHTTP1ChromeFingerprint(wsClient)
+	if DisableTLSVerification {
+		wsClient.SetTLSClientConfig(&tls.Config{
+			InsecureSkipVerify: true,
+		})
+	}
+	return wsClient
+}
+
+// NewBrowserWebsocketClient returns a websocket handshake client with the same Chrome TLS hello as the
+// DGW socket. It uses the given proxy rather than the client-wide one.
+func (c *HTTPClient) NewBrowserWebsocketClient(proxyAddr string) (*http.Client, error) {
+	if c == nil {
+		return nil, fmt.Errorf("http client is nil")
+	}
+	settings, err := c.HTTPSettings.WithProxy(proxyAddr)
+	if err != nil {
+		return nil, err
+	}
+	return req.WithTransportOverride(settings.WithGlobalTimeout(WebsocketHandshakeTimeout), newWebsocketReqClient()).Compile(), nil
 }
 
 // TODO deduplicate this with mautrix-discord (and maybe shorten it, looks to be duplicating too much of req)
