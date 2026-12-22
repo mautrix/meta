@@ -93,6 +93,9 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 	cli.configs = httpclient.NewConfigs(cli)
 	cli.http = httpclient.NewHTTPClient(cli, cli.configs, cfg.ClientSettings)
 	cli.http.LogRedactedLoginResponses = cfg.LogRedactedLoginResponses
+	cli.http.OnCookiesUpdated = func(ctx context.Context) {
+		cli.HandleEvent(ctx, &CookiesUpdatedEvent{})
+	}
 	cli.nextTaskID.Store(-1) // start from 0
 	cli.connectionLoopStopped.Set()
 
@@ -273,9 +276,11 @@ func (c *Client) Connect(ctx context.Context) error {
 	if oldCancel != nil {
 		(*oldCancel)()
 	}
+	c.stopMailboxResnapshotIfCurrent(&cancel)
 	c.connectionLoopStopped.Clear()
 	go func() {
 		defer func() {
+			cancel()
 			if c.stopCurrentConnections.Load() == &cancel {
 				c.connectionLoopStopped.Set()
 			}
@@ -283,9 +288,17 @@ func (c *Client) Connect(ctx context.Context) error {
 		connectionAttempts := 1
 		var reconnectIn time.Duration
 		for {
+			if ctx.Err() != nil {
+				return
+			}
+			resnapshotSession := c.startMailboxResnapshotSession(&cancel, ctx)
+			if resnapshotSession == 0 {
+				return
+			}
 			c.canSendMessages.Clear() // In case we're reconnecting from a normal network error
 			connectStart := time.Now()
 			err := c.socket.Connect(ctx)
+			c.mailboxResnapshot.stopSession(resnapshotSession)
 			c.clearSocketSyncWaiters()
 			c.canSendMessages.Clear()
 			if ctx.Err() != nil {
@@ -345,6 +358,7 @@ func (c *Client) Disconnect() {
 	if fn := c.stopCurrentConnections.Load(); fn != nil {
 		(*fn)()
 	}
+	c.mailboxResnapshot.stop()
 	c.socket.Disconnect()
 	if !c.connectionLoopStopped.WaitTimeout(5 * time.Second) {
 		c.Logger.Warn().Msg("Connection loop didn't stop in time")

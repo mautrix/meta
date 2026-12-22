@@ -1039,6 +1039,57 @@ func (m *MetaClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.M
 	return &bridgev2.MatrixMembershipResult{}, nil
 }
 
+var _ bridgev2.PowerLevelHandlingNetworkAPI = (*MetaClient)(nil)
+
+var ErrUnsupportedPowerLevelChange = bridgev2.WrapErrorInStatus(errors.New("only admin and regular member levels are supported in Messenger groups")).
+	WithIsCertain(true).
+	WithErrorAsMessage().
+	WithStatus(event.MessageStatusFail).
+	WithErrorReason(event.MessageStatusUnsupported)
+
+func (m *MetaClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (bool, error) {
+	if !m.LoginMeta.Platform.IsMessenger() || msg.Portal.Metadata.(*metaid.PortalMetadata).ThreadType != table.GROUP_THREAD {
+		return false, bridgev2.ErrPowerLevelsNotSupported
+	}
+	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
+	tasks := make([]socket.Task, 0, len(msg.Users))
+	for _, change := range msg.Users {
+		wasAdmin := change.OrigLevel >= powerGroupAdmin
+		isAdmin := change.NewIsSet && change.NewLevel >= powerGroupModerator
+		if wasAdmin == isAdmin {
+			return false, ErrUnsupportedPowerLevelChange
+		}
+		var contactID int64
+		switch target := change.Target.(type) {
+		case *bridgev2.Ghost:
+			contactID = metaid.ParseUserID(target.ID)
+		case *bridgev2.UserLogin:
+			contactID = metaid.ParseUserLoginID(target.ID)
+		}
+		if contactID == 0 {
+			return false, ErrUnsupportedPowerLevelChange
+		}
+		task := &socket.UpdateAdminTask{
+			ThreadKey: threadID,
+			ContactID: contactID,
+		}
+		if isAdmin {
+			task.IsAdmin = 1
+		}
+		tasks = append(tasks, task)
+	}
+	if len(tasks) == 0 {
+		return false, nil
+	}
+	resp, err := m.Client.ExecuteTasks(ctx, tasks...)
+	if err != nil {
+		return false, wrapMetaError(err)
+	} else if len(resp.LSIssueNewError) > 0 {
+		return false, fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
+	}
+	return true, nil
+}
+
 var _ bridgev2.UserBlockingNetworkAPI = (*MetaClient)(nil)
 
 func (m *MetaClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {

@@ -441,11 +441,13 @@ func (m *MessengerHistoryLogin) abortLogin(ctx context.Context, client *MetaClie
 		}
 	}
 	client.backfillLock.Lock()
+	client.cookieLock.Lock()
 	if state.Error == MetaCookieRemoved {
 		client.LoginMeta.Cookies = nil
 		client.LoginMeta.HistorySkipped = true
 	}
 	saveErr := client.UserLogin.Save(ctx)
+	client.cookieLock.Unlock()
 	client.backfillLock.Unlock()
 	client.metaState = state
 	client.waState = status.BridgeState{}

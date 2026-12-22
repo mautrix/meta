@@ -48,6 +48,9 @@ type HTTPClient struct {
 
 	LogRedactedLoginResponses bool
 	USDID                     string
+
+	// OnCookiesUpdated is called after a response changed the stored cookies.
+	OnCookiesUpdated func(ctx context.Context)
 }
 
 type Client interface {
@@ -563,6 +566,7 @@ func (c *HTTPClient) makeRequest(
 ) (*http.Response, []byte, error) {
 	var attempts int
 	var changedProxy bool
+	var rateLimitErr error
 	for {
 		attempts++
 		start := time.Now()
@@ -577,13 +581,17 @@ func (c *HTTPClient) makeRequest(
 				Int("status_code", resp.StatusCode).
 				Msg("Request successful")
 			return resp, respDat, nil
-		} else if errors.Is(err, ErrRateLimited) && !changedProxy && !isClientHTTP(resp, err) && c.changeProxyAfter(ctx, proxyAddr, "rate_limited") {
+		} else if errors.Is(err, ErrRateLimited) && !changedProxy && !isClientHTTP(resp, err) && ctx.Err() == nil && c.changeProxyAfter(ctx, proxyAddr, "rate_limited") {
 			changedProxy = true
+			rateLimitErr = err
 			logContext(c.log.Warn().Err(err)).
 				Str("url", url).
 				Str("method", method).
 				Dur("duration", dur).
 				Msg("Request rate limited, retrying with new proxy")
+			if ctx.Err() != nil {
+				return resp, respDat, err
+			}
 			continue
 		} else if attempts > MaxHTTPRetries {
 			logContext(c.log.Err(err)).
@@ -601,6 +609,9 @@ func (c *HTTPClient) makeRequest(
 				Str("method", method).
 				Dur("duration", dur).
 				Msg("Request failed, cannot be retried")
+			if rateLimitErr != nil && ctx.Err() != nil && !errors.Is(err, ErrRateLimited) {
+				return resp, respDat, fmt.Errorf("%w: %w", rateLimitErr, err)
+			}
 			return resp, respDat, err
 		}
 		backoff := time.Duration(attempts) * 3 * time.Second
@@ -616,6 +627,9 @@ func (c *HTTPClient) makeRequest(
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
+			if rateLimitErr != nil {
+				return resp, nil, fmt.Errorf("%w: %w", rateLimitErr, ctx.Err())
+			}
 			return resp, nil, ctx.Err()
 		}
 	}
@@ -663,7 +677,9 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		if challengePath || checkpointPath {
 			err = errors.Unwrap(err)
 		}
-		c.UpdateProxy(ctx, fmt.Sprintf("http request error: %v", err.Error()))
+		if ctx.Err() == nil {
+			c.UpdateProxy(ctx, fmt.Sprintf("http request error: %v", err.Error()))
+		}
 		return nil, nil, fmt.Errorf("%w: %w", ErrRequestFailed, err)
 	}
 	responseBody, readErr := io.ReadAll(response.Body)
@@ -690,7 +706,7 @@ func (c *HTTPClient) fetchPageData(ctx context.Context, page string) ([]byte, er
 		return e.Strs("cookie_names", c.parent.GetCookies().GetNames())
 	})
 	if response != nil {
-		c.parent.GetCookies().UpdateFromResponse(response)
+		c.updateCookies(ctx, response)
 		if err != nil && c.LogRedactedLoginResponses {
 			evt := c.log.Debug().
 				Str("url", page).
@@ -704,6 +720,26 @@ func (c *HTTPClient) fetchPageData(ctx context.Context, page string) ([]byte, er
 		}
 	}
 	return responseBody, err
+}
+
+func (c *HTTPClient) updateCookies(ctx context.Context, resp *http.Response) {
+	update := c.parent.GetCookies().UpdateFromResponse(resp)
+	if !update.Changed || c.OnCookiesUpdated == nil {
+		return
+	} else if update.RemovedSession || isAccountRedirect(resp) {
+		c.log.Debug().
+			Int("status_code", resp.StatusCode).
+			Bool("removed_session", update.RemovedSession).
+			Msg("Not reporting cookie changes from a response that ended the session or redirected away")
+		return
+	}
+	c.OnCookiesUpdated(ctx)
+}
+
+// Redirects only reach this point when checkHTTPRedirect refused to follow them
+// (login, checkpoint, challenge, consent and suspension pages).
+func isAccountRedirect(resp *http.Response) bool {
+	return resp.StatusCode >= 300 && resp.StatusCode < 400
 }
 
 func (c *HTTPClient) BuildHeaders(withCookies, isSecFetchDocument bool) http.Header {

@@ -89,6 +89,8 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			log.Debug().Any("message_range", rng).Msg("Message range in publish response")
 		}
 		m.parseAndQueueTable(ctx, evt, false)
+	case *messagix.CookiesUpdatedEvent:
+		m.saveCookies(context.WithoutCancel(ctx))
 	case *messagix.NativeMailboxCursorEvent:
 		m.nativeMailboxCursor.Store(evt)
 		if evt.Cursor == "" {
@@ -480,8 +482,12 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 
 	// Handle events that are merged into thread resyncs before dispatching the resyncs
 	collectPortalEvents(params, tbl.LSAddParticipantIdToGroupThread, m.handleAddParticipant, &innerQueue)
+	collectPortalEvents(params, tbl.LSUpdateThreadParticipantAdminStatus, m.handleUpdateAdminStatus, &innerQueue)
 	collectPortalEvents(params, tbl.LSUpdateThreadMuteSetting, m.handleUpdateMuteSetting, &innerQueue)
 	collectPortalEvents(params, tbl.LSMoveThreadToE2EECutoverFolder, m.handleMoveThreadToE2EE, &innerQueue)
+	tbl.LSUpsertReaction = slices.DeleteFunc(tbl.LSUpsertReaction, func(r *table.LSUpsertReaction) bool {
+		return r.Reaction == ""
+	})
 	upsert, insert := tbl.WrapMessages()
 	insert = slices.DeleteFunc(insert, m.handlePendingPoll)
 	for _, data := range tbl.WrapPollData() {
@@ -846,6 +852,48 @@ func (m *MetaClient) handleAddParticipant(tk handlerParams, evt *table.LSAddPart
 			MemberMap: memberMap,
 		},
 	}, "LSAddParticipantIdToGroupThread")
+}
+
+func adminStatusPowerLevel(current int, isAdmin bool) int {
+	if isAdmin {
+		return max(current, powerGroupAdmin)
+	} else if current == powerGroupModerator {
+		return current
+	}
+	return powerGroupDefault
+}
+
+func (m *MetaClient) handleUpdateAdminStatus(tk handlerParams, evt *table.LSUpdateThreadParticipantAdminStatus) bridgev2.RemoteEvent {
+	if tk.Sync != nil {
+		if member, ok := tk.Sync.Members[evt.ContactId]; ok {
+			current := ptr.Val(member.PowerLevel)
+			if current <= powerGroupAdmin {
+				member.PowerLevel = ptr.Ptr(adminStatusPowerLevel(current, evt.IsAdmin))
+				tk.Sync.Members[evt.ContactId] = member
+			}
+			return nil
+		}
+	}
+	sender := m.makeEventSender(evt.ContactId)
+	userID := m.Main.Bridge.Matrix.FormatGhostMXID(sender.Sender)
+	if sender.IsFromMe {
+		userID = m.UserLogin.UserMXID
+	}
+	return m.wrapChatInfoChange(tk.ID, evt.ContactId, tk.AdminMessageSender, tk.Type, &bridgev2.ChatInfoChange{
+		MemberChanges: &bridgev2.ChatMemberList{
+			PowerLevels: &bridgev2.PowerLevelOverrides{
+				Custom: func(pl *event.PowerLevelsEventContent) bool {
+					current := pl.GetUserLevel(userID)
+					newLevel := adminStatusPowerLevel(current, evt.IsAdmin)
+					if newLevel == current {
+						return false
+					}
+					pl.SetUserLevel(userID, newLevel)
+					return true
+				},
+			},
+		},
+	}, "LSUpdateThreadParticipantAdminStatus")
 }
 
 func (m *MetaClient) handleSelfLeaveThread(tk handlerParams, evt *table.LSRemoveParticipantFromThread) bridgev2.RemoteEvent {

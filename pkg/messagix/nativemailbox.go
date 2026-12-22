@@ -61,8 +61,6 @@ type nativeMailboxState struct {
 	cursorLock sync.Mutex
 	cursor     string
 	sentinel   string
-	held       bool
-	holdGen    uint64
 	requestID  atomic.Uint32
 	pushLock   sync.Mutex
 	pushes     map[int64]bool
@@ -134,36 +132,7 @@ func (s *nativeMailboxState) setCursor(cursor, sentinel string) (*NativeMailboxC
 	if sentinel != "" {
 		s.sentinel = sentinel
 	}
-	return &NativeMailboxCursorEvent{Cursor: s.cursor, Sentinel: s.sentinel}, changed && !s.held
-}
-
-func (s *nativeMailboxState) holdCursor() {
-	s.cursorLock.Lock()
-	defer s.cursorLock.Unlock()
-	s.held = true
-	s.holdGen++
-}
-
-func (s *nativeMailboxState) holdGeneration() uint64 {
-	s.cursorLock.Lock()
-	defer s.cursorLock.Unlock()
-	return s.holdGen
-}
-
-func (s *nativeMailboxState) cursorHeld() bool {
-	s.cursorLock.Lock()
-	defer s.cursorLock.Unlock()
-	return s.held
-}
-
-func (s *nativeMailboxState) releaseCursor(gen uint64) (*NativeMailboxCursorEvent, bool) {
-	s.cursorLock.Lock()
-	defer s.cursorLock.Unlock()
-	if !s.held || s.holdGen != gen {
-		return nil, false
-	}
-	s.held = false
-	return &NativeMailboxCursorEvent{Cursor: s.cursor, Sentinel: s.sentinel}, true
+	return &NativeMailboxCursorEvent{Cursor: s.cursor, Sentinel: s.sentinel}, changed
 }
 
 type NativeMailboxCursorEvent struct {
