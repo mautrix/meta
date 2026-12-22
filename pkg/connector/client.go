@@ -507,6 +507,7 @@ func (m *MetaClient) periodicReconnect() {
 		case <-timer.C:
 			m.UserLogin.Log.Info().Msg("Doing periodic reconnect")
 			m.FullReconnect()
+			timer.Reset(time.Minute)
 		case <-ctx.Done():
 			return
 		}
