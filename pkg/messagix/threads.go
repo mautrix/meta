@@ -18,7 +18,11 @@ func (c *Client) ExecuteTasks(ctx context.Context, tasks ...socket.Task) (*table
 		return nil, ctx.Err()
 	}
 	tskm := c.newTaskManager()
+	var hasSendTask bool
 	for _, task := range tasks {
+		if _, ok := task.(*socket.SendMessageTask); ok {
+			hasSendTask = true
+		}
 		tskm.AddNewTask(task)
 	}
 	//tskm.setTraceId(methods.GenerateTraceID())
@@ -28,7 +32,12 @@ func (c *Client) ExecuteTasks(ctx context.Context, tasks ...socket.Task) (*table
 		return nil, fmt.Errorf("failed to finalize payload: %w", err)
 	}
 
-	sendStarted := time.Now()
+	var sendStarted time.Time
+	if hasSendTask {
+		sendStarted = time.Now()
+		c.mailboxResnapshot.beginSend()
+		defer c.mailboxResnapshot.endSend()
+	}
 	resp, err := c.makeLSRequest(ctx, payload, 3)
 	if err != nil {
 		return nil, err
@@ -38,7 +47,7 @@ func (c *Client) ExecuteTasks(ctx context.Context, tasks ...socket.Task) (*table
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
-	c.observeMailboxTable(tbl, sendStarted)
+	c.observeTaskTable(tbl, sendStarted)
 
 	return tbl, nil
 }
