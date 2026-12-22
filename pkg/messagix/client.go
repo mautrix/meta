@@ -165,6 +165,7 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 const MaxCachedStateAge = 24 * time.Hour
 
 var ErrCachedStateTooOld = errors.New("cached state is too old")
+var ErrCachedStateWithoutOpenWrite = errors.New("cached state has messenger open write disabled")
 
 func (c *Client) LoadState(state json.RawMessage) error {
 	if c == nil {
@@ -175,6 +176,8 @@ func (c *Client) LoadState(state json.RawMessage) error {
 		return err
 	} else if time.Since(dumped.Timestamp) > MaxCachedStateAge {
 		return fmt.Errorf("%w (created at %s)", ErrCachedStateTooOld, dumped.Timestamp)
+	} else if c.Platform.IsMessenger() && dumped.Configs != nil && !dumped.Configs.MessengerOpenWrite {
+		return ErrCachedStateWithoutOpenWrite
 	}
 
 	c.configs = dumped.Configs
