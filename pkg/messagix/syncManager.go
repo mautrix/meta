@@ -158,8 +158,9 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		RawJSON("payload", jsonPayload).
 		Int64("database_id", databaseID).
 		Msg("Syncing database via socket")
-	if stream == nil {
-		if s != sm.client.socket {
+	if stream == nil || stream.IsClosed() {
+		if s == nil || s != sm.client.socket {
+			sm.client.socketSyncWaiters.Delete(packetID)
 			return fmt.Errorf("socket changed during sync, expected %p, got %p", sm.client.socket, s)
 		}
 		stream, err = s.EstablishStream(ctx, dgw.StreamInit{
@@ -168,12 +169,17 @@ func (sm *SyncManager) recursivelySyncSocketData(
 			FrameHandler: sm.client.handleFrame,
 		})
 		if err != nil {
+			sm.client.socketSyncWaiters.Delete(packetID)
 			return fmt.Errorf("failed to establish stream: %w", err)
 		}
 		sm.streams.Set(databaseID, stream)
 	} else {
 		err = stream.SendData(ctx, req)
 		if err != nil {
+			sm.client.socketSyncWaiters.Delete(packetID)
+			if errors.Is(err, dgw.ErrAlreadyClosed) || errors.Is(err, dgw.ErrClosedBeforeTimeout) {
+				return sm.recursivelySyncSocketData(ctx, sessionCtx, databaseID, db, nil, s)
+			}
 			return fmt.Errorf("failed to send recursive query: %w", err)
 		}
 	}
@@ -239,6 +245,9 @@ func (sm *SyncManager) recursivelySyncSocketData(
 	err = sm.updateSyncGroupCursors(tbl) // Also sync the transaction with the store map because the db param is just a copy of the map entry
 	if err != nil {
 		return err
+	}
+	if databaseID == 1 {
+		sm.client.mailboxResnapshot.advanceEchoCursor(currentCursor, nextCursor)
 	}
 
 	return sm.recursivelySyncSocketData(ctx, sessionCtx, databaseID, db, stream, s)
@@ -349,12 +358,13 @@ func (sm *SyncManager) ResyncDatabase(
 	}
 
 	stream, ok := sm.streams.Get(dbID)
-	if !ok {
-		return fmt.Errorf("stream for database %d isn't open", dbID)
-	} else if hadInitialStream && stream != initialStream {
+	if hadInitialStream && ok && stream != initialStream {
 		return fmt.Errorf("stream for database %d changed during resync", dbID)
 	} else if fetchCtx.Err() != nil {
 		return fetchCtx.Err()
+	}
+	if !ok || stream.IsClosed() {
+		stream = nil
 	}
 	if hasCursor {
 		err = sm.SyncTransactions([]*table.LSExecuteFirstBlockForSyncTransactionV4{block})

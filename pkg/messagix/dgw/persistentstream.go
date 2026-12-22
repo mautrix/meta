@@ -216,6 +216,10 @@ func (s *PersistentStream) cancelAck(id uint16, expectedCh <-chan bool) {
 	close(ch)
 }
 
+func (s *PersistentStream) IsClosed() bool {
+	return s.closed.IsSet()
+}
+
 func (s *PersistentStream) close(endOfData AnyEndOfDataFrame) {
 	s.log.Debug().Msg("Close called for persistent stream")
 	if !s.closed.Set() {

@@ -219,7 +219,7 @@ func (c *Client) LoadMessagesPage(ctx context.Context) (types.UserInfo, *table.L
 		return nil, nil, err
 	}
 	c.lastReload = time.Now()
-	c.mailboxResnapshot.resetForPageLoad(c.configs.MessengerOpenWrite, ls, c.lastReload)
+	c.mailboxResnapshot.resetForPageLoad(ls, c.lastReload)
 	currentUser := &c.configs.BrowserConfigTable.CurrentUserInitialData
 	return currentUser, ls, nil
 }
@@ -467,6 +467,7 @@ func (c *Client) FetchMoreThreads(ctx context.Context, syncGroup int64) (*socket
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to parse response: %w", err)
 	}
+	c.observeTaskTable(tbl, time.Time{})
 	c.PostHandlePublishResponse(tbl)
 
 	return keyStore, tbl, nil
