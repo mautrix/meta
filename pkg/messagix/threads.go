@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -27,6 +28,7 @@ func (c *Client) ExecuteTasks(ctx context.Context, tasks ...socket.Task) (*table
 		return nil, fmt.Errorf("failed to finalize payload: %w", err)
 	}
 
+	sendStarted := time.Now()
 	resp, err := c.makeLSRequest(ctx, payload, 3)
 	if err != nil {
 		return nil, err
@@ -36,7 +38,7 @@ func (c *Client) ExecuteTasks(ctx context.Context, tasks ...socket.Task) (*table
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
-	c.mailboxResnapshot.observeTable(tbl)
+	c.observeMailboxTable(tbl, sendStarted)
 
 	return tbl, nil
 }
