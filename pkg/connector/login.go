@@ -165,7 +165,7 @@ func cookieListToFields(cookies []cookies.MetaCookieName, domain string) []bridg
 	return fields
 }
 
-const facebookCookiesWaitForURLPattern = `^https://www\.facebook\.com/(?:messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
+const facebookCookiesWaitForURLPattern = `^https://(?:www|web)\.facebook\.com/(?:home\.php|messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
 const facebookCheckpointWaitForURLPattern = `^https://(?:www|web|m)\.facebook\.com/(?:home\.php|messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
 
 var facebookCheckpointWaitForURLRegexp = regexp.MustCompile(facebookCheckpointWaitForURLPattern)
@@ -250,11 +250,11 @@ const cookieLoginJS = `(messenger => {
 		input?.scrollIntoView({block: "center"})
 		input?.focus()
 	}, 1000)
-	if (messenger && location.hostname === "www.facebook.com") {
+	if (messenger && (location.origin === "https://www.facebook.com" || location.origin === "https://web.facebook.com")) {
 		const redirect = setInterval(() => {
-			if (location.href === "https://www.facebook.com/checkpoint/?next=https%3A%2F%2Fwww.facebook.com%2F") {
+			if (location.href === location.origin + "/checkpoint/?next=" + encodeURIComponent(location.origin + "/")) {
 				clearInterval(redirect)
-				location.href = "https://www.facebook.com/checkpoint/?next=https%3A%2F%2Fwww.messenger.com%2F"
+				location.href = location.origin + "/checkpoint/?next=https%3A%2F%2Fwww.messenger.com%2F"
 			} else if (+window.require?.("CurrentUserInitialData")?.USER_ID) {
 				clearInterval(redirect)
 				location.href = "https://www.messenger.com/?no_redirect=true"
@@ -271,6 +271,7 @@ func facebookCookieStep(stepID string, instructions l10n.Message) *bridgev2.Logi
 		Instructions: instructions,
 		CookiesParams: &bridgev2.LoginCookiesParams{
 			URL:               "https://www.facebook.com/",
+			UserAgent:         useragent.UserAgent,
 			UserAgentHints:    []bridgev2.UserAgentHint{bridgev2.UserAgentHintDesktop},
 			Fields:            cookieListToFields(cookies.FBRequiredCookies, "facebook.com"),
 			WaitForURLPattern: facebookCookiesWaitForURLPattern,
@@ -286,6 +287,7 @@ func messengerCookieStep(stepID string, instructions l10n.Message) *bridgev2.Log
 		Instructions: instructions,
 		CookiesParams: &bridgev2.LoginCookiesParams{
 			URL:               "https://www.messenger.com/?no_redirect=true",
+			UserAgent:         useragent.UserAgent,
 			UserAgentHints:    []bridgev2.UserAgentHint{bridgev2.UserAgentHintDesktop},
 			Fields:            cookieListToFields(cookies.FBRequiredCookies, "messenger.com"),
 			WaitForURLPattern: "^https://www\\.messenger\\.com/(?:e2ee/)?(?:t/[0-9]+/?)?(?:\\?.*)?$",
