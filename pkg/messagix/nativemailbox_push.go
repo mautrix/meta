@@ -93,6 +93,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 		Bool("covered", push.covered).
 		Msg("Received native mailbox push")
 	if complete && rows > 0 {
+		c.mailboxResnapshot.observeTable(tbl)
 		c.HandleEvent(ctx, tbl)
 	}
 	return push, nil

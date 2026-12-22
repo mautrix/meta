@@ -70,7 +70,7 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 
 	if reconnect {
 		c.HandleEvent(ctx, &ReconnectedEvent{})
-		if c.configs.MessengerOpenWrite {
+		if c.isMessengerOpenWrite() {
 			c.scheduleMailboxResnapshot(ctx)
 		}
 	} else {
@@ -165,6 +165,7 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 	} else if tbl, err := prd.Parse(ctx); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to parse table")
 	} else {
+		c.mailboxResnapshot.observeTable(tbl)
 		c.HandleEvent(ctx, tbl)
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
 		if isSequenceOnlyMailboxTransaction(tbl) {

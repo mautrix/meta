@@ -270,7 +270,7 @@ func (c *Client) nativeMailboxConn() *nativeMailboxConn {
 
 func (c *Client) runNativeMailbox(ctx context.Context) {
 	conn := c.nativeMailboxConn()
-	if conn == nil || !c.configs.MessengerOpenWrite || !c.nativeMailbox.claim(ctx) {
+	if conn == nil || !c.isMessengerOpenWrite() || !c.nativeMailbox.claim(ctx) {
 		return
 	}
 	defer c.nativeMailbox.release(ctx)

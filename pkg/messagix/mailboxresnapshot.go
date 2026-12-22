@@ -18,6 +18,7 @@ import (
 const (
 	mailboxResnapshotDelay          = 3 * time.Second
 	mailboxResnapshotMinInterval    = 30 * time.Second
+	mailboxOpenWriteProbeInterval   = 15 * time.Minute
 	mailboxResnapshotInitialBackoff = time.Minute
 	mailboxResnapshotMaxBackoff     = 15 * time.Minute
 	mailboxResubscribeEchoWindow    = 5 * time.Second
@@ -25,18 +26,20 @@ const (
 
 type mailboxResnapshotState struct {
 	sync.Mutex
-	session      uint64
-	sessionCtx   context.Context
-	pending      bool
-	running      bool
-	timer        *time.Timer
-	timerGen     uint64
-	cancelRun    context.CancelFunc
-	last         time.Time
-	backoff      time.Duration
-	lastActivity map[int64]int64
-	echoCursor   string
-	echoUntil    time.Time
+	session          uint64
+	sessionCtx       context.Context
+	pending          bool
+	running          bool
+	resubscribeRetry bool
+	timer            *time.Timer
+	timerGen         uint64
+	cancelRun        context.CancelFunc
+	last             time.Time
+	backoff          time.Duration
+	lastActivity     map[int64]int64
+	minActivity      int64
+	echoCursor       string
+	echoUntil        time.Time
 }
 
 func (st *mailboxResnapshotState) clearLocked() {
@@ -55,6 +58,7 @@ func (st *mailboxResnapshotState) clearLocked() {
 func (st *mailboxResnapshotState) stopLocked() {
 	st.session++
 	st.sessionCtx = nil
+	st.resubscribeRetry = false
 	st.clearLocked()
 }
 
@@ -103,16 +107,141 @@ func (st *mailboxResnapshotState) currentSession() uint64 {
 	return st.session
 }
 
-func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenInsertThread) {
+func (st *mailboxResnapshotState) resetForPageLoad(openWrite bool, tbl *table.LSTable, loadedAt time.Time) {
 	st.Lock()
 	defer st.Unlock()
-	if st.lastActivity == nil {
-		st.lastActivity = make(map[int64]int64, len(threads))
+	st.lastActivity = nil
+	st.minActivity = 0
+	st.backoff = 0
+	st.resubscribeRetry = false
+	st.echoCursor = ""
+	if openWrite {
+		st.last = time.Time{}
+	} else {
+		st.last = loadedAt
 	}
-	for _, thread := range threads {
-		if thread.LastActivityTimestampMs > st.lastActivity[thread.ThreadKey] {
-			st.lastActivity[thread.ThreadKey] = thread.LastActivityTimestampMs
+	var minInbox, minAny int64
+	if tbl != nil {
+		for _, thread := range tbl.LSDeleteThenInsertThread {
+			if thread.LastActivityTimestampMs <= 0 || thread.ThreadType.IsWhatsApp() {
+				continue
+			}
+			if thread.FolderName == "inbox" && (minInbox == 0 || thread.LastActivityTimestampMs < minInbox) {
+				minInbox = thread.LastActivityTimestampMs
+			}
+			if minAny == 0 || thread.LastActivityTimestampMs < minAny {
+				minAny = thread.LastActivityTimestampMs
+			}
 		}
+	}
+	if minInbox > 0 {
+		st.minActivity = minInbox
+	} else if minAny > 0 {
+		st.minActivity = minAny
+	} else if !loadedAt.IsZero() {
+		st.minActivity = loadedAt.UnixMilli()
+	}
+	if tbl != nil {
+		st.observeTableLocked(tbl)
+	}
+}
+
+func (st *mailboxResnapshotState) loadState(openWrite bool, activity map[int64]int64, minActivity int64, loadedAt time.Time) {
+	st.Lock()
+	defer st.Unlock()
+	st.lastActivity = maps.Clone(activity)
+	if minActivity > 0 {
+		st.minActivity = minActivity
+	} else if len(activity) > 0 {
+		var minTS int64
+		for _, ts := range activity {
+			if ts > 0 && (minTS == 0 || ts < minTS) {
+				minTS = ts
+			}
+		}
+		st.minActivity = minTS
+	} else if !loadedAt.IsZero() {
+		st.minActivity = loadedAt.UnixMilli()
+	} else {
+		st.minActivity = 0
+	}
+	st.backoff = 0
+	st.resubscribeRetry = false
+	st.echoCursor = ""
+	if openWrite {
+		st.last = time.Time{}
+	} else {
+		st.last = loadedAt
+	}
+}
+
+func (st *mailboxResnapshotState) observeTable(tbl *table.LSTable) {
+	if tbl == nil {
+		return
+	}
+	if len(tbl.LSDeleteThenInsertThread) == 0 &&
+		len(tbl.LSUpdateOrInsertThread) == 0 &&
+		len(tbl.LSApplyNewGroupThread) == 0 &&
+		len(tbl.LSInsertMessage) == 0 &&
+		len(tbl.LSUpsertMessage) == 0 &&
+		len(tbl.LSDeleteThenInsertMessage) == 0 &&
+		len(tbl.LSInsertNewMessageRange) == 0 {
+		return
+	}
+	st.Lock()
+	defer st.Unlock()
+	st.observeTableLocked(tbl)
+}
+
+func (st *mailboxResnapshotState) recordThreadActivityLocked(threadKey, ts int64) {
+	if ts <= 0 {
+		return
+	}
+	if st.lastActivity == nil {
+		st.lastActivity = make(map[int64]int64)
+	}
+	if ts > st.lastActivity[threadKey] {
+		st.lastActivity[threadKey] = ts
+	}
+}
+
+func (st *mailboxResnapshotState) recordMessageActivityLocked(threadKey, ts int64) {
+	if ts <= 0 {
+		return
+	}
+	prev, known := st.lastActivity[threadKey]
+	if !known {
+		prev = st.minActivity
+	}
+	if ts > prev {
+		if st.lastActivity == nil {
+			st.lastActivity = make(map[int64]int64)
+		}
+		st.lastActivity[threadKey] = ts
+	}
+}
+
+func (st *mailboxResnapshotState) observeTableLocked(tbl *table.LSTable) {
+	for _, thread := range tbl.LSDeleteThenInsertThread {
+		st.recordThreadActivityLocked(thread.ThreadKey, thread.LastActivityTimestampMs)
+	}
+	for _, thread := range tbl.LSUpdateOrInsertThread {
+		st.recordThreadActivityLocked(thread.ThreadKey, thread.LastActivityTimestampMs)
+	}
+	for _, thread := range tbl.LSApplyNewGroupThread {
+		st.recordThreadActivityLocked(thread.ThreadKey, thread.LastActivityTimestampMs)
+	}
+	for _, msg := range tbl.LSInsertMessage {
+		st.recordMessageActivityLocked(msg.ThreadKey, msg.TimestampMs)
+	}
+	for _, msg := range tbl.LSUpsertMessage {
+		st.recordMessageActivityLocked(msg.ThreadKey, msg.TimestampMs)
+	}
+	for _, msg := range tbl.LSDeleteThenInsertMessage {
+		st.recordMessageActivityLocked(msg.ThreadKey, msg.TimestampMs)
+	}
+	for _, rng := range tbl.LSInsertNewMessageRange {
+		st.recordMessageActivityLocked(rng.ThreadKey, rng.MaxTimestampMs)
 	}
 }
 
@@ -121,7 +250,13 @@ func (st *mailboxResnapshotState) changedActivity(threads []*table.LSDeleteThenI
 	defer st.Unlock()
 	changed := make(map[int64]int64)
 	for _, thread := range threads {
-		prev := st.lastActivity[thread.ThreadKey]
+		if thread.ThreadType.IsWhatsApp() {
+			continue
+		}
+		prev, known := st.lastActivity[thread.ThreadKey]
+		if !known {
+			prev = st.minActivity
+		}
 		if cur, ok := changed[thread.ThreadKey]; ok && cur > prev {
 			prev = cur
 		}
@@ -148,10 +283,24 @@ func (st *mailboxResnapshotState) commitActivity(changed map[int64]int64) {
 	}
 }
 
-func (st *mailboxResnapshotState) dumpActivity() map[int64]int64 {
-	st.Lock()
-	defer st.Unlock()
-	return maps.Clone(st.lastActivity)
+func (c *Client) isMessengerOpenWriteLocked() bool {
+	return c.configs != nil && c.configs.MessengerOpenWrite
+}
+
+func (c *Client) isMessengerOpenWrite() bool {
+	c.mailboxResnapshot.Lock()
+	defer c.mailboxResnapshot.Unlock()
+	return c.isMessengerOpenWriteLocked()
+}
+
+func (c *Client) promoteMessengerOpenWrite() bool {
+	c.mailboxResnapshot.Lock()
+	defer c.mailboxResnapshot.Unlock()
+	if c.configs == nil || c.configs.MessengerOpenWrite {
+		return false
+	}
+	c.configs.MessengerOpenWrite = true
+	return true
 }
 
 func (st *mailboxResnapshotState) expectEcho(cursor string) {
@@ -227,7 +376,7 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 				c.scheduleMailboxResnapshotSession(ctx, session)
 			}
 		})
-	} else if c.configs.MessengerOpenWrite {
+	} else {
 		c.scheduleMailboxResnapshot(ctx)
 	}
 }
@@ -265,7 +414,11 @@ func (c *Client) armMailboxResnapshotLocked() {
 		c.mailboxResnapshot.pending = false
 		return
 	}
-	interval := max(mailboxResnapshotMinInterval, c.mailboxResnapshot.backoff)
+	minInterval := mailboxResnapshotMinInterval
+	if !c.isMessengerOpenWriteLocked() && !c.mailboxResnapshot.resubscribeRetry {
+		minInterval = mailboxOpenWriteProbeInterval
+	}
+	interval := max(minInterval, c.mailboxResnapshot.backoff)
 	delay := max(mailboxResnapshotDelay, interval-time.Since(c.mailboxResnapshot.last))
 	c.mailboxResnapshot.timerGen++
 	gen := c.mailboxResnapshot.timerGen
@@ -294,6 +447,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.Unlock()
 
 	var snapshotOK bool
+	var echoCursor string
 	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) error {
 		changed := c.mailboxResnapshot.changedActivity(tbl.LSDeleteThenInsertThread)
 		changedKeys := make([]int64, 0, len(changed))
@@ -315,13 +469,17 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 				return ctx.Err()
 			}
 			c.mailboxResnapshot.commitActivity(changed)
-		} else {
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if c.promoteMessengerOpenWrite() {
+				zerolog.Ctx(ctx).Info().
+					Ints64("changed_threads", changedKeys).
+					Msg("Detected Messenger open write from mailbox resnapshot")
 			}
-			if runCtx.Err() == nil {
-				c.mailboxResnapshot.expectEcho(cursor)
-			}
+		} else if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if runCtx.Err() == nil {
+			echoCursor = cursor
+			c.mailboxResnapshot.expectEcho(cursor)
 		}
 		snapshotOK = true
 		return nil
@@ -336,11 +494,16 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	if c.mailboxResnapshot.session == session {
 		c.mailboxResnapshot.cancelRun = nil
 	}
+	if err != nil && echoCursor != "" && c.mailboxResnapshot.echoCursor == echoCursor {
+		c.mailboxResnapshot.echoCursor = ""
+	}
 	c.mailboxResnapshot.last = time.Now()
-	if snapshotOK {
+	if err == nil {
 		c.mailboxResnapshot.backoff = 0
-	} else if rateLimited {
+		c.mailboxResnapshot.resubscribeRetry = false
+	} else if rateLimited || snapshotOK {
 		c.mailboxResnapshot.backoff = min(max(c.mailboxResnapshot.backoff*2, mailboxResnapshotInitialBackoff), mailboxResnapshotMaxBackoff)
+		c.mailboxResnapshot.resubscribeRetry = snapshotOK
 		if sameSession {
 			c.mailboxResnapshot.pending = true
 		}

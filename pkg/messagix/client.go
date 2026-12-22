@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -145,20 +146,27 @@ type dumpedState struct {
 	SessionID   int64
 	Timestamp   time.Time
 
-	MailboxActivity map[int64]int64 `json:",omitempty"`
+	MailboxActivity    map[int64]int64 `json:",omitempty"`
+	MailboxMinActivity int64           `json:",omitempty"`
 }
 
 func (c *Client) DumpState() (json.RawMessage, error) {
 	if c == nil || c.configs == nil || c.syncManager == nil || c.socket == nil || !c.socketWasSynced.Load() {
 		return nil, nil
 	}
+	c.mailboxResnapshot.Lock()
+	configs := *c.configs
+	activity := maps.Clone(c.mailboxResnapshot.lastActivity)
+	minActivity := c.mailboxResnapshot.minActivity
+	c.mailboxResnapshot.Unlock()
 	return json.Marshal(&dumpedState{
-		Configs:     c.configs,
+		Configs:     &configs,
 		SyncStore:   c.syncManager.store,
 		PacketsSent: uint16(c.packetsSent.Load()),
 		Timestamp:   c.lastReload,
 
-		MailboxActivity: c.mailboxResnapshot.dumpActivity(),
+		MailboxActivity:    activity,
+		MailboxMinActivity: minActivity,
 	})
 }
 
@@ -184,7 +192,7 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	c.syncManager = c.newSyncManager()
 	c.syncManager.store = dumped.SyncStore
 	c.syncManager.syncParams = &c.configs.BrowserConfigTable.LSPlatformMessengerSyncParams
-	c.mailboxResnapshot.lastActivity = dumped.MailboxActivity
+	c.mailboxResnapshot.loadState(c.configs.MessengerOpenWrite, dumped.MailboxActivity, dumped.MailboxMinActivity, dumped.Timestamp)
 	c.updateSocketIDs()
 	c.packetsSent.Store(uint32(dumped.PacketsSent))
 	c.socketWasSynced.Store(true)
@@ -211,9 +219,7 @@ func (c *Client) LoadMessagesPage(ctx context.Context) (types.UserInfo, *table.L
 		return nil, nil, err
 	}
 	c.lastReload = time.Now()
-	if ls != nil {
-		c.mailboxResnapshot.updateActivity(ls.LSDeleteThenInsertThread)
-	}
+	c.mailboxResnapshot.resetForPageLoad(c.configs.MessengerOpenWrite, ls, c.lastReload)
 	currentUser := &c.configs.BrowserConfigTable.CurrentUserInitialData
 	return currentUser, ls, nil
 }

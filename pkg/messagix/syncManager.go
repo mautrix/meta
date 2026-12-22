@@ -221,6 +221,7 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		Strs("response_table_fields", tbl.NonNilFields()).
 		Msg("Synced database")
 	// TODO remove this after confirming there's nothing useful
+	sm.client.mailboxResnapshot.observeTable(tbl)
 	sm.client.HandleEvent(ctx, tbl)
 	if nextCursor == currentCursor || nextCursor == prevCursor || nextCursor == "dummy_cursor" || nextCursor == "" || !shouldRecurseDatabase[databaseID] {
 		return nil

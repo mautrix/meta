@@ -36,6 +36,7 @@ func (c *Client) ExecuteTasks(ctx context.Context, tasks ...socket.Task) (*table
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
+	c.mailboxResnapshot.observeTable(tbl)
 
 	return tbl, nil
 }
