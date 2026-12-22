@@ -149,6 +149,16 @@ func (st *mailboxResnapshotState) resetForPageLoad(openWrite bool, tbl *table.LS
 func (st *mailboxResnapshotState) loadState(openWrite bool, activity map[int64]int64, minActivity int64, loadedAt time.Time) {
 	st.Lock()
 	defer st.Unlock()
+	now := time.Now()
+	st.backoff = 0
+	st.resubscribeRetry = false
+	st.echoCursor = ""
+	if !openWrite && minActivity <= 0 {
+		st.lastActivity = nil
+		st.minActivity = now.UnixMilli()
+		st.last = now
+		return
+	}
 	st.lastActivity = maps.Clone(activity)
 	if minActivity > 0 {
 		st.minActivity = minActivity
@@ -165,13 +175,10 @@ func (st *mailboxResnapshotState) loadState(openWrite bool, activity map[int64]i
 	} else {
 		st.minActivity = 0
 	}
-	st.backoff = 0
-	st.resubscribeRetry = false
-	st.echoCursor = ""
 	if openWrite {
 		st.last = time.Time{}
 	} else {
-		st.last = loadedAt
+		st.last = now
 	}
 }
 
