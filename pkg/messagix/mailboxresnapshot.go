@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math/rand/v2"
 	"reflect"
 	"sync"
 	"time"
@@ -260,18 +261,22 @@ func (c *Client) scheduleMailboxResnapshotLocked(ctx context.Context) {
 	}
 }
 
-func (c *Client) armMailboxResnapshotLocked() {
+func (c *Client) armMailboxResnapshotLocked() time.Duration {
 	if c.mailboxResnapshot.sessionCtx == nil || c.mailboxResnapshot.sessionCtx.Err() != nil {
 		c.mailboxResnapshot.pending = false
-		return
+		return 0
 	}
-	interval := max(mailboxResnapshotMinInterval, c.mailboxResnapshot.backoff)
+	interval := mailboxResnapshotMinInterval
+	if backoff := c.mailboxResnapshot.backoff; backoff > 0 {
+		interval = max(interval, backoff/2+rand.N(backoff/2))
+	}
 	delay := max(mailboxResnapshotDelay, interval-time.Since(c.mailboxResnapshot.last))
 	c.mailboxResnapshot.timerGen++
 	gen := c.mailboxResnapshot.timerGen
 	c.mailboxResnapshot.timer = time.AfterFunc(delay, func() {
 		c.resnapshotMailbox(gen)
 	})
+	return delay
 }
 
 func (c *Client) resnapshotMailbox(gen uint64) {
@@ -347,7 +352,10 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	}
 	backoff := c.mailboxResnapshot.backoff
 	if c.mailboxResnapshot.sessionCtx != nil && c.mailboxResnapshot.pending {
-		c.armMailboxResnapshotLocked()
+		delay := c.armMailboxResnapshotLocked()
+		if backoff > 0 {
+			backoff = delay
+		}
 	}
 	c.mailboxResnapshot.Unlock()
 
