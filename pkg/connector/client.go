@@ -280,7 +280,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 	} else if state != nil {
 		if !m.Main.Config.CacheConnectionState {
 			zerolog.Ctx(ctx).Debug().Msg("Not using saved reconnection state as it's disabled in the config")
-		} else if err = cli.LoadState(state); err != nil {
+		} else if err = cli.LoadState(state, m.maxCachedStateAge()); err != nil {
 			zerolog.Ctx(ctx).Err(err).
 				Time("last_used", lastUsed).
 				Msg("Failed to load reconnection state")
@@ -463,7 +463,7 @@ func (m *MetaClient) connectWithTable(ctx context.Context, initialTable *table.L
 		return
 	}
 
-	go m.periodicReconnect()
+	go m.periodicReconnect(cli.LastPageLoad())
 }
 
 func (m *MetaClient) connectWithCache(ctx context.Context) {
@@ -480,10 +480,10 @@ func (m *MetaClient) connectWithCache(ctx context.Context) {
 		return
 	}
 
-	go m.periodicReconnect()
+	go m.periodicReconnect(m.Client.LastPageLoad())
 }
 
-func (m *MetaClient) periodicReconnect() {
+func (m *MetaClient) periodicReconnect(lastPageLoad time.Time) {
 	if m.Main.Config.ForceRefreshIntervalSeconds <= 0 {
 		return
 	}
@@ -492,8 +492,13 @@ func (m *MetaClient) periodicReconnect() {
 	if oldCancel := m.stopPeriodicReconnect.Swap(&cancel); oldCancel != nil {
 		(*oldCancel)()
 	}
-	interval := time.Duration(m.Main.Config.ForceRefreshIntervalSeconds) * time.Second
-	interval -= rand.N(interval / 10)
+	refresh := time.Duration(m.Main.Config.ForceRefreshIntervalSeconds) * time.Second
+	interval := refresh - rand.N(refresh/10)
+	if !lastPageLoad.IsZero() {
+		if age := time.Since(lastPageLoad); age > 0 {
+			interval = max(interval-age, min(time.Minute, refresh))
+		}
+	}
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	m.UserLogin.Log.Info().Stringer("interval", interval).Msg("Starting periodic reconnect loop")
@@ -842,6 +847,14 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 	m.LoginMeta.Cookies = nil
 	m.cookieLock.Unlock()
 	m.lastFullReconnect = time.Time{}
+}
+
+func (m *MetaClient) maxCachedStateAge() time.Duration {
+	if m.Main.Config.ForceRefreshIntervalSeconds <= 0 {
+		return messagix.MaxCachedStateAge
+	}
+	refresh := time.Duration(m.Main.Config.ForceRefreshIntervalSeconds) * time.Second
+	return min(messagix.MaxCachedStateAge, refresh-refresh/10)
 }
 
 func (m *MetaClient) canReconnect() bool {

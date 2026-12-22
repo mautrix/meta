@@ -268,12 +268,12 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 		zerolog.Ctx(ctx).Debug().Msg("No saved reconnection state")
 	} else if !ic.Main.Config.CacheConnectionState {
 		zerolog.Ctx(ctx).Debug().Msg("Not using saved reconnection state as it's disabled in the config")
-	} else if err = cli.LoadState(state); err != nil {
+	} else if err = cli.LoadState(state, ic.maxCachedStateAge()); err != nil {
 		zerolog.Ctx(ctx).Debug().Err(err).
 			Time("last_used", lastUsed).
 			Msg("Failed to load reconnection state")
 	} else if cli.HasSeqID() {
-		ic.schedulePeriodicReconnect(ctx)
+		ic.schedulePeriodicReconnect(ctx, cli.LastPageLoad())
 		zerolog.Ctx(ctx).Debug().
 			Time("last_used", lastUsed).
 			Msg("Reconnecting with cached state")
@@ -356,7 +356,7 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 		zerolog.Ctx(ctx).Err(ctx.Err()).Msg("Connection cancelled")
 		return
 	}
-	ic.schedulePeriodicReconnect(ctx)
+	ic.schedulePeriodicReconnect(ctx, cli.LastPageLoad())
 	zerolog.Ctx(ctx).Debug().Msg("Processed index, connecting to DGW")
 	go ic.Client.Connect(ctx)
 }
@@ -473,7 +473,7 @@ func (ic *IGClient) cancelPeriodicReconnect() {
 	}
 }
 
-func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context) {
+func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context, lastPageLoad time.Time) {
 	if ic.Main.Config.ForceRefreshIntervalSeconds <= 0 {
 		return
 	}
@@ -481,8 +481,13 @@ func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context) {
 	if oldCancel := ic.stopPeriodicReconnect.Swap(&cancel); oldCancel != nil {
 		(*oldCancel)()
 	}
-	interval := time.Duration(ic.Main.Config.ForceRefreshIntervalSeconds) * time.Second
-	interval -= rand.N(interval / 10)
+	refresh := time.Duration(ic.Main.Config.ForceRefreshIntervalSeconds) * time.Second
+	interval := refresh - rand.N(refresh/10)
+	if !lastPageLoad.IsZero() {
+		if age := time.Since(lastPageLoad); age > 0 {
+			interval = max(interval-age, min(time.Minute, refresh))
+		}
+	}
 	ic.UserLogin.Log.Info().Stringer("interval", interval).Msg("Periodic reconnect scheduled")
 	go func() {
 		defer cancel()
@@ -554,6 +559,14 @@ func (ic *IGClient) FullReconnect(seqIDOnly, reconnectionStateOnly bool) {
 	}
 	ic.Connect(ctx)
 	ic.lastFullReconnect = time.Now()
+}
+
+func (ic *IGClient) maxCachedStateAge() time.Duration {
+	if ic.Main.Config.ForceRefreshIntervalSeconds <= 0 {
+		return instameow.MaxCachedStateAge
+	}
+	refresh := time.Duration(ic.Main.Config.ForceRefreshIntervalSeconds) * time.Second
+	return min(instameow.MaxCachedStateAge, refresh-refresh/10)
 }
 
 func (ic *IGClient) canReconnect() bool {

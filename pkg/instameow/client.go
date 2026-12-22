@@ -393,14 +393,17 @@ var ErrInboxMissingViewer = errors.New("inbox page didn't include the logged-in 
 var ErrNativeSessionMissing = errors.New("native Instagram session missing")
 var ErrNativeUserNotFound = errors.New("native Instagram user not found")
 
-func (c *Client) LoadState(state json.RawMessage) error {
+func (c *Client) LoadState(state json.RawMessage, maxAge time.Duration) error {
 	if c == nil {
 		return ErrClientIsNil
+	}
+	if maxAge <= 0 {
+		maxAge = MaxCachedStateAge
 	}
 	var dumped dumpedState
 	if err := json.Unmarshal(state, &dumped); err != nil {
 		return err
-	} else if !dumped.Timestamp.IsZero() && time.Since(dumped.Timestamp) > MaxCachedStateAge {
+	} else if !dumped.Timestamp.IsZero() && time.Since(dumped.Timestamp) > maxAge {
 		return fmt.Errorf("%w (created at %s)", ErrCachedStateTooOld, dumped.Timestamp)
 	}
 
@@ -410,6 +413,15 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	c.lastReload = dumped.Timestamp
 	c.makeNewSocket()
 	return nil
+}
+
+func (c *Client) LastPageLoad() time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	c.loadIndexLock.Lock()
+	defer c.loadIndexLock.Unlock()
+	return c.lastReload
 }
 
 func (c *Client) SetSeqID(seqID int64, ts time.Time) {
