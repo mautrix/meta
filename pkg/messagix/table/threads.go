@@ -316,6 +316,41 @@ type LSDeleteBannersByIds struct {
 	Unrecognized map[int]any `json:",omitempty"`
 }
 
+type LSInsertNewBanner struct {
+	ThreadKey          int64  `index:"0" json:",omitempty"`
+	BannerId           int64  `index:"1" json:",omitempty"`
+	TimestampMs        int64  `index:"2" json:",omitempty"`
+	ImageUrl           string `index:"3" json:",omitempty"`
+	Label              string `index:"6" json:",omitempty"`
+	Subtitle           string `index:"7" json:",omitempty"`
+	PrimaryCtaId       int64  `index:"9" json:",omitempty"`
+	PrimaryCtaTitle    string `index:"10" json:",omitempty"`
+	PrimaryCtaType     string `index:"11" json:",omitempty"`
+	SecondaryCtaId     int64  `index:"13" json:",omitempty"`
+	SecondaryCtaTitle  string `index:"14" json:",omitempty"`
+	SecondaryCtaType   string `index:"15" json:",omitempty"`
+	BannerClickCtaId   int64  `index:"19" json:",omitempty"`
+	BannerClickCtaType string `index:"20" json:",omitempty"`
+
+	Unrecognized map[int]any `json:",omitempty"`
+}
+
+type LSUpsertCTA struct {
+	CtaId             int64  `index:"1" json:",omitempty"`
+	Type_             string `index:"2" json:",omitempty"`
+	ThreadKey         int64  `index:"3" json:",omitempty"`
+	Title             string `index:"4" json:",omitempty"`
+	NativeUrl         string `index:"5" json:",omitempty"`
+	ActionUrl         string `index:"6" json:",omitempty"`
+	ActionContentBlob string `index:"7" json:",omitempty"`
+
+	Unrecognized map[int]any `json:",omitempty"`
+}
+
+type LSUpsertOverflowMenu struct {
+	Unrecognized map[int]any `json:",omitempty"`
+}
+
 type LSUpdateDeliveryReceipt struct {
 	DeliveredWatermarkTimestampMs int64 `index:"0" json:",omitempty"`
 	ThreadKey                     int64 `index:"1" json:",omitempty"`
