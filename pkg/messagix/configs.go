@@ -66,6 +66,7 @@ func (c *Client) setupConfigs(ctx context.Context, ls *table.LSTable) (*table.LS
 	c.Logger.Debug().
 		Ints64("ptks", ptks).
 		Bool("messenger_open_write", c.configs.MessengerOpenWrite).
+		Bool("messenger_open_ignition", c.openIgnitionEnabled()).
 		Msg("Configs successfully setup!")
 
 	return ls, nil

@@ -227,6 +227,18 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 				c.scheduleMailboxResnapshotSession(ctx, session)
 			}
 		})
+	} else if c.openIgnition.active() {
+		seq := tbl.LSUpsertSequenceId[0].LastAppliedMailboxSequenceId
+		session := c.mailboxResnapshot.currentSession()
+		time.AfterFunc(nativeMailboxPushWindow, func() {
+			if current := c.openIgnition.seqID.Load(); ctx.Err() == nil && current < seq {
+				zerolog.Ctx(ctx).Debug().
+					Int64("sequence_id", seq).
+					Int64("open_ignition_seq_id", current).
+					Msg("Open ignition didn't cover sequence bump")
+				c.scheduleMailboxResnapshotSession(ctx, session)
+			}
+		})
 	} else if c.configs.MessengerOpenWrite {
 		c.scheduleMailboxResnapshot(ctx)
 	}
@@ -351,6 +363,9 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	}
 	c.mailboxResnapshot.Unlock()
 
+	if snapshotOK && sameSession {
+		c.realignOpenIgnition(c.syncManager.currentSeqID(1))
+	}
 	if err != nil && (sameSession || (rateLimited && ctx.Err() == nil)) {
 		logEvt := zerolog.Ctx(ctx).Err(err)
 		if backoff > 0 {

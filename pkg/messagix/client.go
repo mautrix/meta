@@ -69,6 +69,7 @@ type Client struct {
 	mailboxResnapshot    mailboxResnapshotState
 	nativeMailbox        nativeMailboxState
 	nativeMailboxEnabled bool
+	openIgnition         openIgnitionState
 
 	stopCurrentConnections atomic.Pointer[context.CancelFunc]
 	connectionLoopStopped  *exsync.Event
