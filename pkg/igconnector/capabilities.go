@@ -55,7 +55,7 @@ func (ic *IGConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (ic *IGConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 25
+	return 1, 26
 }
 
 const MaxTextLength = 1000
@@ -69,7 +69,7 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 func capID() string {
-	base := "fi.mau.instagram.capabilities.2026_12_11"
+	base := "fi.mau.instagram.capabilities.2026_12_18"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
@@ -77,6 +77,16 @@ func capID() string {
 }
 
 var igViewLimitedTypes = []*event.BeeperViewLimitedMedia{{Type: "count", Count: 1}, {Type: "count", Count: 2}}
+var igDisappearingCap = &event.DisappearingTimerCapability{
+	Types: []event.DisappearingType{
+		event.DisappearingTypeAfterReadByRecipient,
+		event.DisappearingTypeAfterSend,
+	},
+	Timers: []jsontime.Milliseconds{
+		jsontime.MS(24 * time.Hour),
+		jsontime.MS(7 * 24 * time.Hour),
+	},
+}
 
 var igCaps *event.RoomFeatures
 var igCapsGroup *event.RoomFeatures
@@ -197,6 +207,13 @@ func initCaps() {
 			MimeTypes: map[string]event.CapabilitySupportLevel{"*/*": event.CapLevelFullySupported},
 			Caption:   event.CapLevelDropped,
 			MaxSize:   MaxFileSize,
+		}
+		if caps != igCapsSelf {
+			if native.State == nil {
+				native.State = event.StateFeatureMap{}
+			}
+			native.State[event.StateBeeperDisappearingTimer.Type] = &event.StateFeatures{Level: event.CapLevelFullySupported}
+			native.DisappearingTimer = igDisappearingCap.Clone()
 		}
 		igCapsNative[caps] = native
 	}

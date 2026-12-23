@@ -10,6 +10,7 @@ import (
 	waTypes "go.mau.fi/whatsmeow/types"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/pushcrypto"
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
@@ -22,6 +23,7 @@ type MessageMetadata struct {
 	IGItemID        string `json:"ig_item_id,omitempty"`
 	IGClientContext string `json:"ig_client_context,omitempty"`
 	IGItemType      string `json:"ig_item_type,omitempty"`
+	IGDisappearing  bool   `json:"ig_disappearing,omitzero"`
 	ViewLimit       int    `json:"view_limit,omitzero"`
 	EditTimestamp   int64  `json:"edit_timestamp,omitempty"`
 	// Default direct media meta. Used for blob media, whatsapp media and old XMA media
@@ -119,8 +121,9 @@ type PortalMetadata struct {
 	// message request or deleting the legacy thread) need the original Facebook key instead.
 	FBThreadKey int64 `json:"fb_thread_key,omitempty"`
 
-	IGID       string `json:"igid,omitempty"`
-	IGThreadID string `json:"ig_thread_id,omitempty"`
+	IGID         string                 `json:"igid,omitempty"`
+	IGThreadID   string                 `json:"ig_thread_id,omitempty"`
+	IGDMSettings *slidetypes.DMSettings `json:"ig_dm_settings,omitempty"`
 
 	EphemeralSettingTimestamp int64 `json:"ephemeral_setting_timestamp,omitempty"`
 	CheckedActivityTS         int64 `json:"checked_activity_ts,omitempty"`

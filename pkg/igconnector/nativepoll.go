@@ -89,6 +89,7 @@ func (ic *IGClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.Mat
 			IGItemID:        echo.Data.IGItemID,
 			IGClientContext: otid,
 			IGItemType:      echo.Data.IGItemType,
+			IGDisappearing:  echo.Data.IGEphemeral != nil,
 			PollID:          poll.PollID,
 			PollQuestion:    poll.Question,
 			PollAnswers:     igconv.PollSnapshot(poll, 0).Options,
@@ -98,7 +99,7 @@ func (ic *IGClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.Mat
 		}
 		return true, nil
 	})
-	if err = ic.Client.CreateNativeGroupPoll(ctx, portalMeta.IGThreadID, otid, content.Question.GetText(), options); err != nil {
+	if err = ic.Client.CreateNativeGroupPoll(ctx, portalMeta.IGThreadID, otid, content.Question.GetText(), options, portalMeta.IGDMSettings); err != nil {
 		msg.RemovePending(txnID)
 		return nil, wrapInstagramError(err)
 	}

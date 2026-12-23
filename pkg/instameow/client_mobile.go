@@ -314,7 +314,9 @@ type groupPollPayload struct {
 	ExistingOptions []directtypes.GroupPollVote `json:"existing_options,omitempty"`
 }
 
-func (c *Client) CreateNativeGroupPoll(ctx context.Context, threadID, clientContext, question string, options []string) error {
+func (c *Client) CreateNativeGroupPoll(
+	ctx context.Context, threadID, clientContext, question string, options []string, ephemeral *slidetypes.DMSettings,
+) error {
 	session := c.GetInstagramNativeSession()
 	if session == nil {
 		return ErrNativeSessionMissing
@@ -327,17 +329,18 @@ func (c *Client) CreateNativeGroupPoll(ctx context.Context, threadID, clientCont
 	if err != nil {
 		return err
 	}
-	_, err = c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/create_group_poll/", orderedQuery(
+	form := appendEphemeralFields([]string{
 		"poll", string(pollJSON),
 		"thread_id", threadID,
-		"thread_ids", "["+threadID+"]",
+		"thread_ids", "[" + threadID + "]",
 		"offline_threading_id", clientContext,
 		"client_context", clientContext,
 		"action", "send_item",
 		"device_id", session.Device.AndroidDeviceID,
 		"mutation_token", clientContext,
 		"_uuid", session.Device.DeviceID,
-	))
+	}, ephemeral)
+	_, err = c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/create_group_poll/", orderedQuery(form...))
 	if err != nil {
 		return fmt.Errorf("failed to create poll: %w", err)
 	}
@@ -528,6 +531,7 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 		"_uuid", session.Device.DeviceID,
 		"offline_threading_id", req.ClientContext,
 	)
+	form = appendEphemeralFields(form, req.Ephemeral)
 	if itemType == "text" {
 		form = appendJSONField(form, "mentioned_user_ids", req.MentionedUserIDs)
 		if req.ReplyTo != nil {
@@ -553,6 +557,19 @@ func (c *Client) SendNativeText(ctx context.Context, req *directtypes.SendTextRe
 		return nil, fmt.Errorf("failed to parse %s send response: %w", itemType, err)
 	}
 	return &slidetypes.SendTextResponse{Message: msg}, nil
+}
+
+func appendEphemeralFields(form []string, settings *slidetypes.DMSettings) []string {
+	if settings == nil || !settings.Mode {
+		return form
+	}
+	if settings.TTLSec > 0 {
+		form = append(form, "ephemeral_duration_sec", strconv.Itoa(settings.TTLSec))
+	}
+	if settings.ViewTTLSec >= 0 {
+		form = append(form, "ephemeral_view_duration_sec", strconv.Itoa(settings.ViewTTLSec))
+	}
+	return form
 }
 
 func dropEmptyReplyFields(form []string) []string {
@@ -680,11 +697,17 @@ type itemSeenVariables struct {
 	} `json:"data"`
 }
 
-func (c *Client) MarkNativeItemSeen(ctx context.Context, threadID, itemID string) error {
+func (c *Client) MarkNativeItemSeen(ctx context.Context, threadID, itemID string, disappearing *directtypes.ItemRef) error {
 	var vars itemSeenVariables
 	vars.Metadata.OfflineThreadingID = strconv.FormatInt(methods.GenerateEpochID(), 10)
 	vars.Metadata.IGThreadIGID = threadID
 	vars.Data.ItemID = itemID
+	if disappearing != nil && disappearing.ItemID != "" {
+		vars.Data.DisappearingMessagesItemID = &disappearing.ItemID
+		if disappearing.ClientContext != "" {
+			vars.Data.DisappearingMessagesOTID = &disappearing.ClientContext
+		}
+	}
 	resp, err := makeNativeGraphQLRequest[struct {
 		Seen bool `json:"xig_direct_item_seen"`
 	}](ctx, c, "IGDirectItemSeenMutation", "xig_direct_item_seen", &vars)
@@ -718,6 +741,14 @@ func (c *Client) SendNativeStoreSticker(ctx context.Context, req *directtypes.Se
 	if req.ReplyTo != nil {
 		vars.Data.RepliedToClientContext = &req.ReplyTo.ClientContext
 		vars.Data.RepliedToItemID = &req.ReplyTo.ItemID
+	}
+	if settings := req.Ephemeral; settings != nil && settings.Mode {
+		if settings.TTLSec > 0 {
+			vars.Data.EphemeralDurationSec = &settings.TTLSec
+		}
+		if settings.ViewTTLSec >= 0 {
+			vars.Data.EphemeralViewDurationSec = &settings.ViewTTLSec
+		}
 	}
 	resp, err := makeNativeGraphQLRequest[struct {
 		Sent bool `json:"xig_direct_store_sticker_send"`
@@ -891,6 +922,9 @@ func (c *Client) SendNativeMedia(ctx context.Context, req *directtypes.SendMedia
 		}
 	}
 	form = dropEmptyReplyFields(form)
+	if path != "file_attachment/" {
+		form = appendEphemeralFields(form, req.Ephemeral)
+	}
 	body, err := c.makeNativePostRequest(ctx, "direct_v2/threads/broadcast/"+path, orderedQuery(form...))
 	if err != nil {
 		return nil, fmt.Errorf("failed to send media: %w", err)
@@ -995,6 +1029,38 @@ func (c *Client) makeNativeThreadAction(ctx context.Context, threadID, action st
 	_, err := c.makeNativePostRequest(ctx, "direct_v2/threads/"+threadID+"/"+action+"/", orderedQuery(append(form, "_uuid", session.Device.DeviceID)...))
 	if err != nil {
 		return fmt.Errorf("failed to %s thread: %w", action, err)
+	}
+	return nil
+}
+
+type disappearingSettingsPayload struct {
+	nativeUserIDs
+	Mode       string `json:"mode"`
+	TTLSec     *int   `json:"ttl_sec,omitempty"`
+	ViewTTLSec *int   `json:"view_ttl_sec,omitempty"`
+}
+
+func (c *Client) SetNativeDisappearingSettings(ctx context.Context, threadID string, settings *slidetypes.DMSettings) error {
+	session := c.GetInstagramNativeSession()
+	if session == nil {
+		return ErrNativeSessionMissing
+	}
+	payload := disappearingSettingsPayload{
+		nativeUserIDs: newNativeUserIDs(session),
+		Mode:          "0",
+	}
+	if settings != nil && settings.Mode {
+		payload.Mode = "1"
+		if settings.TTLSec > 0 {
+			payload.TTLSec = &settings.TTLSec
+		}
+		if settings.ViewTTLSec >= -1 {
+			payload.ViewTTLSec = &settings.ViewTTLSec
+		}
+	}
+	_, err := c.makeNativeSignedRequest(ctx, "direct_v2/threads/"+threadID+"/set_disappearing_messages_settings/", &payload)
+	if err != nil {
+		return fmt.Errorf("failed to set disappearing settings: %w", err)
 	}
 	return nil
 }
