@@ -35,6 +35,7 @@ const (
 type nativeMailboxIdentity struct {
 	AppID        string
 	AppVersion   string
+	OSVersion    string
 	UserAgent    string
 	BloksVersion string
 }
@@ -43,6 +44,7 @@ var (
 	nativeMailboxAndroid = nativeMailboxIdentity{
 		AppID:        useragent.MessengerLiteAndroidAppID,
 		AppVersion:   useragent.MessengerLiteAndroidAppVersion,
+		OSVersion:    useragent.MessengerLiteAndroidOSVersion,
 		UserAgent:    useragent.MessengerLiteAndroidUserAgent,
 		BloksVersion: bloks.BloksVersionAndroid,
 	}
@@ -281,11 +283,15 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 	}
 	log := c.Logger.With().Str("socket", "native_mailbox").Logger()
 	ctx = log.WithContext(ctx)
+	getClient := c.http.GetHTTPClient
+	if c.Platform == types.MessengerLiteAndroid {
+		getClient = c.http.GetNativeHTTPClient
+	}
 	s := dgw.NewSocket(dgw.SocketOptions{
 		Log:      log,
 		Facebook: true,
 		HTTPStream: &dgw.HTTPStreamOptions{
-			GetClient: c.http.GetHTTPClient,
+			GetClient: getClient,
 			URL:       nativeMailboxURL,
 			GetHeaders: func() (http.Header, error) {
 				return conn.headers(), nil
@@ -500,9 +506,11 @@ func (conn *nativeMailboxConn) headers() http.Header {
 		UserID:         strconv.FormatInt(conn.userID, 10),
 		AppID:          conn.identity.AppID,
 		AppVersion:     conn.identity.AppVersion,
+		OSVersion:      conn.identity.OSVersion,
 		UserAgent:      conn.identity.UserAgent,
 		DeviceID:       conn.session.DeviceID.String(),
 		FamilyDeviceID: conn.session.FamilyDeviceID.String(),
+		MachineID:      conn.session.MachineID,
 		StreamGroup:    "lightspeed",
 		TraceID:        conn.traceID,
 		RegionHint:     conn.regionHint,

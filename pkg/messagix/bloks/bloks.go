@@ -14,8 +14,8 @@ import (
 // Messenger iOS 586.0.0.32.108
 const BloksVersionIOS = "a69ac729dd977640534a01bb673d0939aebf53a4edb26ae3f1c13d333c6ae509"
 
-// Messenger Android 587.0.0.54.96
-const BloksVersionAndroid = "0988a0bca6bd75558029bf6c02c26ab1a3b2a8532d9a4a7c46e68e1361949153"
+// Messenger Android 589.0.0.118.98
+const BloksVersionAndroid = "b8294ead91549c7c4c09ca35bbe02e6743aa5dc1c4a039cfac8c262df0f9f1d0"
 
 // Instagram Android 454.0.0.54.77
 const BloksVersionInstagramAndroid = "8e8a63073c08f2c7e6701e497d777db5d8d7ad32a5788ce6b1094f20cad0c9f1"

@@ -32,12 +32,12 @@ const MessengerLiteIOSUserAgent = "LightSpeed [FBAN/MessengerLiteForiOS;FBAV/" +
 
 const MessengerLiteAndroidAppID = "256002347743983"
 const MessengerLiteAndroidAccessToken = MessengerLiteAndroidAppID + "|374e60f8b9bb6b8cbb30f78030438895"
-const MessengerLiteAndroidMajorVersion = "587"
+const MessengerLiteAndroidMajorVersion = "589"
 const MessengerLiteAndroidOSVersion = "16"
 const MessengerLiteAndroidDevice = "Pixel 7"
-const MessengerLiteAndroidAppVersion = MessengerLiteAndroidMajorVersion + ".0.0.54.96"
-const MessengerLiteAndroidUserAgent = "Dalvik/2.1.0 (Linux; U; Android " + MessengerLiteAndroidOSVersion + "; " + MessengerLiteAndroidDevice + " Build/BP2A.250805.005) [FBAN/Orca-Android;FBAV/" + MessengerLiteAndroidAppVersion + ";FBPN/com.facebook.orca;FBLC/en_US;FBBV/1111334203;FBCR/Tello;FBMF/Google;FBBD/google;FBDV/" + MessengerLiteAndroidDevice + ";FBSV/" + MessengerLiteAndroidOSVersion + ";FBCA/arm64-v8a:null;FBDM/{density=2.625,width=1080,height=2400};FB_FW/1;]"
-const MessengerLiteAndroidBuild = 347415355
+const MessengerLiteAndroidAppVersion = MessengerLiteAndroidMajorVersion + ".0.0.118.98"
+const MessengerLiteAndroidUserAgent = "Dalvik/2.1.0 (Linux; U; Android " + MessengerLiteAndroidOSVersion + "; " + MessengerLiteAndroidDevice + " Build/BP2A.250805.005) [FBAN/Orca-Android;FBAV/" + MessengerLiteAndroidAppVersion + ";FBPN/com.facebook.orca;FBLC/en_US;FBBV/1127916453;FBCR/Tello;FBMF/Google;FBBD/google;FBDV/" + MessengerLiteAndroidDevice + ";FBSV/" + MessengerLiteAndroidOSVersion + ";FBCA/arm64-v8a:null;FBDM/{density=2.625,width=1080,height=2400};FB_FW/1;]"
+const MessengerLiteAndroidBuild = 347826169
 const MobileChromeUserAgent = "Mozilla/5.0 (Linux; Android " + MessengerLiteAndroidOSVersion + "; " + MessengerLiteAndroidDevice + ") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ChromeVersion + ".0.0.0 Mobile Safari/537.36"
 
 const IGDUserAgent = "WMI Web"

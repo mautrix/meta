@@ -298,7 +298,7 @@ func (m *MessengerLiteMethods) exchangeMRegNonce(
 	authHeaders.Set("Authorization", "OAuth "+useragent.MessengerLiteAndroidAccessToken)
 	authHeaders.Set("X-FB-HTTP-Engine", "Tigon/Liger")
 
-	_, authBytes, reqErr := m.client.http.MakeRequestOnce(
+	_, authBytes, reqErr := m.client.http.MakeNativeRequestOnce(
 		ctx,
 		"https://b-graph.facebook.com/auth/login",
 		http.MethodPost,

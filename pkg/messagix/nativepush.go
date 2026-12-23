@@ -93,7 +93,7 @@ func (fb *FacebookMethods) RegisterNativePushNotifications(ctx context.Context, 
 		"fb_api_req_friendly_name": {"registerPush"},
 		"fb_api_caller_class":      {"FacebookPushServerRegisterJobImpl"},
 	}
-	_, response, err := fb.client.http.MakeRequest(ctx, "https://b-graph.facebook.com/me/register_push_tokens", http.MethodPost, nativePushHeaders(session, "registerPush"), []byte(form.Encode()), types.FORM)
+	_, response, err := fb.client.http.MakeNativeRequest(ctx, "https://b-graph.facebook.com/me/register_push_tokens", http.MethodPost, nativePushHeaders(session, "registerPush"), []byte(form.Encode()), types.FORM)
 	if err != nil {
 		return fmt.Errorf("failed to register native push: %w", err)
 	}
@@ -119,7 +119,7 @@ func (fb *FacebookMethods) UnregisterNativePushNotifications(ctx context.Context
 		"request_id":               {uuid.NewString()},
 		"fb_api_req_friendly_name": {"unregisterPush"},
 	}
-	_, response, err := fb.client.http.MakeRequestOnce(ctx, "https://b-graph.facebook.com/me/unregister_push_tokens", http.MethodPost, nativePushHeaders(session, "unregisterPush"), []byte(form.Encode()), types.FORM)
+	_, response, err := fb.client.http.MakeNativeRequestOnce(ctx, "https://b-graph.facebook.com/me/unregister_push_tokens", http.MethodPost, nativePushHeaders(session, "unregisterPush"), []byte(form.Encode()), types.FORM)
 	if err != nil {
 		return fmt.Errorf("failed to unregister native push: %w", err)
 	} else if string(response) != "true" {

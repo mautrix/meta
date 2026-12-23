@@ -35,16 +35,18 @@ type HTTPClient struct {
 	lsRequests      int
 	configs         *Configs
 
-	HTTP            *http.Client
-	HTTPSettings    exhttp.ClientSettings
-	ownedTransport  *req.Transport
-	uploadHTTP      *http.Client
-	lsSyncHTTP      *http.Client
-	websocketClient *http.Client
-	proxyAddr       string
-	proxyLock       sync.Mutex
-	GetNewProxy     func(ctx context.Context, reason string) (string, error)
-	instagramNative atomic.Bool
+	HTTP             *http.Client
+	HTTPSettings     exhttp.ClientSettings
+	ownedTransport   *req.Transport
+	uploadHTTP       *http.Client
+	lsSyncHTTP       *http.Client
+	nativeHTTP       *http.Client
+	nativeUploadHTTP *http.Client
+	websocketClient  *http.Client
+	proxyAddr        string
+	proxyLock        sync.Mutex
+	GetNewProxy      func(ctx context.Context, reason string) (string, error)
+	instagramNative  atomic.Bool
 
 	LogRedactedLoginResponses bool
 	USDID                     string
@@ -99,6 +101,13 @@ func (c *HTTPClient) GetHTTPClient() *http.Client {
 	return c.HTTP
 }
 
+func (c *HTTPClient) GetNativeHTTPClient() *http.Client {
+	if c.HTTP.Transport != c.ownedTransport || c.nativeHTTP == nil {
+		return c.HTTP
+	}
+	return c.nativeHTTP
+}
+
 func (c *HTTPClient) SetConfig(settings exhttp.ClientSettings) {
 	if c == nil {
 		return
@@ -109,9 +118,9 @@ func (c *HTTPClient) SetConfig(settings exhttp.ClientSettings) {
 	if c.proxyAddr != "" {
 		c.HTTPSettings, _ = c.HTTPSettings.WithProxy(c.proxyAddr)
 	}
-	reqClient := c.newReqClient()
-	uploadReqClient := c.newReqClient()
-	lsSyncReqClient := c.newReqClient()
+	reqClient := c.newReqClient(c.isInstagramNative())
+	uploadReqClient := c.newReqClient(c.isInstagramNative())
+	lsSyncReqClient := c.newReqClient(c.isInstagramNative())
 	wsClient := req.C().ImpersonateChrome()
 	forceHTTP1ChromeFingerprint(wsClient)
 	if DisableTLSVerification {
@@ -124,6 +133,8 @@ func (c *HTTPClient) SetConfig(settings exhttp.ClientSettings) {
 	oldTransport := c.ownedTransport
 	oldUploadHTTP := c.uploadHTTP
 	oldLSSyncHTTP := c.lsSyncHTTP
+	oldNativeHTTP := c.nativeHTTP
+	oldNativeUploadHTTP := c.nativeUploadHTTP
 	c.websocketClient = req.WithTransportOverride(c.HTTPSettings.WithGlobalTimeout(WebsocketHandshakeTimeout), wsClient).Compile()
 	c.HTTP = req.WithTransportOverride(c.HTTPSettings, reqClient).Compile()
 	c.ownedTransport = reqClient.GetTransport()
@@ -134,6 +145,15 @@ func (c *HTTPClient) SetConfig(settings exhttp.ClientSettings) {
 	c.lsSyncHTTP = req.WithTransportOverride(lsSyncSettings, lsSyncReqClient).Compile()
 	c.lsSyncHTTP.CheckRedirect = c.checkHTTPRedirect
 	c.HTTP.CheckRedirect = c.checkHTTPRedirect
+	if c.parent.GetPlatform().IsMessengerLite() {
+		c.nativeHTTP = req.WithTransportOverride(c.HTTPSettings, c.newReqClient(true)).Compile()
+		c.nativeHTTP.CheckRedirect = c.checkHTTPRedirect
+		c.nativeUploadHTTP = req.WithTransportOverride(uploadSettings, c.newReqClient(true)).Compile()
+		c.nativeUploadHTTP.CheckRedirect = c.checkHTTPRedirect
+	} else {
+		c.nativeHTTP = nil
+		c.nativeUploadHTTP = nil
+	}
 	if oldHTTP != nil && oldHTTP.Transport != oldTransport {
 		c.SetTransportOverride(oldHTTP.Transport)
 	}
@@ -145,6 +165,12 @@ func (c *HTTPClient) SetConfig(settings exhttp.ClientSettings) {
 	}
 	if oldLSSyncHTTP != nil {
 		oldLSSyncHTTP.CloseIdleConnections()
+	}
+	if oldNativeHTTP != nil {
+		oldNativeHTTP.CloseIdleConnections()
+	}
+	if oldNativeUploadHTTP != nil {
+		oldNativeUploadHTTP.CloseIdleConnections()
 	}
 }
 
@@ -203,20 +229,22 @@ func forceHTTP1ChromeFingerprint(c *req.Client) {
 	})
 }
 
-func (c *HTTPClient) newReqClient() *req.Client {
+func (c *HTTPClient) isInstagramNative() bool {
+	return c.parent.GetPlatform().IsInstagram() && c.instagramNative.Load()
+}
+
+func (c *HTTPClient) newReqClient(androidNative bool) *req.Client {
 	reqClient := req.C()
 	if DisableTLSVerification {
 		reqClient.SetTLSClientConfig(&tls.Config{
 			InsecureSkipVerify: true,
 		})
 	}
-	if c.parent.GetPlatform().IsInstagram() && c.instagramNative.Load() {
-		reqClient.ImpersonateInstagramAndroid().
+	if androidNative {
+		return reqClient.ImpersonateInstagramAndroid().
 			SetHTTP2ReadIdleTimeout(15 * time.Second)
-	} else {
-		reqClient.ImpersonateChrome()
 	}
-	return reqClient
+	return reqClient.ImpersonateChrome()
 }
 
 func (c *HTTPClient) uploadClient() *http.Client {
@@ -224,6 +252,13 @@ func (c *HTTPClient) uploadClient() *http.Client {
 		return c.HTTP
 	}
 	return c.uploadHTTP
+}
+
+func (c *HTTPClient) nativeUploadClient() *http.Client {
+	if c.HTTP.Transport != c.ownedTransport || c.nativeUploadHTTP == nil {
+		return c.uploadClient()
+	}
+	return c.nativeUploadHTTP
 }
 
 func (c *HTTPClient) lsSyncClient() *http.Client {
@@ -546,6 +581,19 @@ func (c *HTTPClient) MakeRequest(
 	})
 }
 
+func (c *HTTPClient) MakeNativeRequest(
+	ctx context.Context,
+	url string,
+	method string,
+	headers http.Header,
+	payload []byte,
+	contentType types.ContentType,
+) (*http.Response, []byte, error) {
+	return c.makeRequest(ctx, c.GetNativeHTTPClient, url, method, headers, payload, contentType, func(e *zerolog.Event) *zerolog.Event {
+		return e
+	})
+}
+
 func IsClientHTTPError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "error from client: ")
 }
@@ -637,6 +685,10 @@ func (c *HTTPClient) makeRequest(
 
 func (c *HTTPClient) MakeRequestOnce(ctx context.Context, url string, method string, headers http.Header, payload []byte, contentType types.ContentType) (*http.Response, []byte, error) {
 	return c.makeRequestOnce(ctx, c.HTTP, url, method, headers, payload, contentType)
+}
+
+func (c *HTTPClient) MakeNativeRequestOnce(ctx context.Context, url string, method string, headers http.Header, payload []byte, contentType types.ContentType) (*http.Response, []byte, error) {
+	return c.makeRequestOnce(ctx, c.GetNativeHTTPClient(), url, method, headers, payload, contentType)
 }
 
 // MakeRequestOnceNoRedirect returns the first response so callers can persist
