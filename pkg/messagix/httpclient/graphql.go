@@ -130,7 +130,11 @@ func (c *HTTPClient) MakeBloksRequest(ctx context.Context, doc *bloks.BloksDoc, 
 	payloadBytes := []byte(form.Encode())
 
 	reqUrl := c.parent.GetEndpoint("graph_graphql") // graph.facebook.com vs /api/graphql
-	_, respData, err := c.MakeRequest(ctx, reqUrl, "POST", headers, payloadBytes, types.FORM)
+	makeReq := c.MakeRequest
+	if c.GetPlatform() == types.MessengerLiteAndroid {
+		makeReq = c.MakeNativeRequest
+	}
+	_, respData, err := makeReq(ctx, reqUrl, "POST", headers, payloadBytes, types.FORM)
 
 	if err != nil {
 		return nil, err

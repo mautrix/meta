@@ -32,9 +32,11 @@ type NativeHeaders struct {
 	UserID         string
 	AppID          string
 	AppVersion     string
+	OSVersion      string
 	UserAgent      string
 	DeviceID       string
 	FamilyDeviceID string
+	MachineID      string
 	StreamGroup    string
 	TraceID        string
 	RegionHint     string
@@ -59,6 +61,12 @@ func (h *NativeHeaders) Build() http.Header {
 		"X-Fb-Request-Analytics-Tags": {`{"network_tags":{"product":"` + h.AppID + `","purpose":"none","retry_attempt":"0"},"application_tags":"distribgw"}`},
 		"X-Fb-Client-Ip":              {"True"},
 		"X-Fb-Server-Cluster":         {"True"},
+	}
+	if h.OSVersion != "" {
+		headers.Set("X-Dgw-Osversion", h.OSVersion)
+	}
+	if h.MachineID != "" {
+		headers.Set("X-Dgw-Mid", h.MachineID)
 	}
 	if h.RegionHint != "" {
 		headers.Set("X-Dgw-Regionhint", h.RegionHint)

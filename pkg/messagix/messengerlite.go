@@ -123,6 +123,20 @@ func (fb *MessengerLiteMethods) getBrowserConfig() *bloks.BrowserConfig {
 	}
 }
 
+func (c *Client) makeMessengerLiteRequest(ctx context.Context, url, method string, headers http.Header, payload []byte, contentType types.ContentType) (*http.Response, []byte, error) {
+	if c.Platform == types.MessengerLiteAndroid {
+		return c.http.MakeNativeRequest(ctx, url, method, headers, payload, contentType)
+	}
+	return c.http.MakeRequest(ctx, url, method, headers, payload, contentType)
+}
+
+func (c *Client) makeMessengerLiteRequestOnce(ctx context.Context, url, method string, headers http.Header, payload []byte, contentType types.ContentType) (*http.Response, []byte, error) {
+	if c.Platform == types.MessengerLiteAndroid {
+		return c.http.MakeNativeRequestOnce(ctx, url, method, headers, payload, contentType)
+	}
+	return c.http.MakeRequestOnce(ctx, url, method, headers, payload, contentType)
+}
+
 // fetch arbitrary assets (CAPTCHA text/audio) using the same HTTP client as the main Client instance
 func (fb *MessengerLiteMethods) fetchAsset(ctx context.Context, url string) ([]byte, string, error) {
 	app, err := fb.client.getMessengerLiteApp()
@@ -134,7 +148,7 @@ func (fb *MessengerLiteMethods) fetchAsset(ctx context.Context, url string) ([]b
 	headers.Set("accept-language", "en-US,en;q=0.9")
 	headers.Set("user-agent", app.UserAgent)
 
-	resp, body, err := fb.client.http.MakeRequest(ctx, url, http.MethodGet, headers, nil, types.NONE)
+	resp, body, err := fb.client.makeMessengerLiteRequest(ctx, url, http.MethodGet, headers, nil, types.NONE)
 	if err != nil {
 		return nil, "", err
 	}
@@ -212,7 +226,7 @@ func (c *Client) FetchLightspeedKey(ctx context.Context) (*LightspeedKeyResponse
 		httpHeaders.Set(k, v)
 	}
 
-	_, responseBytes, err := c.http.MakeRequest(ctx, fullURL, "GET", httpHeaders, nil, types.NONE)
+	_, responseBytes, err := c.makeMessengerLiteRequest(ctx, fullURL, "GET", httpHeaders, nil, types.NONE)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +389,7 @@ func (m *MessengerLiteMethods) GetSessionForApp(ctx context.Context, accessToken
 	// The legacy REST host answers with a 200 and the error in the body, while
 	// the graph hosts use a normal HTTP error status, so parse the body first
 	// either way and only fall back to the HTTP error if it isn't usable.
-	_, responseBytes, reqErr := m.client.http.MakeRequest(ctx, endpoint, "POST", headers, []byte(params.Encode()), types.FORM)
+	_, responseBytes, reqErr := m.client.makeMessengerLiteRequest(ctx, endpoint, "POST", headers, []byte(params.Encode()), types.FORM)
 
 	var response SessionForAppResponse
 	err = json.Unmarshal(responseBytes, &response)
@@ -416,7 +430,7 @@ func (m *MessengerLiteMethods) Logout(ctx context.Context) error {
 	headers.Set("x-fb-appid", app.AppID)
 	headers.Set("x-fb-friendly-name", "logout")
 	headers.Set("x-fb-request-analytics-tags", analyticsTags)
-	_, _, err = m.client.http.MakeRequestOnce(ctx, m.client.GetEndpoint("expire_session"), http.MethodPost, headers, []byte(params.Encode()), types.FORM)
+	_, _, err = m.client.makeMessengerLiteRequestOnce(ctx, m.client.GetEndpoint("expire_session"), http.MethodPost, headers, []byte(params.Encode()), types.FORM)
 	return err
 }
 

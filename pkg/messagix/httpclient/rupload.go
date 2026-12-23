@@ -93,7 +93,11 @@ func (c *HTTPClient) SendRUploadRequest(ctx context.Context, session *types.Nati
 	}
 
 	reqURL := fmt.Sprintf("https://rupload.facebook.com/%s/%s", namespace, entityName)
-	_, body, err := c.makeRequest(ctx, c.uploadClient, reqURL, http.MethodPost, h, media.MediaData, "application/octet-stream", func(e *zerolog.Event) *zerolog.Event {
+	getClient := c.uploadClient
+	if session.AppID == useragent.MessengerLiteAndroidAppID {
+		getClient = c.nativeUploadClient
+	}
+	_, body, err := c.makeRequest(ctx, getClient, reqURL, http.MethodPost, h, media.MediaData, "application/octet-stream", func(e *zerolog.Event) *zerolog.Event {
 		return e.Str("rupload_namespace", namespace)
 	})
 	return parseRUploadResponse(body, err)
