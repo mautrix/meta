@@ -557,6 +557,10 @@ func (m *MetaClient) tryConnectE2EE(fromConnectFailure bool) {
 				go m.FullReconnect()
 			}
 			return
+		} else if (errors.Is(err, messagix.ErrICDCInvalidCAT) || errors.Is(err, httpclient.ErrTokenInvalidated)) && !m.permanentErrored.Load() && m.canReconnect() {
+			m.UserLogin.Log.Debug().Msg("Doing full reconnect after e2ee CAT error")
+			go m.FullReconnect()
+			return
 		}
 		m.scheduleE2EEReconnect()
 	}
@@ -655,6 +659,8 @@ func (m *MetaClient) connectE2EE() error {
 		if err != nil {
 			return fmt.Errorf("failed to save device ID to user login: %w", err)
 		}
+	} else if err = m.Client.EnsureCAT(ctx); err != nil {
+		return fmt.Errorf("failed to fetch crypto auth token: %w", err)
 	}
 	m.E2EEClient, err = m.Client.PrepareE2EEClient()
 	if err != nil {
