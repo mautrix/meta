@@ -183,7 +183,7 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 	return nil
 }
 
-var messengerOpenWritePaths = []string{"#.gkxData.9575.result", "#.qexData.2933.r", "#.qexData.2960.r", "#.qexData.848.r"}
+var messengerOpenWritePaths = []string{"#.gkxData.9575.result", "#.gkxData.30559.result", "#.gkxData.30561.result", "#.qexData.2933.r", "#.qexData.2960.r", "#.qexData.848.r"}
 
 func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
 	for _, path := range messengerOpenWritePaths {
