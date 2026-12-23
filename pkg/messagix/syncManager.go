@@ -233,7 +233,7 @@ func (sm *SyncManager) recursivelySyncSocketData(
 	// TODO remove this after confirming there's nothing useful
 	sm.client.HandleEvent(ctx, tbl)
 	if databaseID == 1 {
-		sm.client.mailboxResnapshot.advanceEchoCursor(prevCursor, nextCursor)
+		sm.client.mailboxResnapshot.advanceEchoCursor(prevCursor, nextCursor, mailboxSeqID(tbl, block))
 	}
 	if nextCursor == currentCursor || nextCursor == prevCursor || nextCursor == "dummy_cursor" || nextCursor == "" || !shouldRecurseDatabase[databaseID] {
 		return nil
@@ -327,7 +327,7 @@ func (sm *SyncManager) graphQLSyncVariables(dbID int64, db *socket.QueryMetadata
 
 // Taking a GraphQL snapshot mid-session makes Meta stop pushing the database on the socket until it's resubscribed.
 func (sm *SyncManager) ResyncDatabase(
-	fetchCtx, eventCtx context.Context, dbID int64, syncChannel socket.SyncChannel, beforeResubscribe func(snapshot *table.LSTable, cursor string) error,
+	fetchCtx, eventCtx context.Context, dbID int64, syncChannel socket.SyncChannel, beforeResubscribe func(snapshot *table.LSTable, cursor string, seq int64) error,
 ) error {
 	initialStream, hadInitialStream := sm.streams.Get(dbID)
 	snapshot, err := sm.client.http.MakeLSRequest(fetchCtx, sm.graphQLSyncVariables(dbID, &socket.QueryMetadata{
@@ -348,12 +348,15 @@ func (sm *SyncManager) ResyncDatabase(
 	}
 	hasCursor := block != nil && block.NextCursor != ""
 	var cursor string
+	var seq int64
 	if hasCursor {
 		cursor = block.NextCursor
+		seq = mailboxSeqID(snapshot, block)
 	} else if fetchCtx.Err() == nil {
 		cursor = sm.GetCursor(dbID)
+		seq = sm.getSeqID(dbID)
 	}
-	if err = beforeResubscribe(snapshot, cursor); err != nil {
+	if err = beforeResubscribe(snapshot, cursor, seq); err != nil {
 		return err
 	}
 	if fetchCtx.Err() != nil {
@@ -460,6 +463,14 @@ func (sm *SyncManager) GetCursor(db int64) string {
 		return ""
 	}
 	return *database.LastAppliedCursor
+}
+
+func (sm *SyncManager) getSeqID(db int64) int64 {
+	database, ok := sm.store[db]
+	if !ok {
+		return 0
+	}
+	return database.CurrentSeqID
 }
 
 func (c *Client) GetCursor(db int64) string {
