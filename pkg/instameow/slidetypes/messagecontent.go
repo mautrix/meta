@@ -18,6 +18,8 @@ package slidetypes
 
 import (
 	"encoding/json"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
 type MessageContent interface {
@@ -63,6 +65,7 @@ type MessageContentText struct {
 
 type MessageContentImage struct {
 	Attachments []*Attachment `json:"attachments"`
+	Images      []*Attachment `json:"images"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -74,7 +77,8 @@ type MessageContentVideo struct {
 }
 
 type MessageContentMultiMedia struct {
-	Attachments []*Attachment `json:"ordered_photo_video_attachments"`
+	Attachments         []*Attachment `json:"ordered_photo_video_attachments"`
+	OrderedImagesVideos []*Attachment `json:"ordered_images_videos"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -112,7 +116,7 @@ type Attachment struct {
 	IsSlideMessagingMediaAttachment string `json:"__isSlideMessagingMediaAttachment"`
 
 	AttachmentFBID           string `json:"attachment_fbid"`
-	AttachmentType           int    `json:"attachment_type"` // Not present for raven attachments
+	AttachmentType           any    `json:"attachment_type"` // Not present for raven attachments
 	AttachmentCDNURL         string `json:"attachment_cdn_url"`
 	AttachmentCDNFallbackURL string `json:"attachment_cdn_fallback_url"`
 	PreviewCDNURL            string `json:"preview_cdn_url"`
@@ -125,16 +129,25 @@ type Attachment struct {
 
 	IGFallbackURL string `json:"-"`
 
+	AttachmentCDNURLExpiration types.StringOrInt `json:"attachment_cdn_url_expiration_timestamp_seconds"`
+	PreviewCDNURLExpiration    types.StringOrInt `json:"preview_cdn_url_expiration_timestamp_seconds"`
+	Filename                   string            `json:"filename"`
+	Filesize                   types.StringOrInt `json:"filesize"`
+	MimeType                   string            `json:"mime_type"`
+	PlayableDurationMS         types.StringOrInt `json:"playable_duration_ms"`
+
 	Unrecognized map[string]any `json:",unknown"`
 }
 
 type MessageContentFile struct {
 	Attachment *Attachment
 	FileName   string
+	Files      []*Attachment `json:"files"`
 }
 
 type MessageContentAudio struct {
 	AudioAttachments []*AudioAttachment `json:"audio_attachments"`
+	Audios           []*Attachment      `json:"audios"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -157,6 +170,8 @@ type MessageContentAnimatedMedia struct {
 }
 
 type AnimatedAttachment struct {
+	AttachmentFBID    string `json:"attachment_fbid"`
+	TitleText         string `json:"title_text"`
 	PreviewCDNURL     string `json:"preview_cdn_url"`
 	AltText           string `json:"alt_text"`
 	AttachmentWebpURL string `json:"attachment_webp_url"`
@@ -171,6 +186,9 @@ type AnimatedAttachment struct {
 type MessageContentAdminText struct {
 	IsReactionActionLog bool           `json:"is_reaction_action_log"`
 	TextFragments       []TextFragment `json:"text_fragments"`
+	XMAT                *struct {
+		Text string `json:"text"`
+	} `json:"xmat"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -189,6 +207,8 @@ type LinkFragment struct {
 }
 
 type MessageContentSticker struct {
+	StickerFBID   string `json:"sticker_fbid"`
+	AnimatedURL   string `json:"animated_url"`
 	AltText       string `json:"alt_text"`
 	PreviewURL    string `json:"preview_url"`
 	PreviewHeight int    `json:"preview_height"`
@@ -221,6 +241,9 @@ type XMAContent struct {
 	SubtitleText           string           `json:"subtitle_text"`
 	SubtitleDecorationType any              `json:"subtitle_decoration_type"`
 	CTAButtons             []*CTAButton     `json:"cta_buttons"`
+	DefaultCTA             *CTAButton       `json:"default_cta"`
+	DescriptionText        string           `json:"description_text"`
+	SourceText             string           `json:"source_text"`
 	PreviewLayoutType      string           `json:"preview_layout_type"`
 	PreviewExtraURLsInfo   []any            `json:"preview_extra_urls_info"`
 	OverlayTitle           any              `json:"overlay_title"`
@@ -234,9 +257,11 @@ type XMAContent struct {
 }
 
 type CTAButton struct {
-	ActionURL string `json:"action_url"`
-	CTAType   string `json:"cta_type"`
-	Title     string `json:"title"`
+	ActionURL string            `json:"action_url"`
+	CTAType   string            `json:"cta_type"`
+	Title     string            `json:"title"`
+	NativeURL string            `json:"native_url"`
+	TargetID  types.StringOrInt `json:"target_id"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -253,6 +278,7 @@ type XMAPreviewImage struct {
 	Width                      int    `json:"width"`
 	Height                     int    `json:"height"`
 	PreviewImageDecorationType string `json:"preview_image_decoration_type"`
+	MimeType                   string `json:"mime_type"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -300,6 +326,7 @@ type MessageContentUnknown map[string]any
 type MessageContentWrapper struct {
 	TypeName              string         `json:"__typename"`
 	IsSlideMessageContent string         `json:"__isSlideMessageContent"`
+	TextBody              string         `json:"text_body"`
 	Content               MessageContent `json:"-"`
 }
 
@@ -311,30 +338,33 @@ func (mc *MessageContentWrapper) UnmarshalJSON(data []byte) (err error) {
 		return err
 	}
 	switch mc.TypeName {
-	case "SlideMessageText":
+	case "SlideMessageText", "FBMessageTextContent":
 		mc.Content = &MessageContentText{}
-	case "SlideMessageAdminText":
+	case "SlideMessageAdminText", "FBMessageXMATContent":
 		mc.Content = &MessageContentAdminText{}
-	case "SlideMessageImageContent":
+	case "SlideMessageImageContent", "FBMessageImagesContent":
 		mc.Content = &MessageContentImage{}
-	case "SlideMessageVideosContent":
+	case "SlideMessageVideosContent", "FBMessageVideosContent":
 		mc.Content = &MessageContentVideo{}
-	case "SlideMessageAudiosContent":
+	case "SlideMessageAudiosContent", "FBMessageAudiosContent":
 		mc.Content = &MessageContentAudio{}
-	case "SlideMessageAnimatedMediaContent":
+	case "FBMessageFilesContent":
+		mc.Content = &MessageContentFile{}
+	case "SlideMessageAnimatedMediaContent", "FBMessageGifsContent":
 		mc.Content = &MessageContentAnimatedMedia{}
 	case "SlideMessageRavenImageContent":
 		mc.Content = &MessageContentRavenImage{}
 	case "SlideMessageRavenVideoContent":
 		mc.Content = &MessageContentRavenVideo{}
-	case "SlideMessageMultiMediaContent":
+	case "SlideMessageMultiMediaContent", "FBMessageMultiMediaContent":
 		mc.Content = &MessageContentMultiMedia{}
-	case "SlideMessageStoreStickerContent",
+	case "FBMessageStickerContent",
+		"SlideMessageStoreStickerContent",
 		"SlideMessageAvatarStickerXMAContent",
 		"SlideMessageCutoutStickerXMAContent",
 		"SlideMessageAIStickerXMAContent":
 		mc.Content = &MessageContentSticker{}
-	case "SlideMessageXMAContent":
+	case "SlideMessageXMAContent", "FBMessageXMAContent":
 		mc.Content = &MessageContentXMA{}
 	case "SlideMessageMusicStickerXMAContent":
 		mc.Content = &MessageContentMusicSticker{}
