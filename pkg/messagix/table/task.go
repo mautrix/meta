@@ -43,14 +43,14 @@ type LSMailboxTaskCompletionApiOnTaskCompletion struct {
 }
 
 type LSIssueNewTask struct {
-	QueueName                string `index:"0" json:",omitempty"`
-	Context                  int64  `index:"1" json:",omitempty"`
-	TaskValue                string `index:"2" json:",omitempty"`
-	HttpUrlOverride          string `index:"3" json:",omitempty"`
+	QueueName                string `index:"0" dsindex:"0" json:",omitempty"`
+	Context                  int64  `index:"1" dsindex:"1" json:",omitempty"`
+	TaskValue                string `index:"2" dsindex:"2" json:",omitempty"`
+	HttpUrlOverride          string `index:"3" dsindex:"3" json:",omitempty"`
 	TimeoutTimestampMs       int64  `index:"4" json:",omitempty"`
-	PluginType               int64  `index:"5" json:",omitempty"`
-	Priority                 int64  `index:"6" json:",omitempty"`
-	SyncGroupId              int64  `index:"7" json:",omitempty"`
+	PluginType               int64  `index:"5" dsindex:"5" json:",omitempty"`
+	Priority                 int64  `index:"6" dsindex:"6" json:",omitempty"`
+	SyncGroupId              int64  `index:"7" dsindex:"7" json:",omitempty"`
 	TransportKey             int64  `index:"8" json:",omitempty"`
 	MinTimeToSyncTimestampMs int64  `index:"9" json:",omitempty"`
 

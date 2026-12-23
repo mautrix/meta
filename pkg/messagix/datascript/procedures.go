@@ -35,6 +35,7 @@ var procedures = map[int64]procedure{
 	5653738655297979203: {"LSInsertStickerAttachment", "sslssslsliisIsLIsLSSssllLilllssI"},
 	916629532986275010:  {"LSInsertXmaAttachment", "islIsslssslsliilssslIsisiLIIsLSsSiillisssisissisissisisisslsssiiisssslissssLlsssilssisssllssisssllssisssliiiissssssslssslssslliiiilsssssisssllisssiisiisssssilsssssssillisssiIiiisssssslI"},
 	4953360434979843821: {"LSIssueNewError", "iiSsss"},
+	2749937017649665000: {"LSIssueNewTask", "SISslIIisLsi"},
 	1731349568621494189: {"LSMailboxTaskCompletionApiOnTaskCompletion", "IIi"},
 	6550522013472470179: {"LSMarkJoinedCommunityThreadsStale", "I"},
 	4007849613250986949: {"LSMarkOptimisticMessageFailed", "LSSSI"},

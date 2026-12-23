@@ -188,7 +188,7 @@ func (p *Program) call(args, frame, stack []any) {
 	} else if proc, ok := procedures[id]; ok {
 		if resolved := proc.resolve(frame, stack, args[1:]); resolved != nil {
 			p.calls = append(p.calls, call{procedure: proc, args: resolved})
-		} else {
+		} else if _, ignored := ignoredProcedures[id]; !ignored {
 			p.Unresolved = append(p.Unresolved, id)
 		}
 	} else if _, ignored := ignoredProcedures[id]; !ignored && !slices.Contains(p.Unknown, id) {
