@@ -802,7 +802,7 @@ type LSFillDeanonCacheForE2EEThread struct {
 }
 
 type LSDisableSyncForSyncGroup struct {
-	SyncGroup int64 `index:"0" json:",omitempty"`
+	SyncGroup int64 `index:"0" dsindex:"0" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -844,7 +844,7 @@ func (ls *LSUpdateCommunityThreadStaleState) GetThreadKey() int64 {
 type LSVerifyAndUpsertThreadQueueSequenceID struct {
 	ThreadKey             int64 `index:"0" dsindex:"0" json:",omitempty"`
 	ThreadQueueSequenceID int64 `index:"1" dsindex:"1" json:",omitempty"`
-	DeltaType             int64 `index:"2" dsindex:"2" json:",omitempty"`
+	DeltaType             int64 `index:"2" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }

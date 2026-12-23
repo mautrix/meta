@@ -448,7 +448,7 @@ func (c *Client) GetCursor(db int64) string {
 	if c == nil {
 		return ""
 	}
-	if c.nativeTaskConn() != nil {
+	if c.UseNativeTransport() || c.nativeTaskConn() != nil {
 		cursor, _ := c.nativeMailbox.getGroupCursor(db)
 		return cursor
 	}
@@ -462,15 +462,18 @@ func (sm *SyncManager) updateThreadRanges(ranges []*table.LSUpsertSyncGroupThrea
 	var err error
 	for _, syncGroupData := range ranges {
 		syncGroup := syncGroupData.SyncGroup
+		sm.threadRangeLock.Lock()
+		keyStore, ok := sm.keyStore[syncGroup]
 		if !syncGroupData.HasMoreBefore {
-			if keyStore, ok := sm.keyStore[syncGroup]; ok && syncGroupData.ParentThreadKey == 0 {
+			if ok && syncGroupData.ParentThreadKey == 0 {
 				keyStore.HasMoreBefore = false
-				sm.markThreadRangeUpdated(syncGroup)
+				sm.markThreadRangeUpdatedLocked(syncGroup)
 			}
+			sm.threadRangeLock.Unlock()
 			continue
 		}
-		keyStore, ok := sm.keyStore[syncGroup]
 		if !ok {
+			sm.threadRangeLock.Unlock()
 			err = fmt.Errorf("could not find keyStore by database ID %d", syncGroup)
 			sm.client.Logger.Error().
 				Any("sync_group_data", syncGroupData).
@@ -482,21 +485,27 @@ func (sm *SyncManager) updateThreadRanges(ranges []*table.LSUpsertSyncGroupThrea
 		keyStore.MinLastActivityTimestampMs = syncGroupData.MinLastActivityTimestampMS
 		keyStore.MinThreadKey = syncGroupData.MinThreadKey
 		keyStore.ParentThreadKey = syncGroupData.ParentThreadKey
+		ksCopy := *keyStore
+		sm.markThreadRangeUpdatedLocked(syncGroup)
+		sm.threadRangeLock.Unlock()
 
 		sm.client.Logger.Debug().
-			Any("key_store", keyStore).
+			Any("key_store", &ksCopy).
 			Any("database_id", syncGroup).
 			Msg("Updated thread ranges")
-		sm.markThreadRangeUpdated(syncGroup)
 	}
 	return err
 }
 
-func (sm *SyncManager) markThreadRangeUpdated(syncGroup int64) {
-	sm.threadRangeLock.Lock()
+func (sm *SyncManager) markThreadRangeUpdatedLocked(syncGroup int64) {
 	sm.threadRangeGen[syncGroup]++
 	close(sm.threadRangeChanged)
 	sm.threadRangeChanged = make(chan struct{})
+}
+
+func (sm *SyncManager) markThreadRangeUpdated(syncGroup int64) {
+	sm.threadRangeLock.Lock()
+	sm.markThreadRangeUpdatedLocked(syncGroup)
 	sm.threadRangeLock.Unlock()
 }
 
@@ -509,6 +518,9 @@ func (sm *SyncManager) markInitialThreadFetch(syncGroups ...int64) {
 }
 
 func (c *Client) WaitForInitialThreadRange(ctx context.Context, syncGroup int64) error {
+	if c == nil || c.syncManager == nil {
+		return ErrClientIsNil
+	}
 	c.syncManager.threadRangeLock.Lock()
 	gen := c.syncManager.initialThreadFetchGen[syncGroup]
 	c.syncManager.threadRangeLock.Unlock()
@@ -516,12 +528,18 @@ func (c *Client) WaitForInitialThreadRange(ctx context.Context, syncGroup int64)
 }
 
 func (c *Client) ThreadRangeGeneration(syncGroup int64) uint64 {
+	if c == nil || c.syncManager == nil {
+		return 0
+	}
 	c.syncManager.threadRangeLock.Lock()
 	defer c.syncManager.threadRangeLock.Unlock()
 	return c.syncManager.threadRangeGen[syncGroup]
 }
 
 func (c *Client) WaitForThreadRange(ctx context.Context, syncGroup int64, generation uint64) error {
+	if c == nil || c.syncManager == nil {
+		return ErrClientIsNil
+	}
 	for {
 		c.syncManager.threadRangeLock.Lock()
 		gen, changed := c.syncManager.threadRangeGen[syncGroup], c.syncManager.threadRangeChanged
@@ -538,12 +556,19 @@ func (c *Client) WaitForThreadRange(ctx context.Context, syncGroup int64, genera
 }
 
 func (sm *SyncManager) getSyncGroupKeyStore(db int64) *socket.KeyStoreData {
+	sm.threadRangeLock.Lock()
 	keyStore, ok := sm.keyStore[db]
+	var ksCopy *socket.KeyStoreData
+	if ok && keyStore != nil {
+		cp := *keyStore
+		ksCopy = &cp
+	}
+	sm.threadRangeLock.Unlock()
 	if !ok {
 		sm.client.Logger.Warn().Any("databaseId", db).Msg("could not get sync group keystore by databaseId")
 	}
 
-	return keyStore
+	return ksCopy
 }
 
 func (c *Client) GetSyncGroupKeyStore(syncGroup int64) *socket.KeyStoreData {

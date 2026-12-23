@@ -32,7 +32,7 @@ func (m *MetaConnector) ValidateUserID(id networkid.UserID) bool {
 }
 
 func (m *MetaClient) ResolveIdentifier(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
-	if m.LoginMeta.Cookies == nil {
+	if !m.hasCredentials() {
 		return nil, bridgev2.ErrNotLoggedIn
 	} else if !m.connectWaiter.WaitTimeout(ConnectWaitTimeout) {
 		return nil, ErrNotConnected
@@ -195,7 +195,7 @@ func (m *MetaClient) CreateWhatsAppDM(ctx context.Context, threadID int64, bumpT
 }
 
 func (m *MetaClient) SearchUsers(ctx context.Context, search string) ([]*bridgev2.ResolveIdentifierResponse, error) {
-	if m.LoginMeta.Cookies == nil {
+	if !m.hasCredentials() {
 		return nil, bridgev2.ErrNotLoggedIn
 	} else if !m.connectWaiter.WaitTimeout(ConnectWaitTimeout) {
 		return nil, ErrNotConnected

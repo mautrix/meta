@@ -202,6 +202,9 @@ func (c *Client) FetchMessages(ctx context.Context, device *Device, threadID str
 	if before {
 		direction = 1
 	}
+	if c.Native {
+		return c.fetchMessagesNative(ctx, device, threadID, threadKey, epochs, direction, timestampMS, count)
+	}
 	payload, err := json.Marshal(map[string]any{
 		"restore_context": map[string]any{
 			"act_thread_id":      threadID,

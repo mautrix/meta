@@ -439,8 +439,9 @@ func (m *MessengerLiteMethods) ExchangeTransientToken(ctx context.Context, acces
 	if err != nil {
 		return nil, err
 	}
+	pureNative := m.client.Platform == types.MessengerLiteAndroid && m.client.nativeMailboxEnabled
 	newCookies := m.convertCookies(resp.SessionCookies)
-	if !newCookies.IsLoggedIn() {
+	if !pureNative && !newCookies.IsLoggedIn() {
 		return nil, fmt.Errorf("session-for-app response is missing cookies: %v", newCookies.GetMissingCookieNames())
 	}
 	m.machineID = cmp.Or(resp.MachineID, m.machineID)
@@ -454,7 +455,8 @@ func (m *MessengerLiteMethods) ExchangeTransientToken(ctx context.Context, acces
 		})
 	} else if m.client.Platform == types.MessengerLiteAndroid {
 		uid, err := resp.UID.Int64()
-		if err != nil || uid <= 0 || uid != newCookies.GetUserID() {
+		cookieUID := newCookies.GetUserID()
+		if err != nil || uid <= 0 || (cookieUID > 0 && uid != cookieUID) || (!pureNative && uid != cookieUID) {
 			return nil, fmt.Errorf("session-for-app response account does not match cookies")
 		} else if resp.AccessToken == "" {
 			return nil, fmt.Errorf("session-for-app response is missing an access token")
@@ -566,7 +568,8 @@ func (m *MessengerLiteMethods) DoLoginSteps(ctx context.Context, userInput map[s
 				return nil, nil, loginerrors.TokenExchange
 			}
 		}
-		if loginRespPayload.UID != 0 && newCookies.GetUserID() != loginRespPayload.UID {
+		pureNative := m.client.Platform == types.MessengerLiteAndroid && m.client.nativeMailboxEnabled
+		if loginRespPayload.UID != 0 && ((newCookies.GetUserID() > 0 && newCookies.GetUserID() != loginRespPayload.UID) || (!pureNative && newCookies.GetUserID() != loginRespPayload.UID)) {
 			return nil, nil, loginerrors.TokenExchange
 		}
 		m.client.Logger.Debug().
@@ -576,8 +579,10 @@ func (m *MessengerLiteMethods) DoLoginSteps(ctx context.Context, userInput map[s
 		return nil, newCookies, nil
 	}
 
+	pureNative := m.client.Platform == types.MessengerLiteAndroid && m.client.nativeMailboxEnabled && loginRespPayload.AccessToken != "" && loginRespPayload.UID > 0
 	newCookies := m.convertCookies(loginRespPayload.SessionCookies)
-	if newCookies.GetUserID() <= 0 || (loginRespPayload.UID != 0 && loginRespPayload.UID != newCookies.GetUserID()) {
+	if (!pureNative && (newCookies.GetUserID() <= 0 || (loginRespPayload.UID != 0 && loginRespPayload.UID != newCookies.GetUserID()))) ||
+		(pureNative && newCookies.GetUserID() > 0 && loginRespPayload.UID != newCookies.GetUserID()) {
 		return nil, nil, loginerrors.TokenExchange
 	}
 	m.machineID = cmp.Or(loginRespPayload.MachineID, m.machineID)

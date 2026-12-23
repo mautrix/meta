@@ -41,7 +41,11 @@ func (c *Client) FetchMinosRecipients(ctx context.Context, userIDs ...int64) ([]
 	for i, id := range userIDs {
 		contactIDs[i] = strconv.FormatInt(id, 10)
 	}
-	resp, err := request[minosContactKeys](ctx, c.HTTP, "EBMinosFetchContactKeysQuery", "xfb_minos_fetch_mailbox_public_keys", map[string]any{
+	queryName := "EBMinosFetchContactKeysQuery"
+	if c.Native {
+		queryName = "MinosFetchMailboxPublicKeysQuery"
+	}
+	resp, err := request[minosContactKeys](ctx, c.HTTP, queryName, "xfb_minos_fetch_mailbox_public_keys", map[string]any{
 		"input": map[string]any{
 			"contact_ids":  contactIDs,
 			"request_uuid": uuid.NewString(),
@@ -329,7 +333,11 @@ func (c *Client) UploadSentMessages(ctx context.Context, msgs []*MinosSentMessag
 	if len(payloads) == 0 {
 		return result, nil
 	}
-	resp, err := request[minosUploadResponse](ctx, c.HTTP, "EBMinosUploadMessagesMutation", "xfb_upload_encrypted_msg_to_backup", map[string]any{
+	queryName := "EBMinosUploadMessagesMutation"
+	if c.Native {
+		queryName = "LabyrinthSenderBackupUploadMutation"
+	}
+	resp, err := request[minosUploadResponse](ctx, c.HTTP, queryName, "xfb_upload_encrypted_msg_to_backup", map[string]any{
 		"input": map[string]any{
 			"app_id_str":        c.AppID,
 			"labyrinth_version": 1,

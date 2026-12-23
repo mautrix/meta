@@ -175,7 +175,7 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 }
 
 func (c *Client) PostHandlePublishResponse(tbl *table.LSTable) {
-	if c == nil {
+	if c == nil || c.syncManager == nil {
 		return
 	}
 	syncGroupsNeedUpdate := methods.NeedUpdateSyncGroups(tbl)

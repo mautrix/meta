@@ -6,8 +6,15 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
+
+func (m *MetaClient) waitForNativeThreadRange(ctx context.Context, syncGroup int64, gen uint64) error {
+	waitCtx, cancel := context.WithTimeout(ctx, messagix.SyncResponseTimeout)
+	defer cancel()
+	return m.Client.WaitForThreadRange(waitCtx, syncGroup, gen)
+}
 
 func (m *MetaClient) StartThreadBackfill(ctx context.Context) error {
 	if m.Main.Config.ThreadBackfill.BatchCount == 0 {
@@ -36,7 +43,20 @@ func (m *MetaClient) StartThreadBackfill(ctx context.Context) error {
 func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context) error {
 	const syncGroup = 95
 	log := zerolog.Ctx(ctx)
-	if err := m.Client.WaitForInitialThreadRange(ctx, syncGroup); err != nil {
+	native := m.Client.UseNativeTransport()
+	if native && m.Client.GetCursor(syncGroup) != "" && m.Client.ThreadRangeGeneration(syncGroup) == 0 {
+		tbl, err := m.Client.FetchInitialThreads(ctx, syncGroup)
+		if err != nil {
+			return err
+		} else if tbl != nil {
+			m.parseAndQueueTable(ctx, tbl, false)
+		}
+	}
+	if native {
+		if err := m.waitForNativeThreadRange(ctx, syncGroup, 0); err != nil {
+			return err
+		}
+	} else if err := m.Client.WaitForInitialThreadRange(ctx, syncGroup); err != nil {
 		return err
 	}
 	batchCount := 0
@@ -58,11 +78,17 @@ func (m *MetaClient) runE2EEThreadBackfill(ctx context.Context) error {
 		} else if tbl != nil {
 			m.parseAndQueueTable(ctx, tbl, false)
 		}
-		if err = m.Client.WaitForThreadRange(ctx, syncGroup, gen); err != nil {
+		if native {
+			err = m.waitForNativeThreadRange(ctx, syncGroup, gen)
+		} else {
+			err = m.Client.WaitForThreadRange(ctx, syncGroup, gen)
+		}
+		if err != nil {
 			return err
 		}
 		batchCount++
-		if keyStore.HasMoreBefore && keyStore.MinThreadKey == prevMinThreadKey {
+		keyStore = m.Client.GetSyncGroupKeyStore(syncGroup)
+		if keyStore == nil || (keyStore.HasMoreBefore && keyStore.MinThreadKey == prevMinThreadKey) {
 			log.Info().Int("batches_processed", batchCount).Msg("E2EE thread backfill complete - thread key did not change")
 			break
 		}
@@ -91,11 +117,28 @@ func (m *MetaClient) runThreadBackfill(ctx context.Context) error {
 	batchCount := 0
 	var prevMinThreadKey int64
 
+	native := m.Client.UseNativeTransport()
+	if native && m.Client.ThreadRangeGeneration(1) == 0 {
+		tbl, err := m.Client.FetchInitialThreads(ctx, 1)
+		if err != nil {
+			return err
+		} else if tbl != nil {
+			m.parseAndQueueTable(ctx, tbl, false)
+		}
+		if err := m.waitForNativeThreadRange(ctx, 1, 0); err != nil {
+			return err
+		}
+	}
+
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 
+		var gen uint64
+		if native {
+			gen = m.Client.ThreadRangeGeneration(1)
+		}
 		// Fetch next batch of threads, TODO: other SyncGroups?
 		keyStore, tbl, err := m.Client.FetchMoreThreads(ctx, 1) // SyncGroup 1
 		if err != nil {
@@ -111,6 +154,13 @@ func (m *MetaClient) runThreadBackfill(ctx context.Context) error {
 
 		// Process received threads (handled via normal event flow)
 		m.parseAndQueueTable(ctx, tbl, false)
+
+		if native {
+			if err = m.waitForNativeThreadRange(ctx, 1, gen); err != nil {
+				return err
+			}
+			keyStore = m.Client.GetSyncGroupKeyStore(1)
+		}
 
 		// Check if more threads available - note HasMoreBefore may never become false, so we watch
 		// for empty tables as well to identify when we've fully paginated.

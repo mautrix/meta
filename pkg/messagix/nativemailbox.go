@@ -432,6 +432,153 @@ func (c *Client) nativeMailboxConn() *nativeMailboxConn {
 	}
 }
 
+func (c *Client) newNativeMailboxSocket(log zerolog.Logger, conn *nativeMailboxConn, getClient func() *http.Client, onSub func(subCtx context.Context, s *dgw.Socket, failConn func(error)) error) (*dgw.Socket, func()) {
+	var subCancelLock sync.Mutex
+	var cancelSub context.CancelFunc
+	cancelPrevSub := func() {
+		subCancelLock.Lock()
+		if cancelSub != nil {
+			cancelSub()
+			cancelSub = nil
+		}
+		subCancelLock.Unlock()
+	}
+	s := dgw.NewSocket(dgw.SocketOptions{
+		Log:      log,
+		Facebook: true,
+		HTTPStream: &dgw.HTTPStreamOptions{
+			GetClient: getClient,
+			URL:       nativeMailboxURL,
+			GetHeaders: func() (http.Header, error) {
+				return conn.headers(), nil
+			},
+		},
+		OnConnect: func(connCtx context.Context, s *dgw.Socket, fatalError func(error)) error {
+			cancelPrevSub()
+			subCtx, subCancel := context.WithCancel(connCtx)
+			subCancelLock.Lock()
+			cancelSub = subCancel
+			subCancelLock.Unlock()
+			tc := &nativeTaskConn{socket: s, userID: conn.userID}
+			c.nativeMailbox.taskConn.Store(tc)
+			failConn := func(err error) {
+				c.nativeMailbox.taskConn.CompareAndSwap(tc, nil)
+				subCancel()
+				fatalError(err)
+			}
+			if err := onSub(subCtx, s, failConn); err != nil {
+				c.nativeMailbox.taskConn.CompareAndSwap(tc, nil)
+				subCancel()
+				return err
+			}
+			return nil
+		},
+	})
+	return s, cancelPrevSub
+}
+
+func (c *Client) connectNative(ctx context.Context) error {
+	conn := c.nativeMailboxConn()
+	if conn == nil {
+		return fmt.Errorf("messagix-client: native session not configured")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	if oldCancel := c.stopCurrentConnections.Swap(&cancel); oldCancel != nil {
+		(*oldCancel)()
+	}
+	c.stopMailboxResnapshotIfCurrent(&cancel)
+	c.connectionLoopStopped.Clear()
+	go func() {
+		defer func() {
+			cancel()
+			if c.stopCurrentConnections.Load() == &cancel {
+				c.connectionLoopStopped.Set()
+			}
+		}()
+		if !c.nativeMailbox.claim(ctx) {
+			return
+		}
+		defer c.nativeMailbox.release(ctx)
+		c.nativeMailbox.runLock.Lock()
+		defer c.nativeMailbox.runLock.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		log := c.Logger.With().Str("socket", "native_mailbox").Logger()
+		runCtx := log.WithContext(ctx)
+		s, cancelPrevSub := c.newNativeMailboxSocket(log, conn, c.http.GetNativeHTTPClient, func(subCtx context.Context, s *dgw.Socket, failConn func(error)) error {
+			if _, err := conn.subscribe(subCtx, s, failConn); err != nil {
+				return err
+			}
+			c.canSendMessages.Set()
+			if c.socketWasSynced.Swap(true) {
+				c.HandleEvent(runCtx, &ReconnectedEvent{})
+			} else {
+				c.HandleEvent(runCtx, &ConnectedEvent{})
+			}
+			c.socketWasConnected.Store(true)
+			return nil
+		})
+		defer cancelPrevSub()
+		defer c.nativeMailbox.taskConn.Store(nil)
+		c.nativeSocket.Store(s)
+		defer c.nativeSocket.CompareAndSwap(s, nil)
+		log.Info().Str("app_id", conn.identity.AppID).Msg("Starting native mailbox connection")
+		connectionAttempts := 1
+		var reconnectIn time.Duration
+		for {
+			if runCtx.Err() != nil {
+				return
+			}
+			c.canSendMessages.Clear()
+			connectStart := time.Now()
+			err := s.Connect(runCtx)
+			c.nativeMailbox.taskConn.Store(nil)
+			c.canSendMessages.Clear()
+			cancelPrevSub()
+			if runCtx.Err() != nil {
+				return
+			}
+			if dgw.IsUnauthorized(err) {
+				log.Err(err).Msg("Native mailbox stream unauthorized, exiting")
+				c.HandleEvent(runCtx, &PermanentErrorEvent{Err: err})
+				return
+			}
+			c.HandleEvent(runCtx, &TransientDisconnectEvent{Err: err, ConnectionAttempts: connectionAttempts})
+			if time.Since(connectStart) > 2*time.Minute && c.socketWasConnected.Load() && !errors.Is(err, dgw.ErrDrainFrame) {
+				reconnectIn = 0
+				connectionAttempts = 0
+			} else {
+				if reconnectIn == 0 {
+					reconnectIn = 5 * time.Second
+				} else {
+					reconnectIn *= 2
+				}
+				connectionAttempts++
+				if reconnectIn > MaxConnectBackoff {
+					reconnectIn = MaxConnectBackoff
+				}
+			}
+			if err != nil {
+				logLevel := zerolog.ErrorLevel
+				if reconnectIn == 0 || errors.Is(err, dgw.ErrDrainFrame) {
+					logLevel = zerolog.WarnLevel
+				}
+				log.WithLevel(logLevel).Err(err).Dur("reconnect_in", reconnectIn).Msg("Native mailbox stream disconnected, reconnecting")
+			} else {
+				log.Warn().Dur("reconnect_in", reconnectIn).Msg("Native mailbox stream closed without error, reconnecting")
+			}
+			select {
+			case <-time.After(reconnectIn):
+			case <-runCtx.Done():
+				return
+			}
+			c.http.UpdateProxy(runCtx, "reconnect")
+		}
+	}()
+	return nil
+}
+
 func (c *Client) runNativeMailbox(ctx context.Context) {
 	conn := c.nativeMailboxConn()
 	if conn == nil || !c.configs.MessengerOpenWrite || !c.nativeMailbox.claim(ctx) {
@@ -445,56 +592,19 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 	}
 	log := c.Logger.With().Str("socket", "native_mailbox").Logger()
 	ctx = log.WithContext(ctx)
-	getClient := c.http.GetHTTPClient
-	if c.Platform == types.MessengerLiteAndroid {
-		getClient = c.http.GetNativeHTTPClient
-	}
-	var subCancelLock sync.Mutex
-	var cancelSub context.CancelFunc
-	cancelPrevSub := func() {
-		subCancelLock.Lock()
-		if cancelSub != nil {
-			cancelSub()
-			cancelSub = nil
-		}
-		subCancelLock.Unlock()
-	}
+	s, cancelPrevSub := c.newNativeMailboxSocket(log, conn, c.http.GetHTTPClient, func(subCtx context.Context, s *dgw.Socket, failConn func(error)) error {
+		go func() {
+			covered, err := conn.subscribe(subCtx, s, failConn)
+			if err != nil && subCtx.Err() == nil {
+				failConn(err)
+			} else if err == nil && !covered {
+				c.scheduleMailboxResnapshot(ctx)
+			}
+		}()
+		return nil
+	})
 	defer cancelPrevSub()
 	defer c.nativeMailbox.taskConn.Store(nil)
-	s := dgw.NewSocket(dgw.SocketOptions{
-		Log:      log,
-		Facebook: true,
-		HTTPStream: &dgw.HTTPStreamOptions{
-			GetClient: getClient,
-			URL:       nativeMailboxURL,
-			GetHeaders: func() (http.Header, error) {
-				return conn.headers(), nil
-			},
-		},
-		OnConnect: func(connCtx context.Context, s *dgw.Socket, fatalError func(error)) error {
-			cancelPrevSub()
-			subCtx, cancel := context.WithCancel(connCtx)
-			subCancelLock.Lock()
-			cancelSub = cancel
-			subCancelLock.Unlock()
-			tc := &nativeTaskConn{socket: s, userID: conn.userID}
-			c.nativeMailbox.taskConn.Store(tc)
-			failConn := func(err error) {
-				c.nativeMailbox.taskConn.CompareAndSwap(tc, nil)
-				cancel()
-				fatalError(err)
-			}
-			go func() {
-				covered, err := conn.subscribe(subCtx, s, failConn)
-				if err != nil && subCtx.Err() == nil {
-					failConn(err)
-				} else if err == nil && !covered {
-					c.scheduleMailboxResnapshot(ctx)
-				}
-			}()
-			return nil
-		},
-	})
 	stopDisconnect := context.AfterFunc(ctx, s.Disconnect)
 	defer stopDisconnect()
 	log.Info().Str("app_id", conn.identity.AppID).Msg("Starting native mailbox stream")
@@ -646,27 +756,29 @@ func (conn *nativeMailboxConn) sendDelta(ctx context.Context, step *nativeMailbo
 	return step.stream.SendData(ctx, req)
 }
 
-func (conn *nativeMailboxConn) bootstrapGroup(ctx context.Context, s *dgw.Socket, db int64) (cursor string, covered bool, err error) {
+func (conn *nativeMailboxConn) bootstrapGroup(ctx context.Context, s *dgw.Socket, db int64) (cursor string, covered, hasThreadRange bool, err error) {
 	syncParams, err := conn.identity.syncParams(db)
 	if err != nil {
-		return "", false, fmt.Errorf("failed to build native sync params for db %d: %w", db, err)
+		return "", false, false, fmt.Errorf("failed to build native sync params for db %d: %w", db, err)
 	}
 	step := newNativeMailboxStep(fmt.Sprintf("bootstrap-%d", db))
 	if err = conn.open(ctx, s, step, dgw.LightspeedRequestTypeSyncSnapshot, db, nil, &syncParams, nil); err != nil {
-		return "", false, fmt.Errorf("failed to open native bootstrap stream for db %d: %w", db, err)
+		return "", false, false, fmt.Errorf("failed to open native bootstrap stream for db %d: %w", db, err)
 	}
 	defer step.end(ctx)
 	payload, err := step.wait(ctx)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	push, err := conn.c.handleNativeMailboxPayload(ctx, db, payload)
 	if err != nil {
-		return "", false, fmt.Errorf("native bootstrap response for db %d: %w", db, err)
+		return "", false, false, fmt.Errorf("native bootstrap response for db %d: %w", db, err)
+	} else if push.syncFailed {
+		return "", false, false, fmt.Errorf("native bootstrap for db %d failed", db)
 	} else if push.NextCursor == "" {
-		return "", false, fmt.Errorf("native bootstrap for db %d didn't return a cursor", db)
+		return "", false, false, fmt.Errorf("native bootstrap for db %d didn't return a cursor", db)
 	}
-	return push.NextCursor, push.covered, nil
+	return push.NextCursor, push.covered, push.hasThreadRange, nil
 }
 
 func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket, db int64, fatalError func(error)) (step *nativeMailboxStep, covered bool, err error) {
@@ -674,11 +786,15 @@ func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket
 	cursor, sentinel := state.getGroupCursor(db)
 	covered = true
 	if cursor == "" {
-		cursor, covered, err = conn.bootstrapGroup(ctx, s, db)
+		var hasThreadRange bool
+		cursor, covered, hasThreadRange, err = conn.bootstrapGroup(ctx, s, db)
 		if err != nil {
 			return nil, false, err
 		}
 		sentinel = ""
+		if conn.c.UseNativeTransport() && conn.c.syncManager != nil && (db == nativeMailboxSyncGroup || db == 95) && !hasThreadRange {
+			conn.c.syncManager.markThreadRangeUpdated(db)
+		}
 		conn.setGroupCursor(ctx, db, cursor, "")
 	}
 	var frames int64
@@ -698,13 +814,13 @@ func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket
 		push, err := conn.c.handleNativeMailboxFrame(ctx, db, frame)
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Int64("database_id", db).Msg("Failed to handle native mailbox frame")
-			if db == nativeMailboxSyncGroup {
+			if db == nativeMailboxSyncGroup && !conn.c.UseNativeTransport() {
 				conn.c.scheduleMailboxResnapshot(runCtx)
 			}
 			return nil
 		}
 		if push.NextCursor == "" && !push.syncFailed {
-			if db == nativeMailboxSyncGroup && push.dropped() && len(push.SequenceIDs) == 0 {
+			if db == nativeMailboxSyncGroup && !conn.c.UseNativeTransport() && push.dropped() && len(push.SequenceIDs) == 0 {
 				conn.c.scheduleMailboxResnapshot(runCtx)
 			}
 			return nil
@@ -728,7 +844,7 @@ func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket
 			}
 			return nil
 		}
-		if db == nativeMailboxSyncGroup && push.dropped() && len(push.SequenceIDs) == 0 {
+		if db == nativeMailboxSyncGroup && !conn.c.UseNativeTransport() && push.dropped() && len(push.SequenceIDs) == 0 {
 			conn.c.scheduleMailboxResnapshot(runCtx)
 		}
 		if frames == 1 && db == nativeMailboxSyncGroup && sentinel != "" && push.NextCursor == sentinel {
@@ -837,6 +953,43 @@ func (c *Client) nativeTaskConn() *nativeTaskConn {
 		return nil
 	}
 	return c.nativeMailbox.taskConn.Load()
+}
+
+func (c *Client) ExecuteNativeRawTask(ctx context.Context, label, queue, payloadJSON string) ([]byte, error) {
+	tc := c.nativeTaskConn()
+	if tc == nil {
+		return nil, dgw.ErrSocketNotOpen
+	}
+	var zero int64
+	var taskLabels []int64
+	if labelID, err := strconv.ParseInt(label, 10, 64); err == nil {
+		taskLabels = []int64{labelID}
+	}
+	payload, err := json.Marshal(&socket.TaskPayload{
+		EpochId: methods.GenerateEpochID(),
+		Format:  "flatbuffer",
+		Tasks: []socket.TaskData{{
+			FailureCount: &zero,
+			Label:        label,
+			Payload:      payloadJSON,
+			QueueName:    queue,
+			TaskID:       c.getTaskID(),
+		}},
+		VersionId: nativeMailboxLSVersion,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal native task %s payload: %w", label, err)
+	}
+	requestID := uint16(c.nativeMailbox.requestID.Add(1)%65535 + 1)
+	frame, err := tc.socket.DoOneOffStream(ctx, dgw.MarshalLightspeedTaskRequest(requestID, dgw.LightspeedRequestTypeTask, tc.userID, "", taskLabels, payload), false)
+	if err != nil {
+		return nil, err
+	}
+	respPayload, ok := parseNativeMailboxPayload(frame)
+	if !ok {
+		return nil, errors.New("invalid native task response")
+	}
+	return respPayload, nil
 }
 
 func (c *Client) executeNativeTasks(ctx context.Context, tc *nativeTaskConn, tasks ...socket.Task) (*table.LSTable, error) {

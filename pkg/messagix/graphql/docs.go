@@ -108,6 +108,70 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		DocID:        "32176334508681942",
 		FriendlyName: "CometStickerPickerPackContentPaginationQuery",
 	},
+	"GetLoggedInUserQuery": {
+		ClientDocID:  "56206677013470054380106576231",
+		FriendlyName: "GetLoggedInUserQuery",
+	},
+	"FBMessagingOHAIConfigsQuery": {
+		ClientDocID:  "20185506793607246983834657637",
+		FriendlyName: "FBMessagingOHAIConfigsQuery",
+	},
+	"ACSConfigQuery": {
+		ClientDocID:  "31618759014846140028174704980",
+		FriendlyName: "ACSConfigQuery",
+	},
+	"FBMessagingACSIssueQuery": {
+		ClientDocID:  "23909153317170058150351133450",
+		FriendlyName: "FBMessagingACSIssueQuery",
+	},
+	"MSGRMediaReceiverFetchDeidentifiedQueryAndroid": {
+		ClientDocID:  "45639531111805445742975326747",
+		CallerClass:  "graphservice",
+		FriendlyName: "MSGRMediaReceiverFetchDeidentifiedQuery",
+	},
+	"FetchDownloadedStickerPacksQuery": {
+		ClientDocID:  "39081551901102973282773403235",
+		FriendlyName: "FetchDownloadedStickerPacksQuery",
+	},
+	"FetchStickerPacksQuery": {
+		ClientDocID:  "19843234085320864217551503396",
+		FriendlyName: "FetchStickerPacksQuery",
+	},
+	"FetchStickersWithPreviewsQuery": {
+		ClientDocID:  "40199961512437976217552211468",
+		FriendlyName: "FetchStickersWithPreviewsQuery",
+	},
+	"EncryptedBackupsFetchBackupQuery": {
+		ClientDocID:  "216983612018341535260133093953",
+		FriendlyName: "EncryptedBackupsFetchBackupQuery",
+	},
+	"VPMServerLoginBeginMutation": {
+		ClientDocID:  "380664185114819211660150483635",
+		FriendlyName: "VPMServerLoginBeginMutation",
+		NoRetry:      true,
+	},
+	"VPMServerLoginFinishMutation": {
+		ClientDocID:  "230020102817153406223050823487",
+		FriendlyName: "VPMServerLoginFinishMutation",
+		NoRetry:      true,
+	},
+	"EBFetchVirtualDeviceInfoForDeviceAdditionV2Query": {
+		ClientDocID:  "7628604410203676119412218357",
+		FriendlyName: "EBFetchVirtualDeviceInfoForDeviceAdditionV2Query",
+	},
+	"EncryptedBackupsAddDevice": {
+		ClientDocID:  "102831364217836090486262298667",
+		FriendlyName: "EncryptedBackupsAddDevice",
+		NoRetry:      true,
+	},
+	"MinosFetchMailboxPublicKeysQuery": {
+		ClientDocID:  "3891420270772014610790664550",
+		FriendlyName: "MinosFetchMailboxPublicKeysQuery",
+	},
+	"LabyrinthSenderBackupUploadMutation": {
+		ClientDocID:  "24132977409949837451899652301",
+		FriendlyName: "LabyrinthSenderBackupUploadMutation",
+	},
 	"IGDEditThreadNameDialogOffMsysMutation": {
 		DocID:        "26508340268868683",
 		FriendlyName: "IGDEditThreadNameDialogOffMsysMutation",

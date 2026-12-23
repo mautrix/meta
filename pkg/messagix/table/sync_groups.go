@@ -17,12 +17,12 @@ type LSTruncateThreadRangeTablesForSyncGroup struct {
 }
 
 type LSUpsertSyncGroupThreadsRange struct {
-	SyncGroup                  int64 `index:"0" json:",omitempty"`
-	ParentThreadKey            int64 `index:"1" json:",omitempty"`
-	MinLastActivityTimestampMS int64 `index:"2" json:",omitempty"`
-	HasMoreBefore              bool  `index:"3" json:",omitempty"`
-	IsLoadingBefore            bool  `index:"4" json:",omitempty"`
-	MinThreadKey               int64 `index:"5" json:",omitempty"`
+	SyncGroup                  int64 `index:"0" dsindex:"0" json:",omitempty"`
+	ParentThreadKey            int64 `index:"1" dsindex:"1" json:",omitempty"`
+	MinLastActivityTimestampMS int64 `index:"2" dsindex:"2" json:",omitempty"`
+	HasMoreBefore              bool  `index:"3" dsindex:"3" json:",omitempty"`
+	IsLoadingBefore            bool  `index:"4" dsindex:"4" json:",omitempty"`
+	MinThreadKey               int64 `index:"5" dsindex:"5" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }

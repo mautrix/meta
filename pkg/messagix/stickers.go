@@ -78,9 +78,160 @@ func (info stickerPageInfo) hasNext(page, maxPages int) bool {
 	return info.HasNextPage && info.EndCursor != "" && page < maxPages
 }
 
+func (c *Client) fetchNativeStickerTray(ctx context.Context) ([]StickerPack, error) {
+	var packs []StickerPack
+	seenPacks := make(map[string]struct{})
+	var cursor string
+	for page := 1; ; page++ {
+		vars := map[string]any{
+			"media_type":     "image/webp",
+			"scaling_factor": "3.0",
+		}
+		if cursor != "" {
+			vars["after"] = cursor
+		}
+		var resp struct {
+			Viewer *struct {
+				StickerStore *struct {
+					TrayPacks *struct {
+						Nodes []struct {
+							ID   string `json:"id"`
+							Name string `json:"name"`
+						} `json:"nodes"`
+						PageInfo stickerPageInfo `json:"page_info"`
+					} `json:"tray_packs"`
+				} `json:"sticker_store"`
+			} `json:"viewer"`
+		}
+		if err := c.makeGraphQLRequest(ctx, "FetchDownloadedStickerPacksQuery", vars, &resp); err != nil {
+			return nil, err
+		} else if resp.Viewer == nil || resp.Viewer.StickerStore == nil || resp.Viewer.StickerStore.TrayPacks == nil {
+			return nil, fmt.Errorf("response didn't contain sticker tray")
+		}
+		tray := resp.Viewer.StickerStore.TrayPacks
+		for _, node := range tray.Nodes {
+			if !isStickerFBID(node.ID) {
+				continue
+			} else if _, ok := seenPacks[node.ID]; ok {
+				continue
+			}
+			name := strings.TrimSpace(node.Name)
+			if name == "" {
+				name = "Facebook stickers"
+			}
+			seenPacks[node.ID] = struct{}{}
+			packs = append(packs, StickerPack{ID: node.ID, Name: name})
+		}
+		if !tray.PageInfo.hasNext(page, maxStickerTrayPages) {
+			return packs, nil
+		}
+		cursor = tray.PageInfo.EndCursor
+	}
+}
+
+func (c *Client) fetchNativeStickerPack(ctx context.Context, packID string) ([]Sticker, error) {
+	var packResp struct {
+		Nodes []struct {
+			ID       string `json:"id"`
+			Stickers *struct {
+				Nodes []struct {
+					ID string `json:"id"`
+				} `json:"nodes"`
+			} `json:"stickers"`
+		} `json:"nodes"`
+	}
+	err := c.makeGraphQLRequest(ctx, "FetchStickerPacksQuery", map[string]any{
+		"pack_ids":       []string{packID},
+		"media_type":     "image/webp",
+		"scaling_factor": 3.0,
+	}, &packResp)
+	if err != nil {
+		return nil, err
+	}
+	var stickerIDs []string
+	seenIDs := make(map[string]struct{})
+	foundPack := false
+	for _, node := range packResp.Nodes {
+		if node.ID != packID || node.Stickers == nil {
+			continue
+		}
+		foundPack = true
+		for _, s := range node.Stickers.Nodes {
+			if !isStickerFBID(s.ID) {
+				continue
+			} else if _, ok := seenIDs[s.ID]; ok {
+				continue
+			}
+			seenIDs[s.ID] = struct{}{}
+			stickerIDs = append(stickerIDs, s.ID)
+		}
+		break
+	}
+	if !foundPack {
+		return nil, fmt.Errorf("response didn't contain requested sticker pack")
+	}
+	const batchSize = 40
+	var stickers []Sticker
+	for start := 0; start < len(stickerIDs); start += batchSize {
+		end := min(start+batchSize, len(stickerIDs))
+		var resp struct {
+			Nodes []struct {
+				ID                 string        `json:"id"`
+				Label              string        `json:"label"`
+				AccessibilityLabel string        `json:"accessibility_label"`
+				AnimatedImage      *stickerImage `json:"animated_image"`
+				ThreadImage        *stickerImage `json:"thread_image"`
+				PreviewImage       *stickerImage `json:"preview_image"`
+			} `json:"nodes"`
+		}
+		err = c.makeGraphQLRequest(ctx, "FetchStickersWithPreviewsQuery", map[string]any{
+			"sticker_ids":            stickerIDs[start:end],
+			"preview_size":           stickerMediaSize,
+			"animated_media_type":    "image/webp",
+			"media_type":             "image/webp",
+			"scaling_factor":         "3.0",
+			"sticker_labels_enabled": true,
+			"sticker_state_enabled":  true,
+		}, &resp)
+		if err != nil {
+			return nil, err
+		}
+		for _, node := range resp.Nodes {
+			if !isStickerFBID(node.ID) {
+				continue
+			}
+			var img *stickerImage
+			switch {
+			case node.AnimatedImage != nil && node.AnimatedImage.URI != "":
+				img = node.AnimatedImage
+			case node.ThreadImage != nil && node.ThreadImage.URI != "":
+				img = node.ThreadImage
+			case node.PreviewImage != nil && node.PreviewImage.URI != "":
+				img = node.PreviewImage
+			default:
+				continue
+			}
+			label := node.Label
+			if label == "" {
+				label = node.AccessibilityLabel
+			}
+			stickers = append(stickers, Sticker{
+				ID:     node.ID,
+				Label:  label,
+				URL:    img.URI,
+				Width:  img.Width,
+				Height: img.Height,
+			})
+		}
+	}
+	return stickers, nil
+}
+
 func (c *Client) FetchStickerTray(ctx context.Context) ([]StickerPack, error) {
 	if c == nil {
 		return nil, ErrClientIsNil
+	} else if c.UseNativeTransport() {
+		return c.fetchNativeStickerTray(ctx)
 	}
 	var card struct {
 		PickerPlugins *struct {
@@ -146,6 +297,8 @@ func (c *Client) FetchStickerPack(ctx context.Context, packID string) ([]Sticker
 		return nil, ErrClientIsNil
 	} else if !isStickerFBID(packID) {
 		return nil, fmt.Errorf("invalid sticker pack ID")
+	} else if c.UseNativeTransport() {
+		return c.fetchNativeStickerPack(ctx, packID)
 	}
 	var root struct {
 		Pack *stickersInPack `json:"sticker_pack"`

@@ -111,7 +111,7 @@ func (m *MetaClient) getTrayStickerID(ctx context.Context, msg *bridgev2.MatrixM
 }
 
 func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
-	if m.LoginMeta.Cookies == nil {
+	if !m.hasCredentials() {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
 	log := zerolog.Ctx(ctx)
@@ -354,7 +354,7 @@ func wrapRevoke(message *waConsumerApplication.ConsumerApplication_RevokeMessage
 }
 
 func (m *MetaClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
-	if m.LoginMeta.Cookies == nil {
+	if !m.hasCredentials() {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
 	switch messageID := metaid.ParseMessageID(msg.TargetMessage.ID).(type) {
@@ -398,7 +398,7 @@ func (m *MetaClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 }
 
 func (m *MetaClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
-	if m.LoginMeta.Cookies == nil {
+	if !m.hasCredentials() {
 		return bridgev2.ErrNotLoggedIn
 	}
 	switch messageID := metaid.ParseMessageID(msg.TargetReaction.MessageID).(type) {
@@ -450,7 +450,7 @@ func (m *MetaClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.Matrix
 	if edit.EditTarget.Metadata.(*metaid.MessageMetadata).PollResponse {
 		return bridgev2.ErrEditsNotSupported
 	}
-	if m.LoginMeta.Cookies == nil {
+	if !m.hasCredentials() {
 		return bridgev2.ErrNotLoggedIn
 	}
 	log := zerolog.Ctx(ctx)
@@ -568,7 +568,7 @@ func (m *MetaClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev
 	if msg.TargetMessage.Metadata.(*metaid.MessageMetadata).PollResponse {
 		return bridgev2.ErrRedactionsNotSupported
 	}
-	if m.LoginMeta.Cookies == nil {
+	if !m.hasCredentials() {
 		return bridgev2.ErrNotLoggedIn
 	}
 	log := zerolog.Ctx(ctx)
@@ -606,7 +606,7 @@ func (m *MetaClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev
 }
 
 func (m *MetaClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridgev2.MatrixReadReceipt) error {
-	if m.LoginMeta.Cookies == nil {
+	if !m.hasCredentials() {
 		return bridgev2.ErrNotLoggedIn
 	}
 	if receipt.Receipt.IsThread() || !receipt.ReadUpTo.After(receipt.LastRead) {

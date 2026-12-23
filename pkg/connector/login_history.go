@@ -444,6 +444,7 @@ func (m *MessengerHistoryLogin) abortLogin(ctx context.Context, client *MetaClie
 	client.cookieLock.Lock()
 	if state.Error == MetaCookieRemoved {
 		client.LoginMeta.Cookies = nil
+		client.LoginMeta.NativeSession = nil
 		client.LoginMeta.HistorySkipped = true
 	}
 	saveErr := client.UserLogin.Save(ctx)

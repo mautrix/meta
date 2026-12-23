@@ -179,6 +179,9 @@ func (c *Client) ResignAttachmentPath(ctx context.Context, device *Device, threa
 	} else if threadID == "" || messageID == "" || objectID == "" || mediaType == "" {
 		return "", errors.New("missing Messenger archive attachment metadata")
 	}
+	if c.Native {
+		return c.resignAttachmentPathNative(ctx, device, threadID, messageID, objectID, mediaType, serverTS)
+	}
 	payload, err := makeResignPayload(device, threadID, messageID, objectID, mediaType, messageSortOrder(serverTS, messageID))
 	if err != nil {
 		return "", err

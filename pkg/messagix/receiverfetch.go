@@ -92,16 +92,24 @@ type receiverFetchIssueVariables struct {
 	UseTypedResult bool           `json:"useTypedResult"`
 }
 
+type receiverFetchACSEvaluation struct {
+	Data string `json:"data"`
+}
+
 type receiverFetchACSIssue struct {
 	Result struct {
 		Success     bool   `json:"success"`
 		ErrorCode   string `json:"error_code"`
 		Credentials struct {
-			Evaluations []struct {
-				Data string `json:"data"`
-			} `json:"evaluation"`
+			Evaluations []receiverFetchACSEvaluation `json:"evaluation"`
 		} `json:"credentials"`
 	} `json:"xfb_messaging_acs_issue_with_result"`
+}
+
+type receiverFetchNativeACSIssue struct {
+	Result *struct {
+		Evaluations []receiverFetchACSEvaluation `json:"evaluation"`
+	} `json:"xfb_messaging_acs_issue"`
 }
 
 type receiverFetchMediaResponse struct {
@@ -146,8 +154,12 @@ func (c *Client) refreshReceiverFetchKey(ctx context.Context) (bool, error) {
 	if time.Now().Add(time.Minute).Before(c.receiverFetch.keyExpiresAt) {
 		return false, nil
 	}
+	queryName := "OhaiWebPublicKeyConfigQuery"
+	if c.UseNativeTransport() {
+		queryName = "FBMessagingOHAIConfigsQuery"
+	}
 	var data receiverFetchOHAIConfigs
-	if err := c.makeGraphQLRequest(ctx, "OhaiWebPublicKeyConfigQuery", struct{}{}, &data); err != nil {
+	if err := c.makeGraphQLRequest(ctx, queryName, struct{}{}, &data); err != nil {
 		return true, err
 	}
 	for _, key := range data.Configurations.Configs {
@@ -170,8 +182,14 @@ func (c *Client) refreshReceiverFetchKey(ctx context.Context) (bool, error) {
 }
 
 func (c *Client) fetchReceiverFetchConfig(ctx context.Context) (*receiverFetchConfig, error) {
+	queryName := "MessagingWebACSGraphQLServerProviderConfigQuery"
+	variables := map[string]string{"project_name": receiverFetchProjectName}
+	if c.UseNativeTransport() {
+		queryName = "ACSConfigQuery"
+		variables = map[string]string{"projectName": receiverFetchProjectName}
+	}
 	var data receiverFetchACSConfig
-	if err := c.makeGraphQLRequest(ctx, "MessagingWebACSGraphQLServerProviderConfigQuery", map[string]string{"project_name": receiverFetchProjectName}, &data); err != nil {
+	if err := c.makeGraphQLRequest(ctx, queryName, variables, &data); err != nil {
 		return nil, err
 	}
 	config := &receiverFetchConfig{
@@ -211,24 +229,47 @@ func (c *Client) requestReceiverFetchTokens(ctx context.Context, config *receive
 		nonces[i] = nonce
 		issueElements[i] = map[string]string{"issue_data": blinded}
 	}
-	var issue receiverFetchACSIssue
-	if err := c.makeGraphQLRequest(ctx, "MessagingWebACSGraphQLServerProviderTokenIssuanceQuery", receiverFetchIssueVariables{
-		ProjectName: receiverFetchProjectName,
-		Message: map[string]any{
-			"issue_element": issueElements,
-			"request_proof": false,
-		},
-		ConfigID:       config.id,
-		UseTypedResult: true,
-	}, &issue); err != nil {
-		return nil, err
-	} else if !issue.Result.Success {
-		if issue.Result.ErrorCode == "CONFIG_NOT_FOUND" {
+	var evaluations []receiverFetchACSEvaluation
+	if c.UseNativeTransport() {
+		var issue receiverFetchNativeACSIssue
+		if err := c.makeGraphQLRequest(ctx, "FBMessagingACSIssueQuery", map[string]any{
+			"projectName": receiverFetchProjectName,
+			"message": map[string]any{
+				"issue_element": issueElements,
+				"request_proof": false,
+			},
+			"configId": config.id,
+		}, &issue); err != nil {
+			var gqlErr *types.GraphQLError
+			var errResp *types.ErrorResponse
+			if (errors.As(err, &gqlErr) && gqlErr.Code == 1675030) || (errors.As(err, &errResp) && errResp.ErrorCode == 1675030) {
+				return nil, fmt.Errorf("%w: %w", errReceiverFetchConfigNotFound, err)
+			}
+			return nil, err
+		} else if issue.Result == nil {
 			return nil, errReceiverFetchConfigNotFound
 		}
-		return nil, fmt.Errorf("acs issuance failed with error code %s", issue.Result.ErrorCode)
+		evaluations = issue.Result.Evaluations
+	} else {
+		var issue receiverFetchACSIssue
+		if err := c.makeGraphQLRequest(ctx, "MessagingWebACSGraphQLServerProviderTokenIssuanceQuery", receiverFetchIssueVariables{
+			ProjectName: receiverFetchProjectName,
+			Message: map[string]any{
+				"issue_element": issueElements,
+				"request_proof": false,
+			},
+			ConfigID:       config.id,
+			UseTypedResult: true,
+		}, &issue); err != nil {
+			return nil, err
+		} else if !issue.Result.Success {
+			if issue.Result.ErrorCode == "CONFIG_NOT_FOUND" {
+				return nil, errReceiverFetchConfigNotFound
+			}
+			return nil, fmt.Errorf("acs issuance failed with error code %s", issue.Result.ErrorCode)
+		}
+		evaluations = issue.Result.Credentials.Evaluations
 	}
-	evaluations := issue.Result.Credentials.Evaluations
 	if len(evaluations) != len(nonces) {
 		return nil, fmt.Errorf("got %d acs evaluations for %d nonces", len(evaluations), len(nonces))
 	}
@@ -267,12 +308,11 @@ func (c *Client) issueReceiverFetchTokens(ctx context.Context) error {
 	tokens, err := c.requestReceiverFetchTokens(ctx, config)
 	if errors.Is(err, errReceiverFetchConfigNotFound) {
 		c.receiverFetch.config = nil
-		var newConfig *receiverFetchConfig
-		newConfig, err = c.loadReceiverFetchConfig(ctx)
-		if err != nil {
-			return err
+		newConfig, cfgErr := c.loadReceiverFetchConfig(ctx)
+		if cfgErr != nil {
+			return cfgErr
 		} else if newConfig.id == config.id {
-			return errReceiverFetchConfigNotFound
+			return err
 		}
 		tokens, err = c.requestReceiverFetchTokens(ctx, newConfig)
 	}
@@ -337,20 +377,44 @@ func (c *Client) FetchReceiverFetchMedia(ctx context.Context, receiverFetchID st
 	if err != nil {
 		return nil, err
 	}
-	doc := graphql.GraphQLDocs["MSGRMediaReceiverFetchDeidentifiedQuery"]
-	variables, _ := json.Marshal(map[string]string{"receiverFetchId": receiverFetchID})
-	form := url.Values{
-		"doc_id":                   {doc.DocID},
-		"fb_api_caller_class":      {doc.CallerClass},
-		"fb_api_req_friendly_name": {doc.FriendlyName},
-		"variables":                {string(variables)},
+	var doc graphql.GraphQLDoc
+	var innerURL string
+	var form url.Values
+	if c.UseNativeTransport() {
+		doc = graphql.GraphQLDocs["MSGRMediaReceiverFetchDeidentifiedQueryAndroid"]
+		variables, _ := json.Marshal(map[string]string{"receiver_fetch_id": receiverFetchID})
+		innerURL = "https://graph.facebook.com/graphql"
+		form = url.Values{
+			"client_doc_id":            {doc.ClientDocID},
+			"fb_api_caller_class":      {doc.CallerClass},
+			"fb_api_req_friendly_name": {doc.FriendlyName},
+			"format":                   {"json"},
+			"method":                   {"post"},
+			"pretty":                   {"false"},
+			"server_timestamps":        {"true"},
+			"variables":                {string(variables)},
+		}
+	} else {
+		doc = graphql.GraphQLDocs["MSGRMediaReceiverFetchDeidentifiedQuery"]
+		variables, _ := json.Marshal(map[string]string{"receiverFetchId": receiverFetchID})
+		innerURL = "https://www.facebook.com/api/graphql"
+		form = url.Values{
+			"doc_id":                   {doc.DocID},
+			"fb_api_caller_class":      {doc.CallerClass},
+			"fb_api_req_friendly_name": {doc.FriendlyName},
+			"variables":                {string(variables)},
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.facebook.com/api/graphql", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, innerURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("X-FB-Friendly-Name", doc.FriendlyName)
+	if c.UseNativeTransport() {
+		req.Header.Set("Authorization", "OAuth "+useragent.MessengerLiteAndroidAccessToken)
+		req.Header.Set("X-GraphQL-Client-Library", "graphservice")
+	}
 	req.Header.Set("X-ACS-ATTRIBUTE-IDENTIFIER", "")
 	req.Header.Set("X-ACS-CONFIG-ID", token.configID)
 	req.Header.Set("X-ACS-CREDENTIAL", token.credential)
@@ -361,11 +425,18 @@ func (c *Client) FetchReceiverFetchMedia(ctx context.Context, receiverFetchID st
 	if err != nil {
 		return nil, err
 	}
-	_, response, err := c.http.MakeRequest(ctx, "https://meta-ohttp-relay-prod.fastly-edge.com/", http.MethodPost, http.Header{
+	relayHeaders := http.Header{
 		"Content-Type": {"message/ohttp-req"},
-		"User-Agent":   {useragent.UserAgent},
-		"Origin":       {c.GetEndpoint("base_url")},
-	}, encapsulated, types.NONE)
+	}
+	makeReq := c.http.MakeRequest
+	if c.UseNativeTransport() {
+		relayHeaders.Set("User-Agent", useragent.MessengerLiteAndroidUserAgent)
+		makeReq = c.http.MakeNativeRequest
+	} else {
+		relayHeaders.Set("User-Agent", useragent.UserAgent)
+		relayHeaders.Set("Origin", c.GetEndpoint("base_url"))
+	}
+	_, response, err := makeReq(ctx, "https://meta-ohttp-relay-prod.fastly-edge.com/", http.MethodPost, relayHeaders, encapsulated, types.NONE)
 	if err != nil {
 		return nil, err
 	}

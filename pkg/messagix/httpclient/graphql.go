@@ -193,6 +193,106 @@ func (c *HTTPClient) MakeBloksRequest(ctx context.Context, doc *bloks.BloksDoc, 
 
 var AntiJSPrefix = []byte("for (;;);")
 
+type messengerNativeSessionClient interface {
+	GetMessengerNativeSession() *types.NativeSession
+}
+
+func ParseNativeGraphError(status int, body []byte) error {
+	var resp struct {
+		Error struct {
+			Code      int    `json:"code"`
+			Subcode   int    `json:"error_subcode"`
+			Message   string `json:"message"`
+			ErrorData struct {
+				URL string `json:"url"`
+			} `json:"error_data"`
+		} `json:"error"`
+	}
+	if len(body) > 0 && json.Unmarshal(body, &resp) == nil && resp.Error.Code != 0 {
+		switch resp.Error.Code {
+		case 190:
+			if resp.Error.Subcode == 459 || resp.Error.Subcode == 490 {
+				return RedirectedError{Type: ErrCheckpointRequired, URL: resp.Error.ErrorData.URL}
+			}
+			return fmt.Errorf("%w: %s", ErrTokenInvalidated, resp.Error.Message)
+		case 4, 17, 32, 613:
+			return fmt.Errorf("%w: %s", ErrRateLimited, resp.Error.Message)
+		}
+	}
+	if status == http.StatusTooManyRequests {
+		return ErrRateLimited
+	}
+	return nil
+}
+
+func (c *HTTPClient) makeNativeGraphQLRequest(ctx context.Context, name string, graphQLDoc graphql.GraphQLDoc, vBytes []byte, session *types.NativeSession) (*http.Response, []byte, error) {
+	payload := &HTTPQuery{
+		Method:               "post",
+		Pretty:               "false",
+		Format:               "json",
+		ServerTimestamps:     "true",
+		Locale:               "en_US",
+		FbAPICallerClass:     cmp.Or(graphQLDoc.CallerClass, "graphservice"),
+		FbAPIClientContext:   `{"is_background":false}`,
+		FbAPIAnalyticsTags:   `["GraphServices"]`,
+		FbAPIReqFriendlyName: graphQLDoc.FriendlyName,
+		ClientTraceID:        uuid.NewString(),
+		Variables:            string(vBytes),
+		DocID:                graphQLDoc.DocID,
+	}
+	if graphQLDoc.ClientDocID != "" {
+		payload.ClientDocID = graphQLDoc.ClientDocID
+		payload.DocID = ""
+	}
+	form, err := query.Values(payload)
+	if err != nil {
+		return nil, nil, err
+	}
+	payloadBytes := []byte(form.Encode())
+
+	headers := http.Header{}
+	headers.Set("authorization", "OAuth "+session.AccessToken)
+	headers.Set("priority", "u=3, i")
+	headers.Set("user-agent", useragent.MessengerLiteAndroidUserAgent)
+	headers.Set("x-fb-friendly-name", graphQLDoc.FriendlyName)
+	headers.Set("x-fb-http-engine", "Tigon/Liger")
+	headers.Set("x-graphql-client-library", "graphservice")
+	headers.Set("x-fb-client-ip", "True")
+	headers.Set("x-fb-server-cluster", "True")
+	headers.Set("x-fb-connection-type", "WIFI")
+	headers.Set("x-tigon-is-retry", "False")
+	if analyticsTags, err := MakeGraphServiceAnalyticsHeader(cmp.Or(session.AppID, useragent.MessengerLiteAndroidAppID)); err == nil {
+		headers.Set("x-fb-request-analytics-tags", analyticsTags)
+	}
+	if session.DeviceID != uuid.Nil {
+		headers.Set("app-scope-id-header", session.DeviceID.String())
+	}
+	if session.FamilyDeviceID != uuid.Nil {
+		headers.Set("x-zero-f-device-id", session.FamilyDeviceID.String())
+	}
+	if session.MachineID != "" {
+		headers.Set("x-fb-integrity-machine-id", session.MachineID)
+	}
+
+	reqURL := c.parent.GetEndpoint("native_graphql")
+	var resp *http.Response
+	var respData []byte
+	if graphQLDoc.NoRetry {
+		resp, respData, err = c.MakeNativeRequestOnce(ctx, reqURL, "POST", headers, payloadBytes, types.FORM)
+	} else {
+		resp, respData, err = c.makeRequest(ctx, c.GetNativeHTTPClient, reqURL, "POST", headers, payloadBytes, types.FORM, func(e *zerolog.Event) *zerolog.Event {
+			return e.Str("graphql_method", name)
+		})
+	}
+	respData = bytes.TrimPrefix(respData, AntiJSPrefix)
+	if resp != nil {
+		if graphErr := ParseNativeGraphError(resp.StatusCode, respData); graphErr != nil {
+			return resp, respData, graphErr
+		}
+	}
+	return resp, respData, err
+}
+
 func (c *HTTPClient) MakeGraphQLRequest(ctx context.Context, name string, variables interface{}) (*http.Response, []byte, error) {
 	graphQLDoc, ok := graphql.GraphQLDocs[name]
 	if !ok {
@@ -202,6 +302,12 @@ func (c *HTTPClient) MakeGraphQLRequest(ctx context.Context, name string, variab
 	vBytes, err := json.Marshal(variables)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to marshal graphql variables to json string: %w", err)
+	}
+
+	if native, ok := c.parent.(messengerNativeSessionClient); ok {
+		if session := native.GetMessengerNativeSession(); session != nil && session.AccessToken != "" {
+			return c.makeNativeGraphQLRequest(ctx, name, graphQLDoc, vBytes, session)
+		}
 	}
 
 	payload := c.NewHTTPQuery()

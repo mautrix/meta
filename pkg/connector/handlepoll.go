@@ -111,7 +111,7 @@ func (m *MetaClient) sendPollTask(ctx context.Context, pending *pendingPollSend,
 }
 
 func (m *MetaClient) checkPollConnection() error {
-	if m.LoginMeta.Cookies == nil {
+	if !m.hasCredentials() {
 		return bridgev2.ErrNotLoggedIn
 	} else if !m.connectWaiter.WaitTimeout(ConnectWaitTimeout) {
 		return ErrNotConnected
