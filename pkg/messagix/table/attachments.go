@@ -325,7 +325,7 @@ type LSAddPollForThread struct {
 }
 
 type LSHandlePlaceholderPollData struct {
-	PollID int64 `index:"0" json:",omitempty"`
+	PollID int64 `index:"0" dsindex:"0" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -341,15 +341,15 @@ type LSAddPollOption struct {
 }
 
 type LSAddPollOptionV2 struct {
-	OptionID                 int64         `index:"0" json:",omitempty"`
-	PollID                   int64         `index:"1" json:",omitempty"`
-	OptionText               string        `index:"2" json:",omitempty"`
-	SortKeyVotingTimestamp   int64         `index:"3" json:",omitempty"`
-	SortKeyCreationTimestamp int64         `index:"4" json:",omitempty"`
-	ThreadKey                int64         `index:"5" json:",omitempty"`
-	MessageTimestampMS       int64         `index:"6" json:",omitempty"`
-	MessageID                string        `index:"7" json:",omitempty"`
-	MessageEventType         PollEventType `index:"8" json:",omitempty"`
+	OptionID                 int64         `index:"0" dsindex:"0" json:",omitempty"`
+	PollID                   int64         `index:"1" dsindex:"1" json:",omitempty"`
+	OptionText               string        `index:"2" dsindex:"2" json:",omitempty"`
+	SortKeyVotingTimestamp   int64         `index:"3" dsindex:"3" json:",omitempty"`
+	SortKeyCreationTimestamp int64         `index:"4" dsindex:"4" json:",omitempty"`
+	ThreadKey                int64         `index:"5" dsindex:"5" json:",omitempty"`
+	MessageTimestampMS       int64         `index:"6" dsindex:"6" json:",omitempty"`
+	MessageID                string        `index:"7" dsindex:"7" json:",omitempty"`
+	MessageEventType         PollEventType `index:"8" dsindex:"8" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -359,8 +359,14 @@ type LSAddPollVote struct {
 	PollID      int64 `index:"1" dsindex:"1" json:",omitempty"`
 	ContactID   int64 `index:"2" dsindex:"2" json:",omitempty"`
 	TimestampMS int64 `index:"3" dsindex:"3" json:",omitempty"`
+	VoteCount   int64 `index:"4" dsindex:"4" json:",omitempty"`
+}
 
-	// v2 fields
+type LSAddPollVoteV2 struct {
+	OptionID         int64         `index:"0" dsindex:"0" json:",omitempty"`
+	PollID           int64         `index:"1" dsindex:"1" json:",omitempty"`
+	ContactID        int64         `index:"2" dsindex:"2" json:",omitempty"`
+	TimestampMS      int64         `index:"3" dsindex:"3" json:",omitempty"`
 	VoteCount        int64         `index:"4" dsindex:"4" json:",omitempty"`
 	ThreadKey        int64         `index:"5" dsindex:"5" json:",omitempty"`
 	MessageID        string        `index:"6" dsindex:"6" json:",omitempty"`
@@ -379,11 +385,11 @@ type LSUpdatePollAdminMessageSummary struct {
 }
 
 type LSVerifyPollExists struct {
-	ThreadKey        int64         `index:"0" json:",omitempty"`
-	PollID           int64         `index:"1" json:",omitempty"`
-	MessageID        string        `index:"2" json:",omitempty"`
-	TimestampMS      int64         `index:"3" json:",omitempty"`
-	MessageEventType PollEventType `index:"4" json:",omitempty"`
+	ThreadKey        int64         `index:"0" dsindex:"0" json:",omitempty"`
+	PollID           int64         `index:"1" dsindex:"1" json:",omitempty"`
+	MessageID        string        `index:"2" dsindex:"2" json:",omitempty"`
+	TimestampMS      int64         `index:"3" dsindex:"3" json:",omitempty"`
+	MessageEventType PollEventType `index:"4" dsindex:"4" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }

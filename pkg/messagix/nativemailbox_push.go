@@ -40,6 +40,18 @@ func hasAdminMessage(tbl *table.LSTable) bool {
 	for _, summary := range tbl.LSUpdatePollAdminMessageSummary {
 		pollMessages[summary.MessageID] = struct{}{}
 	}
+	for _, poll := range tbl.LSVerifyPollExists {
+		pollMessages[poll.MessageID] = struct{}{}
+	}
+	for _, option := range tbl.LSAddPollOptionV2 {
+		pollMessages[option.MessageID] = struct{}{}
+	}
+	for _, vote := range tbl.LSAddPollVoteV2 {
+		pollMessages[vote.MessageID] = struct{}{}
+	}
+	for _, vote := range tbl.LSRemovePollVoteV2 {
+		pollMessages[vote.MessageID] = struct{}{}
+	}
 	isUnexplained := func(id string, admin bool) bool {
 		_, isPoll := pollMessages[id]
 		return admin && !isPoll

@@ -177,8 +177,8 @@ func (um *LSUpsertMessage) ToInsert() *LSInsertMessage {
 }
 
 type LSDeleteMessage struct {
-	ThreadKey int64  `index:"0" json:",omitempty"`
-	MessageId string `index:"1" json:",omitempty"`
+	ThreadKey int64  `index:"0" dsindex:"0" json:",omitempty"`
+	MessageId string `index:"1" dsindex:"1" json:",omitempty"`
 }
 
 func (ls *LSDeleteMessage) GetThreadKey() int64 {
@@ -237,11 +237,11 @@ type LSInsertNewMessageRange struct {
 }
 
 type LSUpdateExistingMessageRange struct {
-	ThreadKey   int64 `index:"0" json:",omitempty"`
-	TimestampMS int64 `index:"1" json:",omitempty"`
+	ThreadKey   int64 `index:"0" dsindex:"0" json:",omitempty"`
+	TimestampMS int64 `index:"1" dsindex:"1" json:",omitempty"`
 
-	UnknownBool2 bool `index:"2" json:",omitempty"`
-	UnknownBool3 bool `index:"3" json:",omitempty"`
+	UnknownBool2 bool `index:"2" dsindex:"2" json:",omitempty"`
+	UnknownBool3 bool `index:"3" dsindex:"3" json:",omitempty"`
 
 	// if bool 2 && !3 then clear "has more after" else clear "has more before"
 }
@@ -596,9 +596,9 @@ type LSReplaceOptimisticReaction struct {
 }
 
 type LSDeleteThenInsertMessageRequest struct {
-	ThreadKey            int64 `index:"0" json:",omitempty"`
+	ThreadKey            int64 `index:"0" dsindex:"0" json:",omitempty"`
 	Unknown              int64 `index:"1" json:",omitempty"`
-	MessageRequestStatus int64 `index:"2" json:",omitempty"` // make enum ?
+	MessageRequestStatus int64 `index:"2" dsindex:"2" json:",omitempty"` // make enum ?
 
 	Unrecognized map[int]any `json:",omitempty"`
 }

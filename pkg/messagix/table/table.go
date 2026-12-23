@@ -150,8 +150,8 @@ type LSTable struct {
 	LSAddPollOption                                  []*LSAddPollOption                                  `json:",omitempty"`
 	LSAddPollOptionV2                                []*LSAddPollOptionV2                                `json:",omitempty"`
 	LSAddPollVote                                    []*LSAddPollVote                                    `json:",omitempty"`
-	LSAddPollVoteV2                                  []*LSAddPollVote                                    `json:",omitempty"`
-	LSRemovePollVoteV2                               []*LSAddPollVote                                    `json:",omitempty"`
+	LSAddPollVoteV2                                  []*LSAddPollVoteV2                                  `json:",omitempty"`
+	LSRemovePollVoteV2                               []*LSAddPollVoteV2                                  `json:",omitempty"`
 	LSHandlePlaceholderPollData                      []*LSHandlePlaceholderPollData                      `json:",omitempty"`
 	LSUpdatePollAdminMessageSummary                  []*LSUpdatePollAdminMessageSummary                  `json:",omitempty"`
 	LSVerifyPollExists                               []*LSVerifyPollExists                               `json:",omitempty"`

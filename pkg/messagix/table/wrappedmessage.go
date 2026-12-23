@@ -284,8 +284,8 @@ type WrappedMessage struct {
 	PollQuestion        string
 	PollOptions         []PollOption
 	PollOptionsComplete bool
-	PollVotes           []*LSAddPollVote
-	PollRemovals        []*LSAddPollVote
+	PollVotes           []*LSAddPollVoteV2
+	PollRemovals        []*LSAddPollVoteV2
 
 	ThreadID         string
 	IsSubthreadStart bool
