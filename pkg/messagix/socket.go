@@ -83,18 +83,25 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 	return nil
 }
 
-func (c *Client) sendInitialThreadFetch(ctx context.Context) error {
-	tskm := c.newTaskManager()
-	ptks := c.configs.ParentThreadKeys
+func (c *Client) buildInitialThreadFetchTasks(ctx context.Context) []*socket.FetchThreadsTask {
+	ptks := slices.Clone(c.configs.ParentThreadKeys)
 	if len(ptks) == 0 {
 		zerolog.Ctx(ctx).Warn().Msg("Parent thread keys are not known")
-		ptks = []int64{-1}
-	} else if !slices.Contains(ptks, -1) {
-		zerolog.Ctx(ctx).Warn().Ints64("ptks", ptks).Msg("Parent thread keys don't contain -1")
-		ptks = append(ptks, -1)
+		ptks = []int64{0, -1}
+	} else {
+		if !slices.Contains(ptks, 0) {
+			zerolog.Ctx(ctx).Warn().Ints64("ptks", ptks).Msg("Parent thread keys don't contain 0")
+			ptks = append(ptks, 0)
+		}
+		if !slices.Contains(ptks, -1) {
+			zerolog.Ctx(ctx).Warn().Ints64("ptks", ptks).Msg("Parent thread keys don't contain -1")
+			ptks = append(ptks, -1)
+		}
 	}
+
+	tasks := make([]*socket.FetchThreadsTask, 0, len(ptks)*2+2)
 	for _, tk := range ptks {
-		tskm.AddNewTask(&socket.FetchThreadsTask{
+		tasks = append(tasks, &socket.FetchThreadsTask{
 			IsAfter:                    0,
 			ParentThreadKey:            tk,
 			ReferenceThreadKey:         0,
@@ -103,7 +110,7 @@ func (c *Client) sendInitialThreadFetch(ctx context.Context) error {
 			Cursor:                     c.syncManager.GetCursor(1),
 			SyncGroup:                  1,
 		})
-		tskm.AddNewTask(&socket.FetchThreadsTask{
+		tasks = append(tasks, &socket.FetchThreadsTask{
 			IsAfter:                    0,
 			ParentThreadKey:            tk,
 			ReferenceThreadKey:         0,
@@ -115,10 +122,8 @@ func (c *Client) sendInitialThreadFetch(ctx context.Context) error {
 
 	syncGroupKeyStore1 := c.syncManager.getSyncGroupKeyStore(1)
 	if syncGroupKeyStore1 != nil && (syncGroupKeyStore1.ParentThreadKey != -1 || syncGroupKeyStore1.MinThreadKey != 0 || syncGroupKeyStore1.MinLastActivityTimestampMs != 9999999999999) {
-		// TODO determine if this is needed at all, the ptks thing above might cover it
-		zerolog.Ctx(ctx).Debug().Msg("Adding fetch threads task from sync group key store")
-		//  syncGroupKeyStore95 := c.syncManager.getSyncGroupKeyStore(95)
-		tskm.AddNewTask(&socket.FetchThreadsTask{
+		zerolog.Ctx(ctx).Debug().Msg("Adding fetch threads task from sync group 1 key store")
+		tasks = append(tasks, &socket.FetchThreadsTask{
 			IsAfter:                    0,
 			ParentThreadKey:            syncGroupKeyStore1.ParentThreadKey,
 			ReferenceThreadKey:         syncGroupKeyStore1.MinThreadKey,
@@ -127,14 +132,28 @@ func (c *Client) sendInitialThreadFetch(ctx context.Context) error {
 			Cursor:                     c.syncManager.GetCursor(1),
 			SyncGroup:                  1,
 		})
-		tskm.AddNewTask(&socket.FetchThreadsTask{
+	}
+
+	syncGroupKeyStore95 := c.syncManager.getSyncGroupKeyStore(95)
+	if syncGroupKeyStore95 != nil && (syncGroupKeyStore95.ParentThreadKey != -1 || syncGroupKeyStore95.MinThreadKey != 0 || syncGroupKeyStore95.MinLastActivityTimestampMs != 9999999999999) {
+		zerolog.Ctx(ctx).Debug().Msg("Adding fetch threads task from sync group 95 key store")
+		tasks = append(tasks, &socket.FetchThreadsTask{
 			IsAfter:                    0,
-			ParentThreadKey:            syncGroupKeyStore1.ParentThreadKey,
-			ReferenceThreadKey:         syncGroupKeyStore1.MinThreadKey,
-			ReferenceActivityTimestamp: syncGroupKeyStore1.MinLastActivityTimestampMs,
+			ParentThreadKey:            syncGroupKeyStore95.ParentThreadKey,
+			ReferenceThreadKey:         syncGroupKeyStore95.MinThreadKey,
+			ReferenceActivityTimestamp: syncGroupKeyStore95.MinLastActivityTimestampMs,
 			AdditionalPagesToFetch:     0,
 			SyncGroup:                  95,
 		})
+	}
+
+	return tasks
+}
+
+func (c *Client) sendInitialThreadFetch(ctx context.Context) error {
+	tskm := c.newTaskManager()
+	for _, task := range c.buildInitialThreadFetchTasks(ctx) {
+		tskm.AddNewTask(task)
 	}
 
 	payload, err := tskm.FinalizePayload()
