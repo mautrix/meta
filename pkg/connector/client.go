@@ -280,7 +280,11 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 	} else if state != nil {
 		if !m.Main.Config.CacheConnectionState {
 			zerolog.Ctx(ctx).Debug().Msg("Not using saved reconnection state as it's disabled in the config")
-		} else if err = cli.LoadState(state, m.maxCachedStateAge()); err != nil {
+		} else if err = cli.LoadState(state, m.maxCachedStateAge()); errors.Is(err, messagix.ErrCachedStateWithoutOpenWrite) {
+			zerolog.Ctx(ctx).Debug().
+				Time("last_used", lastUsed).
+				Msg("Not using saved reconnection state as it has open write disabled")
+		} else if err != nil {
 			zerolog.Ctx(ctx).Err(err).
 				Time("last_used", lastUsed).
 				Msg("Failed to load reconnection state")
