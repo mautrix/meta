@@ -745,11 +745,18 @@ func (m *MetaClient) saveNativeMailboxCursor(ctx context.Context, force bool) {
 			m.LoginMeta.NativeMailboxSentinel = ""
 			cleared = true
 		}
+		var next map[int64]string
 		for db, cur := range m.LoginMeta.NativeMailboxCursors {
 			if cur != "" && evt.Cursors[db] == "" {
-				delete(m.LoginMeta.NativeMailboxCursors, db)
+				if next == nil {
+					next = maps.Clone(m.LoginMeta.NativeMailboxCursors)
+				}
+				delete(next, db)
 				cleared = true
 			}
+		}
+		if next != nil {
+			m.LoginMeta.NativeMailboxCursors = next
 		}
 		if cleared {
 			if err := m.UserLogin.Save(ctx); err != nil {
