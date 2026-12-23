@@ -81,14 +81,28 @@ func NewStreamGroupTraceID() string {
 const (
 	LightspeedRequestTypeSyncSnapshot uint16 = 1
 	LightspeedRequestTypeSyncDelta    uint16 = 2
+	LightspeedRequestTypeTask         uint16 = 3
+	LightspeedRequestTypeStateless    uint16 = 4
 )
 
 func MarshalLightspeedRequest(requestID, requestType uint16, userID int64, dataTraceID string, payload []byte) []byte {
-	b := flatbuffers.NewBuilder(len(payload) + 64)
+	return MarshalLightspeedTaskRequest(requestID, requestType, userID, dataTraceID, nil, payload)
+}
+
+func MarshalLightspeedTaskRequest(requestID, requestType uint16, userID int64, dataTraceID string, taskLabels []int64, payload []byte) []byte {
+	b := flatbuffers.NewBuilder(len(payload) + 64 + len(taskLabels)*8)
 	body := b.CreateByteString(payload)
 	var traceID flatbuffers.UOffsetT
 	if dataTraceID != "" {
 		traceID = b.CreateString(dataTraceID)
+	}
+	var labelsVec flatbuffers.UOffsetT
+	if len(taskLabels) > 0 {
+		lightspeed.RequestStartTaskLabelsVector(b, len(taskLabels))
+		for i := len(taskLabels) - 1; i >= 0; i-- {
+			b.PrependInt64(taskLabels[i])
+		}
+		labelsVec = b.EndVector(len(taskLabels))
 	}
 	lightspeed.RequestStart(b)
 	lightspeed.RequestAddRequestId(b, requestID)
@@ -98,6 +112,9 @@ func MarshalLightspeedRequest(requestID, requestType uint16, userID int64, dataT
 	lightspeed.RequestAddTransport(b, 3)
 	if dataTraceID != "" {
 		lightspeed.RequestAddDataTraceId(b, traceID)
+	}
+	if len(taskLabels) > 0 {
+		lightspeed.RequestAddTaskLabels(b, labelsVec)
 	}
 	b.Finish(lightspeed.RequestEnd(b))
 	return b.FinishedBytes()

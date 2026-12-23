@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -235,13 +236,31 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 			}
 			if len(msgID) == 0 {
 				log.Warn().Any("response", resp).Msg("Message send response didn't include message ID")
+				threadID := metaid.ParseFBPortalID(msg.Portal.ID)
 				for _, failed := range resp.LSMarkOptimisticMessageFailed {
 					log.Warn().Str("message", failed.Message).Msg("Sending message failed (optimistic)")
 					return nil, fmt.Errorf("%w: %s", ErrServerRejectedMessage, failed.Message)
 				}
+				for _, failed := range resp.LSUpdateSubscriptErrorMessage {
+					if failed.OTID == otidStr || (failed.OTID == "" && failed.ThreadKey == threadID) {
+						log.Warn().Str("message", failed.Message).Msg("Sending message failed (subscript)")
+						return nil, fmt.Errorf("%w: %s", ErrServerRejectedMessage, failed.Message)
+					}
+				}
+				for _, failed := range resp.LSIssueNewError {
+					errMsg := cmp.Or(failed.ErrorMessage, failed.ErrorTitle)
+					log.Warn().Str("message", errMsg).Msg("Sending message failed (error)")
+					return nil, fmt.Errorf("%w: %s", ErrServerRejectedMessage, errMsg)
+				}
 				for _, failed := range resp.LSHandleFailedTask {
 					log.Warn().Str("message", failed.Message).Msg("Sending message failed (task)")
 					return nil, fmt.Errorf("%w: %s", ErrMessageNotConfirmed, failed.Message)
+				}
+				for _, completion := range resp.LSMailboxTaskCompletionApiOnTaskCompletion {
+					if !completion.Success {
+						log.Warn().Int64("task_id", completion.TaskId).Msg("Sending message failed (completion)")
+						return nil, ErrServerRejectedMessage
+					}
 				}
 				return nil, fmt.Errorf("%w: message send response didn't include message ID", ErrMessageNotConfirmed)
 			}

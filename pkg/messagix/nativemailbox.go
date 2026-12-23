@@ -17,8 +17,11 @@ import (
 
 	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
 	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
+	"go.mau.fi/mautrix-meta/pkg/messagix/datascript"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
@@ -59,10 +62,16 @@ var (
 	nativeMailboxExtraSyncGroups = []int64{2, 95, 104}
 )
 
+type nativeTaskConn struct {
+	socket *dgw.Socket
+	userID int64
+}
+
 type nativeMailboxState struct {
 	runLock        sync.Mutex
 	activeLock     sync.Mutex
 	activeCtx      context.Context
+	taskConn       atomic.Pointer[nativeTaskConn]
 	cursorLock     sync.Mutex
 	cursorEmitLock sync.Mutex
 	cursors        map[int64]string
@@ -451,6 +460,7 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 		subCancelLock.Unlock()
 	}
 	defer cancelPrevSub()
+	defer c.nativeMailbox.taskConn.Store(nil)
 	s := dgw.NewSocket(dgw.SocketOptions{
 		Log:      log,
 		Facebook: true,
@@ -467,7 +477,10 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 			subCancelLock.Lock()
 			cancelSub = cancel
 			subCancelLock.Unlock()
+			tc := &nativeTaskConn{socket: s, userID: conn.userID}
+			c.nativeMailbox.taskConn.Store(tc)
 			failConn := func(err error) {
+				c.nativeMailbox.taskConn.CompareAndSwap(tc, nil)
 				cancel()
 				fatalError(err)
 			}
@@ -489,6 +502,7 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 	for {
 		start := time.Now()
 		err := s.Connect(ctx)
+		c.nativeMailbox.taskConn.Store(nil)
 		cancelPrevSub()
 		if ctx.Err() != nil {
 			return
@@ -590,8 +604,8 @@ func (conn *nativeMailboxConn) open(ctx context.Context, s *dgw.Socket, step *na
 	}
 	if handler == nil {
 		handler = func(ctx context.Context, frame []byte) error {
-			if resp, ok := parseNativeMailboxResponse(frame); ok {
-				step.once.Do(func() { step.first <- resp.PayloadBytes() })
+			if payload, ok := parseNativeMailboxPayload(frame); ok {
+				step.once.Do(func() { step.first <- payload })
 			}
 			return nil
 		}
@@ -818,14 +832,115 @@ func (conn *nativeMailboxConn) headers() http.Header {
 	return headers
 }
 
-func parseNativeMailboxResponse(frame []byte) (resp *lightspeed.Response, ok bool) {
+func (c *Client) nativeTaskConn() *nativeTaskConn {
+	if c == nil || c.Platform != types.MessengerLiteAndroid || !c.nativeMailboxEnabled {
+		return nil
+	}
+	return c.nativeMailbox.taskConn.Load()
+}
+
+func (c *Client) executeNativeTasks(ctx context.Context, tc *nativeTaskConn, tasks ...socket.Task) (*table.LSTable, error) {
+	taskData := make([]socket.TaskData, 0, len(tasks))
+	taskLabels := make([]int64, 0, len(tasks))
+	var zero int64
+	for _, task := range tasks {
+		innerPayload, queueName := task.Create()
+		label := task.GetLabel()
+		if queueName == "" {
+			c.Logger.Error().Str("label", label).Msg("no queue name provided for task")
+			continue
+		}
+		marshalled, err := json.Marshal(innerPayload)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal task %s payload: %w", label, err)
+		}
+		if labelID, err := strconv.ParseInt(label, 10, 64); err == nil {
+			taskLabels = append(taskLabels, labelID)
+		}
+		taskData = append(taskData, socket.TaskData{
+			FailureCount: &zero,
+			Label:        label,
+			Payload:      string(marshalled),
+			QueueName:    queueName,
+			TaskID:       c.getTaskID(),
+		})
+	}
+	if len(taskData) == 0 {
+		return &table.LSTable{}, nil
+	}
+	payload, err := json.Marshal(&socket.TaskPayload{
+		EpochId:   methods.GenerateEpochID(),
+		Format:    "flatbuffer",
+		Tasks:     taskData,
+		VersionId: nativeMailboxLSVersion,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal native task payload: %w", err)
+	}
+	requestID := uint16(c.nativeMailbox.requestID.Add(1)%65535 + 1)
+	frame, err := tc.socket.DoOneOffStream(ctx, dgw.MarshalLightspeedTaskRequest(requestID, dgw.LightspeedRequestTypeTask, tc.userID, "", taskLabels, payload), false)
+	if err != nil {
+		return nil, err
+	}
+	respPayload, ok := parseNativeMailboxPayload(frame)
+	if !ok {
+		return nil, errors.New("invalid native task response")
+	}
+	if len(respPayload) == 0 {
+		return &table.LSTable{}, nil
+	}
+	program, err := datascript.Parse(respPayload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse native task response: %w", err)
+	}
+	tbl, rows := program.Table()
+	if len(program.Unknown) > 0 || len(program.Unresolved) > 0 {
+		zerolog.Ctx(ctx).Warn().
+			Ints64("task_labels", taskLabels).
+			Ints64("procedures", program.Procedures).
+			Ints64("unknown", program.Unknown).
+			Ints64("unresolved", program.Unresolved).
+			Int("rows", rows).
+			Msg("Native task response had unmapped or unresolved procedures")
+	}
+	return tbl, nil
+}
+
+func (c *Client) executeNativeStatelessTask(ctx context.Context, tc *nativeTaskConn, task socket.Task) error {
+	innerPayload, queueName := task.Create()
+	label := task.GetLabel()
+	if queueName != "" {
+		return fmt.Errorf("tried to execute stateful task %s as stateless", label)
+	}
+	innerPayloadMarshalled, err := json.Marshal(innerPayload)
+	if err != nil {
+		return fmt.Errorf("failed to marshal inner task %s payload: %w", label, err)
+	}
+	outerPayloadMarshalled, err := json.Marshal(socket.StatelessTaskData{
+		Label:   label,
+		Payload: string(innerPayloadMarshalled),
+		Version: nativeMailboxLSVersion,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to marshal outer task %s payload: %w", label, err)
+	}
+	var taskLabels []int64
+	if labelID, err := strconv.ParseInt(label, 10, 64); err == nil {
+		taskLabels = []int64{labelID}
+	}
+	requestID := uint16(c.nativeMailbox.requestID.Add(1)%65535 + 1)
+	_, err = tc.socket.DoOneOffStream(ctx, dgw.MarshalLightspeedTaskRequest(requestID, dgw.LightspeedRequestTypeStateless, tc.userID, "", taskLabels, outerPayloadMarshalled), true)
+	return err
+}
+
+func parseNativeMailboxPayload(frame []byte) (payload []byte, ok bool) {
 	defer func() {
 		if recover() != nil {
-			resp, ok = nil, false
+			payload, ok = nil, false
 		}
 	}()
 	if len(frame) < 8 {
 		return nil, false
 	}
-	return lightspeed.GetRootAsResponse(frame, 0), true
+	return lightspeed.GetRootAsResponse(frame, 0).PayloadBytes(), true
 }

@@ -6,38 +6,38 @@ import (
 )
 
 type LSTaskExists struct {
-	TaskId int64 `index:"0" json:",omitempty"`
+	TaskId int64 `index:"0" dsindex:"0" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
 
 type LSRemoveTask struct {
-	TaskId int64 `index:"0" json:",omitempty"`
+	TaskId int64 `index:"0" dsindex:"0" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
 
 type LSUpdateTaskQueueName struct {
-	QueueNameTaskId string `index:"0" json:",omitempty"`
-	QueueName       string `index:"1" json:",omitempty"`
+	QueueNameTaskId string `index:"0" dsindex:"0" json:",omitempty"`
+	QueueName       string `index:"1" dsindex:"1" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
 
 type LSUpdateTaskValue struct {
-	QueueNameTaskId string `index:"0" json:",omitempty"`
+	QueueNameTaskId string `index:"0" dsindex:"0" json:",omitempty"`
 	/*
 		b.taskValue.split(a[1]).join(a[2]) // b = curr obj value
 	*/
-	TaskValue1 string `index:"1" json:",omitempty"`
-	TaskValue2 string `index:"2" json:",omitempty"`
+	TaskValue1 string `index:"1" dsindex:"1" json:",omitempty"`
+	TaskValue2 string `index:"2" dsindex:"2" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
 
 type LSMailboxTaskCompletionApiOnTaskCompletion struct {
-	TaskId  int64 `index:"0" json:",omitempty"`
-	Success bool  `index:"1" json:",omitempty"`
+	TaskId  int64 `index:"0" dsindex:"0" json:",omitempty"`
+	Success bool  `index:"1" dsindex:"1" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }

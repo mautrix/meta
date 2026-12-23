@@ -332,8 +332,8 @@ type LSUpdateOptimisticContextThreadKeys struct {
 }
 
 type LSReplaceOptimisticThread struct {
-	ThreadKey1 int64 `index:"0" json:",omitempty"`
-	ThreadKey2 int64 `index:"1" json:",omitempty"`
+	ThreadKey1 int64 `index:"0" dsindex:"0" json:",omitempty"`
+	ThreadKey2 int64 `index:"1" dsindex:"1" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }

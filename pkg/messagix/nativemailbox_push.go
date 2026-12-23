@@ -66,11 +66,11 @@ func hasAdminMessage(tbl *table.LSTable) bool {
 }
 
 func (c *Client) handleNativeMailboxFrame(ctx context.Context, syncGroup int64, frame []byte) (*nativeMailboxPush, error) {
-	resp, ok := parseNativeMailboxResponse(frame)
+	payload, ok := parseNativeMailboxPayload(frame)
 	if !ok {
 		return nil, errors.New("invalid native mailbox response")
 	}
-	return c.handleNativeMailboxPayload(ctx, syncGroup, resp.PayloadBytes())
+	return c.handleNativeMailboxPayload(ctx, syncGroup, payload)
 }
 
 func (c *Client) handleNativeMailboxPayload(ctx context.Context, syncGroup int64, payload []byte) (*nativeMailboxPush, error) {

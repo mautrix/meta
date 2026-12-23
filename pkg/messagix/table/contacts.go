@@ -210,11 +210,11 @@ type LSUpsertCommunityMemberRanges struct {
 }
 
 type LSResetUserBlockStatus struct {
-	ContactID                   int64  `index:"0" json:",omitempty"`
-	UserBlockAction             int64  `index:"1" json:",omitempty"`
-	Success                     bool   `index:"2" json:",omitempty"`
-	BlockedByViewerStatus       *int64 `index:"3" json:",omitempty"`
-	FbUnblockedSinceTimestampMs int64  `index:"4" json:",omitempty"`
+	ContactID                   int64  `index:"0" dsindex:"0" json:",omitempty"`
+	UserBlockAction             int64  `index:"1" dsindex:"1" json:",omitempty"`
+	Success                     bool   `index:"2" dsindex:"2" json:",omitempty"`
+	BlockedByViewerStatus       *int64 `index:"3" dsindex:"3" json:",omitempty"`
+	FbUnblockedSinceTimestampMs int64  `index:"4" dsindex:"4" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
