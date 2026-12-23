@@ -52,7 +52,8 @@ func makeMessengerLiteEndpoints(host string, graph string, doubleSlash bool) map
 	endpoints["session_for_app"] = fmt.Sprintf("https://%s/auth/create_session_for_app", graph)
 	endpoints["expire_session"] = fmt.Sprintf("https://%s/auth/expire_session", graph)
 	endpoints["v2.10"] = "https://graph.facebook.com/v2.10"
-	endpoints["cat"] = "https://web.facebook.com/messaging/lightspeed/cat"
+	endpoints["mobile_base_url"] = "https://mobile.facebook.com"
+	endpoints["cat"] = "https://mobile.facebook.com/messaging/lightspeed/cat"
 	endpoints["icdc_register"] = "https://v.whatsapp.net/v2/fb_register_v2"
 
 	return endpoints

@@ -62,7 +62,10 @@ type Client struct {
 	endpoints  map[string]string
 	nextTaskID atomic.Int64
 
+	catLock                sync.RWMutex
+	nativeCAT              types.CryptoAuthToken
 	catRefreshLock         sync.Mutex
+	lastCATRefresh         time.Time
 	unnecessaryCATRequests int
 
 	receiverFetch        receiverFetchState
