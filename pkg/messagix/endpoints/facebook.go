@@ -48,6 +48,7 @@ func makeMessengerLiteEndpoints(host string, graph string, doubleSlash bool) map
 	}
 	endpoints := makeFacebookEndpoints(host)
 	endpoints["graph_graphql"] = fmt.Sprintf("https://%s/graphql", graph)
+	endpoints["native_graphql"] = fmt.Sprintf("https://graph.%s/graphql", host)
 	endpoints["pwd_key"] = fmt.Sprintf("https://%s%spwd_key_fetch", graph, slash)
 	endpoints["session_for_app"] = fmt.Sprintf("https://%s/auth/create_session_for_app", graph)
 	endpoints["expire_session"] = fmt.Sprintf("https://%s/auth/expire_session", graph)
