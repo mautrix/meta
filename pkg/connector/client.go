@@ -551,11 +551,15 @@ func (m *MetaClient) tryConnectE2EE(fromConnectFailure bool) {
 		} else {
 			m.UserLogin.Log.Err(err).Msg("Failed to connect to e2ee")
 		}
-		if errors.Is(err, messagix.ErrICDCUnauthorized) || errors.Is(err, messagix.ErrICDCInvalidCAT) || errors.Is(err, httpclient.ErrTokenInvalidated) {
+		if errors.Is(err, messagix.ErrICDCUnauthorized) {
 			if !m.permanentErrored.Load() && m.canReconnect() {
 				m.UserLogin.Log.Debug().Msg("Doing full reconnect after e2ee device registration was unauthorized")
 				go m.FullReconnect()
 			}
+			return
+		} else if (errors.Is(err, messagix.ErrICDCInvalidCAT) || errors.Is(err, httpclient.ErrTokenInvalidated)) && !m.permanentErrored.Load() && m.canReconnect() {
+			m.UserLogin.Log.Debug().Msg("Doing full reconnect after e2ee CAT error")
+			go m.FullReconnect()
 			return
 		}
 		m.scheduleE2EEReconnect()
