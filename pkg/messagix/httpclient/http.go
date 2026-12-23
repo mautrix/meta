@@ -466,6 +466,38 @@ func (c *HTTPClient) instagramNativeAccountError(status int, headers http.Header
 	return nil
 }
 
+// metaSites are the domains whose hosts share one session cookie.
+var metaSites = []string{
+	"facebook.com",
+	"messenger.com",
+	"instagram.com",
+	"facebookwkhpilnemxj7asaniu7vnjjbiltxjqhye3mhbshg7kx5tfyd.onion",
+	"facebookcooa4ldbat4g7iacswl3p2zrf5nuylvnhxn6kqolvojixwid.onion",
+}
+
+func metaSite(host string) string {
+	for _, site := range metaSites {
+		if host == site || strings.HasSuffix(host, "."+site) {
+			return site
+		}
+	}
+	return ""
+}
+
+// net/http drops the cookie header on redirects to another host, like the regional
+// www.facebook.com -> web.facebook.com redirect, which then lands on /login.php.
+func restoreCookieHeader(req *http.Request, via []*http.Request) {
+	if len(via) == 0 || req.URL.Scheme != "https" || req.Header.Get("Cookie") != "" {
+		return
+	}
+	cookie := via[0].Header.Get("Cookie")
+	site := metaSite(via[0].URL.Hostname())
+	if cookie == "" || site == "" || metaSite(req.URL.Hostname()) != site {
+		return
+	}
+	req.Header.Set("Cookie", cookie)
+}
+
 func accountVerificationPath(path string) (challenge, checkpoint bool) {
 	path = "/" + strings.Trim(path, "/") + "/"
 	challenge = strings.Contains(path, "/challenge/") ||
@@ -492,6 +524,7 @@ func (c *HTTPClient) checkHTTPRedirect(req *http.Request, via []*http.Request) e
 	if len(via) > 5 {
 		return ErrTooManyRedirects
 	}
+	restoreCookieHeader(req, via)
 	challengeRedirect, checkpointRedirect := accountVerificationPath(req.URL.Path)
 	if !strings.HasSuffix(req.URL.Hostname(), "fbcdn.net") && !strings.HasSuffix(req.URL.Hostname(), "facebookcooa4ldbat4g7iacswl3p2zrf5nuylvnhxn6kqolvojixwid.onion") {
 		logEvent := c.log.Warn()
