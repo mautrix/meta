@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exhttp"
 	"go.mau.fi/util/exsync"
@@ -24,6 +26,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
 var ErrClientIsNil = whatsmeow.ErrClientIsNil
@@ -72,6 +75,7 @@ type Client struct {
 	mailboxResnapshot    mailboxResnapshotState
 	nativeMailbox        nativeMailboxState
 	nativeMailboxEnabled bool
+	nativeSocket         atomic.Pointer[dgw.Socket]
 
 	stopCurrentConnections atomic.Pointer[context.CancelFunc]
 	connectionLoopStopped  *exsync.Event
@@ -133,6 +137,17 @@ func (c *Client) GetHTTP() *httpclient.HTTPClient {
 	return c.http
 }
 
+func (c *Client) UseNativeTransport() bool {
+	return c.useNativeE2EE() && c.nativeMailboxEnabled
+}
+
+func (c *Client) GetMessengerNativeSession() *types.NativeSession {
+	if !c.UseNativeTransport() {
+		return nil
+	}
+	return c.MessengerLite.GetNativeSession()
+}
+
 func (c *Client) GetSecureHistoryClient() *securehistory.Client {
 	return &securehistory.Client{
 		HTTP:           c.http,
@@ -152,7 +167,7 @@ type dumpedState struct {
 }
 
 func (c *Client) DumpState() (json.RawMessage, error) {
-	if c == nil || c.configs == nil || c.syncManager == nil || c.socket == nil || !c.socketWasSynced.Load() {
+	if c == nil || c.UseNativeTransport() || c.configs == nil || c.syncManager == nil || c.socket == nil || !c.socketWasSynced.Load() {
 		return nil, nil
 	}
 	return json.Marshal(&dumpedState{
@@ -200,9 +215,52 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	return nil
 }
 
+func (c *Client) loadNativeAccount(ctx context.Context) (types.UserInfo, *table.LSTable, error) {
+	session := c.GetMessengerNativeSession()
+	if session == nil {
+		return nil, nil, httpclient.ErrTokenInvalidated
+	}
+	headers := http.Header{
+		"Authorization": {"OAuth " + session.AccessToken},
+		"User-Agent":    {useragent.MessengerLiteAndroidUserAgent},
+	}
+	resp, body, err := c.http.MakeNativeRequest(ctx, c.GetEndpoint("graph_me"), http.MethodGet, headers, nil, types.NONE)
+	if resp != nil {
+		if graphErr := httpclient.ParseNativeGraphError(resp.StatusCode, body); graphErr != nil {
+			return nil, nil, graphErr
+		}
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load native account: %w", err)
+	}
+	var account struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err = json.Unmarshal(body, &account); err != nil {
+		return nil, nil, fmt.Errorf("failed to parse native account response: %w", err)
+	} else if account.ID == "" || account.ID == "0" {
+		return nil, nil, httpclient.ErrUserIDIsZero
+	}
+	cfg := c.configs.BrowserConfigTable
+	cfg.CurrentUserInitialData.AccountID = account.ID
+	cfg.CurrentUserInitialData.UserID = account.ID
+	cfg.CurrentUserInitialData.Name = account.Name
+	cfg.CurrentUserInitialData.AppID = useragent.MessengerLiteAndroidAppID
+	if cfg.MessengerWebInitData.SessionID == "" && session.DeviceID != uuid.Nil {
+		cfg.MessengerWebInitData.SessionID = session.DeviceID.String()
+	}
+	c.socket.UserID = account.ID
+	c.syncManager = c.newSyncManager()
+	c.lastReload = time.Now()
+	return &cfg.CurrentUserInitialData, nil, nil
+}
+
 func (c *Client) LoadMessagesPage(ctx context.Context) (types.UserInfo, *table.LSTable, error) {
 	if c == nil {
 		return nil, nil, ErrClientIsNil
+	} else if c.UseNativeTransport() {
+		return c.loadNativeAccount(ctx)
 	} else if !c.cookies.IsLoggedIn() {
 		return nil, nil, httpclient.ErrTokenInvalidated
 	}
@@ -278,6 +336,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		return fmt.Errorf("messagix-client: not yet authenticated, cannot connect")
 	} else if c.socket.UserID == "0" || c.socket.UserID == "" {
 		return fmt.Errorf("messagix-client: socket not configured with user ID")
+	}
+	if c.UseNativeTransport() {
+		return c.connectNative(ctx)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	oldCancel := c.stopCurrentConnections.Swap(&cancel)
@@ -367,6 +428,9 @@ func (c *Client) Disconnect() {
 		(*fn)()
 	}
 	c.mailboxResnapshot.stop()
+	if ns := c.nativeSocket.Load(); ns != nil {
+		ns.Disconnect()
+	}
 	c.socket.Disconnect()
 	if !c.connectionLoopStopped.WaitTimeout(5 * time.Second) {
 		c.Logger.Warn().Msg("Connection loop didn't stop in time")
@@ -374,7 +438,14 @@ func (c *Client) Disconnect() {
 }
 
 func (c *Client) IsConnected() bool {
-	return c != nil && c.socket.IsConnected()
+	if c == nil {
+		return false
+	}
+	if c.UseNativeTransport() {
+		ns := c.nativeSocket.Load()
+		return ns != nil && ns.IsConnected()
+	}
+	return c.socket.IsConnected()
 }
 
 func (c *Client) GetEndpoint(name string) string {
@@ -431,12 +502,41 @@ func (c *Client) ForceReconnect() {
 	if c == nil {
 		return
 	}
+	if ns := c.nativeSocket.Load(); ns != nil {
+		ns.ForceReconnect()
+		return
+	}
 	c.socket.ForceReconnect()
+}
+
+func (c *Client) FetchInitialThreads(ctx context.Context, syncGroup int64) (*table.LSTable, error) {
+	if c == nil {
+		return nil, ErrClientIsNil
+	}
+	tbl, err := c.ExecuteTasks(ctx, &socket.FetchThreadsTask{
+		IsAfter:                    0,
+		ParentThreadKey:            0,
+		ReferenceThreadKey:         0,
+		ReferenceActivityTimestamp: 9999999999999,
+		AdditionalPagesToFetch:     0,
+		Cursor:                     c.GetCursor(syncGroup),
+		SyncGroup:                  int(syncGroup),
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.PostHandlePublishResponse(tbl)
+	if c.UseNativeTransport() && tbl != nil {
+		tbl.LSUpsertSyncGroupThreadsRange = nil
+	}
+	return tbl, nil
 }
 
 func (c *Client) FetchMoreThreads(ctx context.Context, syncGroup int64) (*socket.KeyStoreData, *table.LSTable, error) {
 	if c == nil {
 		return nil, nil, ErrClientIsNil
+	} else if c.syncManager == nil {
+		return nil, nil, nil
 	}
 	keyStore := c.syncManager.getSyncGroupKeyStore(syncGroup)
 	zerolog.Ctx(ctx).Debug().Any("key_store", keyStore).Msg("Current key store for thread sync")
@@ -444,32 +544,22 @@ func (c *Client) FetchMoreThreads(ctx context.Context, syncGroup int64) (*socket
 		return nil, nil, nil // No more threads
 	}
 
-	tskm := c.newTaskManager()
-	tskm.AddNewTask(&socket.FetchThreadsTask{
+	tbl, err := c.ExecuteTasks(ctx, &socket.FetchThreadsTask{
 		IsAfter:                    0,
 		ParentThreadKey:            keyStore.ParentThreadKey,
 		ReferenceThreadKey:         keyStore.MinThreadKey,
 		ReferenceActivityTimestamp: keyStore.MinLastActivityTimestampMs,
 		AdditionalPagesToFetch:     0,
-		Cursor:                     c.syncManager.GetCursor(syncGroup),
+		Cursor:                     c.GetCursor(syncGroup),
 		SyncGroup:                  int(syncGroup),
 	})
-
-	payload, err := tskm.FinalizePayload()
 	if err != nil {
 		return nil, nil, err
-	}
-
-	resp, err := c.makeLSRequest(ctx, payload, 3)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	tbl, err := resp.Parse(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 	c.PostHandlePublishResponse(tbl)
+	if c.UseNativeTransport() && tbl != nil {
+		tbl.LSUpsertSyncGroupThreadsRange = nil
+	}
 
-	return keyStore, tbl, nil
+	return c.syncManager.getSyncGroupKeyStore(syncGroup), tbl, nil
 }

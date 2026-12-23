@@ -71,6 +71,7 @@ var procedures = map[int64]procedure{
 	8847407525884962299: {"LSUpsertFolder", "LsssllllSI"},
 	7013937780402676578: {"LSUpsertMessage", "ssILILLlSSLlsIIIsILIIIIlsssssiiisslslsliissssilssiiiIissiILLssIisssIsslillliiIlililIlIssiiIIsssIslIssssIslllissiii"},
 	4772419172153834837: {"LSUpsertReaction", "LLSLSIilisl"},
+	1681164110936102919: {"LSUpsertSyncGroupThreadsRange", "ILLIIL"},
 	5006117592868225937: {"LSVerifyAndUpsertThreadQueueSequenceID", "LLI"},
 	50738335840710900:   {"LSVerifyContactRowExists", "LISsSssssIsislsslLLIDiIllIIILIDsIIIsiilillssssiIiIIsIlsssssiIIIlsIIssliIsldisslslssssliis"},
 	2520005080074779354: {"LSVerifyContactRowExists", "LISsSssssIsislsslLLIDiIllIIILIDsIIIsiilillssssiIiIIsIlsssssiIIIlsIIssliIsldisslslssssliis"},
@@ -84,6 +85,8 @@ var procedures = map[int64]procedure{
 // upsertSequenceID is upsertSequenceId(last_applied_mailbox_sequence_id, ...), the native
 // counterpart of web's LSUpsertSequenceId. Its first argument is the shared mailbox sequence ID.
 const upsertSequenceID = 6334942944517215230
+
+const ClearSyncGroupThreadRangeLoadingState int64 = 6119241180394171976
 
 var sequenceProcedure = procedure{params: "Lli"}
 
@@ -101,8 +104,10 @@ var ignoredProcedures = map[int64]string{
 	4382383019900726566: "blobAttachmentNativeCallback",
 	4143676051545072652: "checkAuthoritativeMessageExists",
 	5242507186587984485: "clearMappingTableForSyncGroup",
+	8313454322887712689: "clearInboxThreadRangeLoadingState",
 	1472993721249932227: "clearPendingSenderEncryptedDeltas",
 	7065447627657592675: "clearPinnedMessages",
+	6119241180394171976: "clearSyncGroupThreadRangeLoadingState",
 	2474792486067453424: "countRecentAttachmentsWithFbid",
 	3511028596299180620: "deleteEditMessageHistory",
 	488885118981581764:  "deletePollAttachment",
@@ -160,9 +165,9 @@ var ignoredProcedures = map[int64]string{
 	7090994811038369675: "upsertMagicWords",
 	6682154511839057487: "upsertPushNotification",
 	7308230906304254917: "upsertReactionV2",
-	1681164110936102919: "upsertSyncGroupThreadsRange",
 	7459024427168903235: "upsertTheme",
 	2889308142080977499: "upsertThreadsRange",
 	3945771238641231375: "verifyContactParticipantExist",
+	2853227606072739966: "verifyOccamThreadsIntegrity",
 	4946207390577242330: "writeThreadCapabilities",
 }

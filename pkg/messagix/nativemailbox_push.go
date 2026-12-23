@@ -3,6 +3,7 @@ package messagix
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/rs/zerolog"
 
@@ -12,8 +13,9 @@ import (
 
 type nativeMailboxPush struct {
 	*datascript.Program
-	covered    bool
-	syncFailed bool
+	covered        bool
+	syncFailed     bool
+	hasThreadRange bool
 }
 
 // dropped reports whether the push changed something the bridge didn't apply.
@@ -90,6 +92,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, syncGroup int64
 	}
 	complete := push.Complete()
 	push.syncFailed = len(tbl.LSHandleSyncFailure) > 0
+	push.hasThreadRange = complete && len(tbl.LSUpsertSyncGroupThreadsRange) > 0
 	push.covered = complete && !hasAdminMessage(tbl)
 	if syncGroup == nativeMailboxSyncGroup {
 		c.nativeMailbox.notePush(push)
@@ -111,6 +114,16 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, syncGroup int64
 		Ints64("unknown", push.Unknown).
 		Bool("covered", push.covered).
 		Msg("Received native mailbox push")
+	if complete && c.UseNativeTransport() && c.syncManager != nil {
+		if len(tbl.LSUpsertSyncGroupThreadsRange) > 0 {
+			if err := c.syncManager.updateThreadRanges(tbl.LSUpsertSyncGroupThreadsRange); err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).Int64("database_id", syncGroup).Msg("Failed to update thread ranges from native mailbox push")
+			}
+			tbl.LSUpsertSyncGroupThreadsRange = nil
+		} else if slices.Contains(push.Procedures, datascript.ClearSyncGroupThreadRangeLoadingState) {
+			c.syncManager.markThreadRangeUpdated(syncGroup)
+		}
+	}
 	if complete && rows > 0 {
 		c.HandleEvent(ctx, tbl)
 	}

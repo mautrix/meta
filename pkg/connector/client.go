@@ -280,28 +280,30 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 			zerolog.Ctx(ctx).Err(ctx.Err()).Msg("Connection cancelled during sleep")
 			return
 		}
-	} else if state, lastUsed, err := m.Main.DB.GetReconnectionState(ctx, m.UserLogin.ID); err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to get reconnection state")
-	} else if state != nil {
-		if !m.Main.Config.CacheConnectionState {
-			zerolog.Ctx(ctx).Debug().Msg("Not using saved reconnection state as it's disabled in the config")
-		} else if err = cli.LoadState(state); errors.Is(err, messagix.ErrCachedStateWithoutOpenWrite) {
-			zerolog.Ctx(ctx).Debug().
-				Time("last_used", lastUsed).
-				Msg("Not using saved reconnection state as it has open write disabled")
-		} else if err != nil {
-			zerolog.Ctx(ctx).Err(err).
-				Time("last_used", lastUsed).
-				Msg("Failed to load reconnection state")
+	} else if !cli.UseNativeTransport() {
+		if state, lastUsed, err := m.Main.DB.GetReconnectionState(ctx, m.UserLogin.ID); err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to get reconnection state")
+		} else if state != nil {
+			if !m.Main.Config.CacheConnectionState {
+				zerolog.Ctx(ctx).Debug().Msg("Not using saved reconnection state as it's disabled in the config")
+			} else if err = cli.LoadState(state); errors.Is(err, messagix.ErrCachedStateWithoutOpenWrite) {
+				zerolog.Ctx(ctx).Debug().
+					Time("last_used", lastUsed).
+					Msg("Not using saved reconnection state as it has open write disabled")
+			} else if err != nil {
+				zerolog.Ctx(ctx).Err(err).
+					Time("last_used", lastUsed).
+					Msg("Failed to load reconnection state")
+			} else {
+				zerolog.Ctx(ctx).Debug().
+					Time("last_used", lastUsed).
+					Msg("Reconnecting with cached state")
+				m.connectWithCache(ctx)
+				return
+			}
 		} else {
-			zerolog.Ctx(ctx).Debug().
-				Time("last_used", lastUsed).
-				Msg("Reconnecting with cached state")
-			m.connectWithCache(ctx)
-			return
+			zerolog.Ctx(ctx).Debug().Msg("No saved reconnection state")
 		}
-	} else {
-		zerolog.Ctx(ctx).Debug().Msg("No saved reconnection state")
 	}
 	if !cli.GetHTTP().UpdateProxy(retryCtx, "connect") {
 		if retryCtx.Err() != nil {
@@ -339,6 +341,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 			m.cookieLock.Lock()
 			m.Client = nil
 			m.LoginMeta.Cookies = nil
+			m.LoginMeta.NativeSession = nil
 			err = m.UserLogin.Save(ctx)
 			m.cookieLock.Unlock()
 			if err != nil {
@@ -451,6 +454,9 @@ func (m *MetaClient) connectWithTable(ctx context.Context, initialTable *table.L
 	m.UserLogin.RemoteProfile.Avatar = m.Ghost.AvatarMXC
 
 	m.initialTable.Store(initialTable)
+	if initialTable == nil && m.Client.UseNativeTransport() {
+		m.initialTableHandled.Store(true)
+	}
 
 	cli := m.Client
 	if cli == nil {
@@ -902,6 +908,7 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 	m.waState = status.BridgeState{}
 	m.cookieLock.Lock()
 	m.LoginMeta.Cookies = nil
+	m.LoginMeta.NativeSession = nil
 	m.cookieLock.Unlock()
 	m.lastFullReconnect = time.Time{}
 }

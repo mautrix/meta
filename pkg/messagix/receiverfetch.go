@@ -361,11 +361,18 @@ func (c *Client) FetchReceiverFetchMedia(ctx context.Context, receiverFetchID st
 	if err != nil {
 		return nil, err
 	}
-	_, response, err := c.http.MakeRequest(ctx, "https://meta-ohttp-relay-prod.fastly-edge.com/", http.MethodPost, http.Header{
+	relayHeaders := http.Header{
 		"Content-Type": {"message/ohttp-req"},
-		"User-Agent":   {useragent.UserAgent},
-		"Origin":       {c.GetEndpoint("base_url")},
-	}, encapsulated, types.NONE)
+	}
+	makeReq := c.http.MakeRequest
+	if c.UseNativeTransport() {
+		relayHeaders.Set("User-Agent", useragent.MessengerLiteAndroidUserAgent)
+		makeReq = c.http.MakeNativeRequest
+	} else {
+		relayHeaders.Set("User-Agent", useragent.UserAgent)
+		relayHeaders.Set("Origin", c.GetEndpoint("base_url"))
+	}
+	_, response, err := makeReq(ctx, "https://meta-ohttp-relay-prod.fastly-edge.com/", http.MethodPost, relayHeaders, encapsulated, types.NONE)
 	if err != nil {
 		return nil, err
 	}

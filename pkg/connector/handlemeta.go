@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/ptr"
@@ -146,7 +145,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			m.sendBridgeState(m.metaState)
 		}
 	case *messagix.PermanentErrorEvent:
-		if websocket.CloseStatus(evt.Err) == dgw.CloseStatusUnauthorized {
+		if dgw.IsUnauthorized(evt.Err) {
 			if m.canReconnect() {
 				log.Debug().Err(evt.Err).Msg("Doing full reconnect after socket was closed as unauthorized")
 				go m.FullReconnect()
