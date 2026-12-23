@@ -1012,7 +1012,7 @@ func (m *MetaClient) handleMailboxSnapshot(ctx context.Context, evt *messagix.Ma
 		} else if msg.IsUnsent {
 			tbl.LSDeleteMessage = append(tbl.LSDeleteMessage, &table.LSDeleteMessage{ThreadKey: msg.ThreadKey, MessageId: msg.MessageId})
 			continue
-		} else if msg.EditCount > int64(part.EditCount) {
+		} else if msg.EditCount > max(int64(part.EditCount), part.Metadata.(*metaid.MessageMetadata).EditCount) {
 			tbl.LSEditMessage = append(tbl.LSEditMessage, &table.LSEditMessage{MessageID: msg.MessageId, Text: msg.Text, EditCount: msg.EditCount})
 		}
 		if len(reactions[msg.MessageId]) == 0 {
