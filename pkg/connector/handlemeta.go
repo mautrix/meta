@@ -11,8 +11,10 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/ptr"
+	"go.mau.fi/util/variationselector"
 	"golang.org/x/exp/maps"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -91,6 +93,8 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		m.parseAndQueueTable(ctx, evt, false)
 	case *messagix.CookiesUpdatedEvent:
 		m.saveCookies(context.WithoutCancel(ctx))
+	case *messagix.MailboxSnapshotEvent:
+		m.handleMailboxSnapshot(ctx, evt)
 	case *messagix.NativeMailboxCursorEvent:
 		m.nativeMailboxCursor.Store(evt)
 		if evt.Cursor == "" {
@@ -989,6 +993,62 @@ func (m *MetaClient) handleEdit(ctx context.Context, edit *table.LSEditMessage, 
 				return
 			}
 		}
+	}
+}
+
+func (m *MetaClient) handleMailboxSnapshot(ctx context.Context, evt *messagix.MailboxSnapshotEvent) {
+	reactions := make(map[string][]*table.LSUpsertReaction, len(evt.Messages))
+	for _, reaction := range evt.Reactions {
+		reactions[reaction.MessageId] = append(reactions[reaction.MessageId], reaction)
+	}
+	tbl := &table.LSTable{}
+	for _, msg := range evt.Messages {
+		part, err := m.Main.Bridge.DB.Message.GetFirstPartByID(ctx, m.UserLogin.ID, metaid.MakeFBMessageID(msg.MessageId))
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Str("message_id", msg.MessageId).Msg("Failed to get snapshot message from database")
+			continue
+		} else if part == nil {
+			continue
+		} else if msg.IsUnsent {
+			tbl.LSDeleteMessage = append(tbl.LSDeleteMessage, &table.LSDeleteMessage{ThreadKey: msg.ThreadKey, MessageId: msg.MessageId})
+			continue
+		} else if msg.EditCount > int64(part.EditCount) {
+			tbl.LSEditMessage = append(tbl.LSEditMessage, &table.LSEditMessage{MessageID: msg.MessageId, Text: msg.Text, EditCount: msg.EditCount})
+		}
+		existing, err := m.Main.Bridge.DB.Reaction.GetAllToMessage(ctx, part.Room.Receiver, part.ID)
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Str("message_id", msg.MessageId).Msg("Failed to get snapshot message reactions from database")
+			continue
+		}
+		current := make(map[networkid.UserID]struct{}, len(reactions[msg.MessageId]))
+		for _, reaction := range reactions[msg.MessageId] {
+			sender := metaid.MakeUserID(reaction.ActorId)
+			current[sender] = struct{}{}
+			if !slices.ContainsFunc(existing, func(dbReaction *database.Reaction) bool {
+				return dbReaction.SenderID == sender && variationselector.Remove(dbReaction.Emoji) == variationselector.Remove(reaction.Reaction)
+			}) {
+				tbl.LSUpsertReaction = append(tbl.LSUpsertReaction, reaction)
+			}
+		}
+		for _, dbReaction := range existing {
+			if _, ok := current[dbReaction.SenderID]; !ok && dbReaction.Timestamp.Before(evt.FetchedAt) {
+				current[dbReaction.SenderID] = struct{}{}
+				tbl.LSDeleteReaction = append(tbl.LSDeleteReaction, &table.LSDeleteReaction{
+					ThreadKey: msg.ThreadKey,
+					MessageId: msg.MessageId,
+					ActorId:   metaid.ParseUserID(dbReaction.SenderID),
+				})
+			}
+		}
+	}
+	if len(tbl.NonNilFields()) > 0 {
+		zerolog.Ctx(ctx).Debug().
+			Int("edits", len(tbl.LSEditMessage)).
+			Int("unsends", len(tbl.LSDeleteMessage)).
+			Int("reactions", len(tbl.LSUpsertReaction)).
+			Int("reaction_removals", len(tbl.LSDeleteReaction)).
+			Msg("Applying message changes from mailbox snapshot")
+		m.parseAndQueueTable(ctx, tbl, false)
 	}
 }
 
