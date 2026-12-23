@@ -233,7 +233,10 @@ func (c *HTTPClient) makeNativeGraphQLRequest(ctx context.Context, name string, 
 		ServerTimestamps:     "true",
 		Locale:               "en_US",
 		FbAPICallerClass:     cmp.Or(graphQLDoc.CallerClass, "graphservice"),
+		FbAPIClientContext:   `{"is_background":false}`,
+		FbAPIAnalyticsTags:   `["GraphServices"]`,
 		FbAPIReqFriendlyName: graphQLDoc.FriendlyName,
+		ClientTraceID:        uuid.NewString(),
 		Variables:            string(vBytes),
 		DocID:                graphQLDoc.DocID,
 	}
@@ -253,6 +256,22 @@ func (c *HTTPClient) makeNativeGraphQLRequest(ctx context.Context, name string, 
 	headers.Set("x-fb-friendly-name", graphQLDoc.FriendlyName)
 	headers.Set("x-fb-http-engine", "Tigon/Liger")
 	headers.Set("x-graphql-client-library", "graphservice")
+	headers.Set("x-fb-client-ip", "True")
+	headers.Set("x-fb-server-cluster", "True")
+	headers.Set("x-fb-connection-type", "WIFI")
+	headers.Set("x-tigon-is-retry", "False")
+	if analyticsTags, err := MakeRequestAnalyticsHeader(cmp.Or(session.AppID, useragent.MessengerLiteAndroidAppID)); err == nil {
+		headers.Set("x-fb-request-analytics-tags", analyticsTags)
+	}
+	if session.DeviceID != uuid.Nil {
+		headers.Set("x-fb-device-id", session.DeviceID.String())
+	}
+	if session.FamilyDeviceID != uuid.Nil {
+		headers.Set("x-fb-family-device-id", session.FamilyDeviceID.String())
+	}
+	if session.MachineID != "" {
+		headers.Set("x-fb-integrity-machine-id", session.MachineID)
+	}
 
 	reqURL := c.parent.GetEndpoint("graph_graphql")
 	var resp *http.Response

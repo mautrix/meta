@@ -1,11 +1,11 @@
 package messagix
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +21,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/endpoints"
+	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -149,11 +150,24 @@ func (c *Client) GetMessengerNativeSession() *types.NativeSession {
 }
 
 func (c *Client) GetSecureHistoryClient() *securehistory.Client {
-	return &securehistory.Client{
+	cli := &securehistory.Client{
 		HTTP:           c.http,
 		RegistrationID: c.configs.BrowserConfigTable.MessengerWebInitData.SessionID,
 		AppID:          c.configs.BrowserConfigTable.CurrentUserInitialData.AppID,
+		Native:         c.UseNativeTransport(),
 	}
+	if session := c.GetMessengerNativeSession(); session != nil {
+		if session.FamilyDeviceID != uuid.Nil {
+			cli.FamilyDeviceID = session.FamilyDeviceID.String()
+		}
+		if cli.RegistrationID == "" && session.DeviceID != uuid.Nil {
+			cli.RegistrationID = session.DeviceID.String()
+		}
+		if cli.AppID == "" {
+			cli.AppID = cmp.Or(session.AppID, useragent.MessengerLiteAndroidAppID)
+		}
+	}
+	return cli
 }
 
 type dumpedState struct {
@@ -220,37 +234,44 @@ func (c *Client) loadNativeAccount(ctx context.Context) (types.UserInfo, *table.
 	if session == nil {
 		return nil, nil, httpclient.ErrTokenInvalidated
 	}
-	headers := http.Header{
-		"Authorization": {"OAuth " + session.AccessToken},
-		"User-Agent":    {useragent.MessengerLiteAndroidUserAgent},
-	}
-	resp, body, err := c.http.MakeNativeRequest(ctx, c.GetEndpoint("graph_me"), http.MethodGet, headers, nil, types.NONE)
-	if resp != nil {
-		if graphErr := httpclient.ParseNativeGraphError(resp.StatusCode, body); graphErr != nil {
-			return nil, nil, graphErr
-		}
-	}
+	_, body, err := c.http.MakeGraphQLRequest(ctx, "GetLoggedInUserQuery", map[string]any{
+		"profile_pic_small_size": 105,
+		"fetch_story_holdout":    false,
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load native account: %w", err)
 	}
-	var account struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	if err = json.Unmarshal(body, &account); err != nil {
+	var envelope graphql.Response[*struct {
+		Viewer *struct {
+			Actor *struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"actor"`
+		} `json:"viewer"`
+	}]
+	if err = json.Unmarshal(body, &envelope); err != nil {
 		return nil, nil, fmt.Errorf("failed to parse native account response: %w", err)
-	} else if account.ID == "" || account.ID == "0" {
+	}
+	var actorID, actorName string
+	if envelope.Data != nil && envelope.Data.Viewer != nil && envelope.Data.Viewer.Actor != nil {
+		actorID = envelope.Data.Viewer.Actor.ID
+		actorName = envelope.Data.Viewer.Actor.Name
+	}
+	if actorID == "" || actorID == "0" {
+		if err = envelope.AsError(); err != nil {
+			return nil, nil, fmt.Errorf("failed to load native account: %w", err)
+		}
 		return nil, nil, httpclient.ErrUserIDIsZero
 	}
 	cfg := c.configs.BrowserConfigTable
-	cfg.CurrentUserInitialData.AccountID = account.ID
-	cfg.CurrentUserInitialData.UserID = account.ID
-	cfg.CurrentUserInitialData.Name = account.Name
-	cfg.CurrentUserInitialData.AppID = useragent.MessengerLiteAndroidAppID
+	cfg.CurrentUserInitialData.AccountID = actorID
+	cfg.CurrentUserInitialData.UserID = actorID
+	cfg.CurrentUserInitialData.Name = actorName
+	cfg.CurrentUserInitialData.AppID = cmp.Or(session.AppID, useragent.MessengerLiteAndroidAppID)
 	if cfg.MessengerWebInitData.SessionID == "" && session.DeviceID != uuid.Nil {
 		cfg.MessengerWebInitData.SessionID = session.DeviceID.String()
 	}
-	c.socket.UserID = account.ID
+	c.socket.UserID = actorID
 	c.syncManager = c.newSyncManager()
 	c.lastReload = time.Now()
 	return &cfg.CurrentUserInitialData, nil, nil

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+
+	"github.com/google/uuid"
 )
 
 const RecoveryCodeLength = 40
@@ -130,10 +132,21 @@ func (c *Client) GetVirtualDevice(ctx context.Context, backup *Backup, userID in
 	if err != nil {
 		return nil, err
 	}
-	response, err := request[virtualDeviceResponse](ctx, c.HTTP, "EBAddDeviceGraphQLEBFetchVirtualDeviceInfoQuery", "fetch_virtual_device_info_for_device_addition_v2", map[string]any{
+	queryName := "EBAddDeviceGraphQLEBFetchVirtualDeviceInfoQuery"
+	variables := map[string]any{
 		"request_uuid":      ownerID,
 		"virtual_device_id": base64.StdEncoding.EncodeToString(id),
-	})
+	}
+	if c.Native {
+		queryName = "EBFetchVirtualDeviceInfoForDeviceAdditionV2Query"
+		variables = map[string]any{
+			"input": map[string]any{
+				"request_uuid":      uuid.NewString(),
+				"virtual_device_id": base64.StdEncoding.EncodeToString(id),
+			},
+		}
+	}
+	response, err := request[virtualDeviceResponse](ctx, c.HTTP, queryName, "fetch_virtual_device_info_for_device_addition_v2", variables)
 	if err != nil {
 		return nil, err
 	} else if response == nil || !response.OK || response.Data == nil {
