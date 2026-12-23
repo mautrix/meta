@@ -50,6 +50,8 @@ func (st *mailboxResnapshotState) clearLocked() {
 		st.cancelRun = nil
 	}
 	st.pending = false
+	st.echoCursor = ""
+	st.echoUntil = time.Time{}
 }
 
 func (st *mailboxResnapshotState) stopLocked() {
@@ -158,15 +160,41 @@ func (st *mailboxResnapshotState) expectEcho(cursor string) {
 	st.Lock()
 	defer st.Unlock()
 	st.echoCursor = cursor
-	st.echoUntil = time.Now().Add(mailboxResubscribeEchoWindow)
+	if cursor == "" {
+		st.echoUntil = time.Time{}
+		return
+	}
+	st.echoUntil = time.Now().Add(SyncResponseTimeout + mailboxResubscribeEchoWindow)
+}
+
+func (st *mailboxResnapshotState) advanceEchoCursor(fromCursor, toCursor string) {
+	if fromCursor == "" || toCursor == "" || toCursor == "dummy_cursor" {
+		return
+	}
+	st.Lock()
+	defer st.Unlock()
+	if st.echoCursor == fromCursor {
+		st.echoCursor = toCursor
+		st.echoUntil = time.Now().Add(SyncResponseTimeout + mailboxResubscribeEchoWindow)
+	}
 }
 
 func (st *mailboxResnapshotState) isEcho(tbl *table.LSTable) bool {
 	st.Lock()
 	defer st.Unlock()
-	isEcho := st.echoCursor != "" && tbl.GetLSExecuteFirstBlockForSyncTransactionV4()[0].CurrentCursor == st.echoCursor && time.Now().Before(st.echoUntil)
+	if st.echoCursor == "" {
+		return false
+	}
+	if !time.Now().Before(st.echoUntil) {
+		st.echoCursor = ""
+		return false
+	}
+	blocks := tbl.GetLSExecuteFirstBlockForSyncTransactionV4()
+	if len(blocks) == 0 || blocks[0].CurrentCursor != st.echoCursor {
+		return false
+	}
 	st.echoCursor = ""
-	return isEcho
+	return true
 }
 
 func isSequenceOnlyMailboxTransaction(tbl *table.LSTable) bool {
@@ -311,17 +339,13 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 			tbl.LSExecuteFinallyBlockForSyncTransaction = nil
 			tbl.LSUpsertSyncGroupThreadsRange = nil
 			c.HandleEvent(ctx, tbl)
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			c.mailboxResnapshot.commitActivity(changed)
-		} else {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if runCtx.Err() == nil {
-				c.mailboxResnapshot.expectEcho(cursor)
-			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		c.mailboxResnapshot.commitActivity(changed)
+		if runCtx.Err() == nil {
+			c.mailboxResnapshot.expectEcho(cursor)
 		}
 		snapshotOK = true
 		return nil
@@ -335,6 +359,14 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.running = false
 	if c.mailboxResnapshot.session == session {
 		c.mailboxResnapshot.cancelRun = nil
+	}
+	if sameSession {
+		if err != nil {
+			c.mailboxResnapshot.echoCursor = ""
+			c.mailboxResnapshot.echoUntil = time.Time{}
+		} else if c.mailboxResnapshot.echoCursor != "" {
+			c.mailboxResnapshot.echoUntil = time.Now().Add(mailboxResubscribeEchoWindow)
+		}
 	}
 	c.mailboxResnapshot.last = time.Now()
 	if snapshotOK {
