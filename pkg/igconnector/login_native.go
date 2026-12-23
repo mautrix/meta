@@ -750,7 +750,7 @@ func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[str
 			return nil, err
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, wrapInstagramRespError(err)
-		} else if errors.Is(err, httpclient.ErrRequestFailed) {
+		} else if errors.Is(err, httpclient.ErrRequestFailed) || errors.Is(err, httpclient.ErrResponseReadFailed) {
 			return nil, errCAARequestFailed.WithInternalError(err)
 		}
 		zerolog.Ctx(ctx).Err(err).Msg("Unexpected error during Instagram CAA login flow")
