@@ -756,27 +756,29 @@ func (conn *nativeMailboxConn) sendDelta(ctx context.Context, step *nativeMailbo
 	return step.stream.SendData(ctx, req)
 }
 
-func (conn *nativeMailboxConn) bootstrapGroup(ctx context.Context, s *dgw.Socket, db int64) (cursor string, covered, complete, hasThreadRange bool, err error) {
+func (conn *nativeMailboxConn) bootstrapGroup(ctx context.Context, s *dgw.Socket, db int64) (cursor string, covered, hasThreadRange bool, err error) {
 	syncParams, err := conn.identity.syncParams(db)
 	if err != nil {
-		return "", false, false, false, fmt.Errorf("failed to build native sync params for db %d: %w", db, err)
+		return "", false, false, fmt.Errorf("failed to build native sync params for db %d: %w", db, err)
 	}
 	step := newNativeMailboxStep(fmt.Sprintf("bootstrap-%d", db))
 	if err = conn.open(ctx, s, step, dgw.LightspeedRequestTypeSyncSnapshot, db, nil, &syncParams, nil); err != nil {
-		return "", false, false, false, fmt.Errorf("failed to open native bootstrap stream for db %d: %w", db, err)
+		return "", false, false, fmt.Errorf("failed to open native bootstrap stream for db %d: %w", db, err)
 	}
 	defer step.end(ctx)
 	payload, err := step.wait(ctx)
 	if err != nil {
-		return "", false, false, false, err
+		return "", false, false, err
 	}
 	push, err := conn.c.handleNativeMailboxPayload(ctx, db, payload)
 	if err != nil {
-		return "", false, false, false, fmt.Errorf("native bootstrap response for db %d: %w", db, err)
+		return "", false, false, fmt.Errorf("native bootstrap response for db %d: %w", db, err)
+	} else if push.syncFailed {
+		return "", false, false, fmt.Errorf("native bootstrap for db %d failed", db)
 	} else if push.NextCursor == "" {
-		return "", false, false, false, fmt.Errorf("native bootstrap for db %d didn't return a cursor", db)
+		return "", false, false, fmt.Errorf("native bootstrap for db %d didn't return a cursor", db)
 	}
-	return push.NextCursor, push.covered, push.Complete(), push.hasThreadRange, nil
+	return push.NextCursor, push.covered, push.hasThreadRange, nil
 }
 
 func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket, db int64, fatalError func(error)) (step *nativeMailboxStep, covered bool, err error) {
@@ -784,13 +786,13 @@ func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket
 	cursor, sentinel := state.getGroupCursor(db)
 	covered = true
 	if cursor == "" {
-		var complete, hasThreadRange bool
-		cursor, covered, complete, hasThreadRange, err = conn.bootstrapGroup(ctx, s, db)
+		var hasThreadRange bool
+		cursor, covered, hasThreadRange, err = conn.bootstrapGroup(ctx, s, db)
 		if err != nil {
 			return nil, false, err
 		}
 		sentinel = ""
-		if conn.c.UseNativeTransport() && conn.c.syncManager != nil && (db == nativeMailboxSyncGroup || db == 95) && complete && !hasThreadRange {
+		if conn.c.UseNativeTransport() && conn.c.syncManager != nil && (db == nativeMailboxSyncGroup || db == 95) && !hasThreadRange {
 			conn.c.syncManager.markThreadRangeUpdated(db)
 		}
 		conn.setGroupCursor(ctx, db, cursor, "")
@@ -812,13 +814,13 @@ func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket
 		push, err := conn.c.handleNativeMailboxFrame(ctx, db, frame)
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Int64("database_id", db).Msg("Failed to handle native mailbox frame")
-			if db == nativeMailboxSyncGroup {
+			if db == nativeMailboxSyncGroup && !conn.c.UseNativeTransport() {
 				conn.c.scheduleMailboxResnapshot(runCtx)
 			}
 			return nil
 		}
 		if push.NextCursor == "" && !push.syncFailed {
-			if db == nativeMailboxSyncGroup && push.dropped() && len(push.SequenceIDs) == 0 {
+			if db == nativeMailboxSyncGroup && !conn.c.UseNativeTransport() && push.dropped() && len(push.SequenceIDs) == 0 {
 				conn.c.scheduleMailboxResnapshot(runCtx)
 			}
 			return nil
@@ -842,7 +844,7 @@ func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket
 			}
 			return nil
 		}
-		if db == nativeMailboxSyncGroup && push.dropped() && len(push.SequenceIDs) == 0 {
+		if db == nativeMailboxSyncGroup && !conn.c.UseNativeTransport() && push.dropped() && len(push.SequenceIDs) == 0 {
 			conn.c.scheduleMailboxResnapshot(runCtx)
 		}
 		if frames == 1 && db == nativeMailboxSyncGroup && sentinel != "" && push.NextCursor == sentinel {

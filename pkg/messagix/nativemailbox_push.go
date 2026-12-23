@@ -92,13 +92,15 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, syncGroup int64
 	}
 	complete := push.Complete()
 	push.syncFailed = len(tbl.LSHandleSyncFailure) > 0
-	push.hasThreadRange = complete && len(tbl.LSUpsertSyncGroupThreadsRange) > 0
+	native := c.UseNativeTransport()
+	deliver := complete || (native && !push.syncFailed)
+	push.hasThreadRange = deliver && len(tbl.LSUpsertSyncGroupThreadsRange) > 0
 	push.covered = complete && !hasAdminMessage(tbl)
 	if syncGroup == nativeMailboxSyncGroup {
 		c.nativeMailbox.notePush(push)
 	}
 	logEvt := zerolog.Ctx(ctx).Debug()
-	if !complete && push.HasChanges() {
+	if (!complete && push.HasChanges()) || (native && (len(push.Unknown) > 0 || len(push.Unresolved) > 0)) {
 		logEvt = zerolog.Ctx(ctx).Warn()
 	}
 	if push.syncFailed {
@@ -114,7 +116,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, syncGroup int64
 		Ints64("unknown", push.Unknown).
 		Bool("covered", push.covered).
 		Msg("Received native mailbox push")
-	if complete && c.UseNativeTransport() && c.syncManager != nil {
+	if deliver && native && c.syncManager != nil {
 		if len(tbl.LSUpsertSyncGroupThreadsRange) > 0 {
 			if err := c.syncManager.updateThreadRanges(tbl.LSUpsertSyncGroupThreadsRange); err != nil {
 				zerolog.Ctx(ctx).Warn().Err(err).Int64("database_id", syncGroup).Msg("Failed to update thread ranges from native mailbox push")
@@ -124,7 +126,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, syncGroup int64
 			c.syncManager.markThreadRangeUpdated(syncGroup)
 		}
 	}
-	if complete && rows > 0 {
+	if deliver && rows > 0 {
 		c.HandleEvent(ctx, tbl)
 	}
 	return push, nil
