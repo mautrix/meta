@@ -166,7 +166,7 @@ func (c *Client) runOpenIgnition(ctx context.Context) {
 		}
 		if subscribed {
 			failures = 0
-		} else if failures++; failures >= maxStarts {
+		} else if failures++; failures >= maxStarts && !errors.Is(err, errOpenIgnitionRealign) {
 			log.Warn().Err(err).Int64("failures", failures).Msg("Open ignition failed to start, falling back to mailbox resnapshots")
 			return
 		}
@@ -271,6 +271,7 @@ func (c *Client) onOpenIgnitionConnect(ctx context.Context, s *dgw.Socket, fatal
 		Int64("seq_id", seqID).
 		Int64("failure_count", failureCount).
 		Time("snapshot_at", snapshotAt).
+		RawJSON("request", req).
 		Msg("Open ignition stream established")
 	return nil
 }
