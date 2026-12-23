@@ -346,7 +346,7 @@ func (m *MetaConnector) applyRefreshedMediaURLs(
 					attachmentExpiry[key] = refreshedExpiry(url, expiry)
 				}
 			}
-			for idx, url := range msgconv.XMABloksTemplateImageURLs(att.XmaDataclass) {
+			for idx, url := range msgconv.XMABloksTemplateImageURLs(att) {
 				key := refreshKey(&mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFbid, TemplateIndex: ptr.Ptr(idx)})
 				attachmentURLs[key] = url
 				attachmentExpiry[key] = refreshedExpiry(url, 0)

@@ -263,8 +263,10 @@ func (ls *LightSpeedDecoder) handleStoredProcedure(referenceName string, data []
 				badGlobalLog.Warn().Str("struct_name", depFieldsType.Name()).Str("field_name", fieldInfo.Name).Msg("Failed to parse condition index")
 				continue
 			}
+		} else if tag, ok := fieldInfo.Tag.Lookup("index"); ok {
+			index, _ = strconv.Atoi(tag)
 		} else {
-			index, _ = strconv.Atoi(fieldInfo.Tag.Get("index"))
+			continue
 		}
 
 		if index >= len(data) {

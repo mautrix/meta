@@ -567,8 +567,8 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 				Body:    att.TitleText,
 			},
 		}}
-	} else if errors.Is(err, mediadl.ErrURLNotFound) && att.XmaDataclass != "" {
-		if parts := mc.xmaBloksTemplatesToMatrix(ctx, att.AttachmentFbid, att.XmaDataclass); len(parts) > 0 {
+	} else if errors.Is(err, mediadl.ErrURLNotFound) && (att.XmaDataclass != "" || att.BloksPayload != "") {
+		if parts := mc.xmaBloksTemplatesToMatrix(ctx, att); len(parts) > 0 {
 			return parts
 		}
 	}
@@ -659,9 +659,12 @@ func findBloksOnClick(comp *bloks.BloksTreeComponent, scripts map[bloks.BloksScr
 	return nil
 }
 
-func xmaBloksTemplates(dataclass string) []*xmaCustomTemplateData {
+func xmaBloksTemplates(xma *table.WrappedXMA) []*xmaCustomTemplateData {
+	if xma.XmaDataclass == "" && xma.BloksPayload != "" {
+		return []*xmaCustomTemplateData{{Payload: xma.BloksPayload}}
+	}
 	var dc xmaTemplateDataclass
-	if err := json.Unmarshal([]byte(dataclass), &dc); err != nil {
+	if err := json.Unmarshal([]byte(xma.XmaDataclass), &dc); err != nil {
 		return nil
 	}
 	templates := []*xmaCustomTemplateData{dc.Content.CustomTemplateData}
@@ -679,9 +682,9 @@ func bloksTemplateImageURL(bundle *bloks.BloksBundle) string {
 
 // XMABloksTemplateImageURLs returns the image URL of each template in an XMA dataclass,
 // keyed by the template index used in MediaRefreshMeta.TemplateIndex.
-func XMABloksTemplateImageURLs(dataclass string) map[int]string {
+func XMABloksTemplateImageURLs(xma *table.WrappedXMA) map[int]string {
 	urls := make(map[int]string)
-	for i, template := range xmaBloksTemplates(dataclass) {
+	for i, template := range xmaBloksTemplates(xma) {
 		if template == nil {
 			continue
 		}
@@ -696,11 +699,11 @@ func XMABloksTemplateImageURLs(dataclass string) map[int]string {
 	return urls
 }
 
-func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, attachmentFBID, dataclass string) []*bridgev2.ConvertedMessagePart {
+func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, xma *table.WrappedXMA) []*bridgev2.ConvertedMessagePart {
 	basePartID, _ := ctx.Value(mediadl.ContextKeyPartID).(networkid.PartID)
 	var parts []*bridgev2.ConvertedMessagePart
 	mediaParts := 0
-	for i, template := range xmaBloksTemplates(dataclass) {
+	for i, template := range xmaBloksTemplates(xma) {
 		if template == nil {
 			continue
 		}
@@ -708,7 +711,7 @@ func (mc *MessageConverter) xmaBloksTemplatesToMatrix(ctx context.Context, attac
 		if mediaParts > 0 && basePartID != "" {
 			itemCtx = context.WithValue(ctx, mediadl.ContextKeyPartID, networkid.PartID(fmt.Sprintf("%s_%d", basePartID, mediaParts)))
 		}
-		refreshMeta := &mediadl.MediaRefreshMeta{AttachmentFBID: attachmentFBID, TemplateIndex: ptr.Ptr(i)}
+		refreshMeta := &mediadl.MediaRefreshMeta{AttachmentFBID: xma.AttachmentFbid, TemplateIndex: ptr.Ptr(i)}
 		if part := mc.xmaBloksTemplateToMatrix(itemCtx, template.Payload, refreshMeta); part != nil {
 			parts = append(parts, part)
 			if isMediaPart(part) {
