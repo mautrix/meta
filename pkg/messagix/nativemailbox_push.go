@@ -12,7 +12,8 @@ import (
 
 type nativeMailboxPush struct {
 	*datascript.Program
-	covered bool
+	covered    bool
+	syncFailed bool
 }
 
 // dropped reports whether the push changed something the bridge didn't apply.
@@ -88,6 +89,7 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, syncGroup int64
 		}
 	}
 	complete := push.Complete()
+	push.syncFailed = len(tbl.LSHandleSyncFailure) > 0
 	push.covered = complete && !hasAdminMessage(tbl)
 	if syncGroup == nativeMailboxSyncGroup {
 		c.nativeMailbox.notePush(push)
@@ -95,6 +97,9 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, syncGroup int64
 	logEvt := zerolog.Ctx(ctx).Debug()
 	if !complete && push.HasChanges() {
 		logEvt = zerolog.Ctx(ctx).Warn()
+	}
+	if push.syncFailed {
+		logEvt = logEvt.Str("sync_error", tbl.LSHandleSyncFailure[0].ErrorMessage)
 	}
 	logEvt.
 		Int64("database_id", syncGroup).

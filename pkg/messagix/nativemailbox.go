@@ -655,21 +655,20 @@ func (conn *nativeMailboxConn) bootstrapGroup(ctx context.Context, s *dgw.Socket
 	return push.NextCursor, push.covered, nil
 }
 
-func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket, db int64, fatalError func(error), allowRetry bool) (covered bool, err error) {
+func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket, db int64, fatalError func(error)) (step *nativeMailboxStep, covered bool, err error) {
 	state := &conn.c.nativeMailbox
 	cursor, sentinel := state.getGroupCursor(db)
 	covered = true
 	if cursor == "" {
 		cursor, covered, err = conn.bootstrapGroup(ctx, s, db)
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
 		sentinel = ""
 		conn.setGroupCursor(ctx, db, cursor, "")
 	}
 	var frames int64
 	var caughtUp bool
-	var replacing atomic.Bool
 	lastSentCursor := cursor
 	liveStep := newNativeMailboxStep(fmt.Sprintf("live-%d", db))
 	runCtx := ctx
@@ -677,17 +676,8 @@ func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket
 		if frames == 0 && runCtx.Err() == nil {
 			conn.setGroupCursor(runCtx, db, "", "")
 		}
-		if db == nativeMailboxSyncGroup {
+		if db == nativeMailboxSyncGroup && fatalError != nil {
 			fatalError(errors.New("native mailbox live stream closed"))
-		} else if runCtx.Err() == nil && !replacing.Load() {
-			zerolog.Ctx(runCtx).Warn().Int64("database_id", db).Msg("Native sync group live stream closed")
-			if allowRetry {
-				go func() {
-					if _, err := conn.subscribeGroup(runCtx, s, db, fatalError, false); err != nil && runCtx.Err() == nil {
-						zerolog.Ctx(runCtx).Warn().Err(err).Int64("database_id", db).Msg("Failed to restart native sync group")
-					}
-				}()
-			}
 		}
 	}
 	err = conn.open(ctx, s, liveStep, dgw.LightspeedRequestTypeSyncDelta, db, &cursor, nil, func(ctx context.Context, frame []byte) error {
@@ -699,40 +689,39 @@ func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket
 			}
 			return nil
 		}
-		if len(push.Procedures) == 0 && push.NextCursor == "" {
+		if push.NextCursor == "" && !push.syncFailed {
+			if db == nativeMailboxSyncGroup && push.dropped() && len(push.SequenceIDs) == 0 {
+				conn.c.scheduleMailboxResnapshot(runCtx)
+			}
 			return nil
 		}
 		frames++
-		if db == nativeMailboxSyncGroup && push.dropped() && len(push.SequenceIDs) == 0 {
-			conn.c.scheduleMailboxResnapshot(runCtx)
-		}
-		if push.NextCursor == "" {
+		if push.syncFailed {
 			if frames == 1 {
 				conn.setGroupCursor(runCtx, db, "", "")
-				if db == nativeMailboxSyncGroup {
+				if db == nativeMailboxSyncGroup && fatalError != nil {
 					fatalError(errors.New("native mailbox cursor was rejected"))
-				} else if allowRetry {
-					replacing.Store(true)
+				} else {
 					go func() {
 						select {
 						case <-liveStep.ready:
 							liveStep.end(runCtx)
 						case <-liveStep.closed:
 						case <-runCtx.Done():
-							return
-						}
-						if _, err := conn.subscribeGroup(runCtx, s, db, fatalError, false); err != nil && runCtx.Err() == nil {
-							zerolog.Ctx(runCtx).Warn().Err(err).Int64("database_id", db).Msg("Failed to resubscribe native sync group")
 						}
 					}()
-				} else {
-					zerolog.Ctx(runCtx).Warn().Int64("database_id", db).Msg("Native sync group cursor was rejected")
 				}
 			}
 			return nil
-		} else if frames == 1 && db == nativeMailboxSyncGroup && sentinel != "" && push.NextCursor == sentinel {
+		}
+		if db == nativeMailboxSyncGroup && push.dropped() && len(push.SequenceIDs) == 0 {
+			conn.c.scheduleMailboxResnapshot(runCtx)
+		}
+		if frames == 1 && db == nativeMailboxSyncGroup && sentinel != "" && push.NextCursor == sentinel {
 			conn.setGroupCursor(runCtx, nativeMailboxSyncGroup, "", "")
-			fatalError(errors.New("native mailbox cursor was rejected"))
+			if fatalError != nil {
+				fatalError(errors.New("native mailbox cursor was rejected"))
+			}
 			return nil
 		}
 		conn.setGroupCursor(runCtx, db, push.NextCursor, "")
@@ -752,14 +741,51 @@ func (conn *nativeMailboxConn) subscribeGroup(ctx context.Context, s *dgw.Socket
 		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("failed to open native live stream for db %d: %w", db, err)
+		return nil, false, fmt.Errorf("failed to open native live stream for db %d: %w", db, err)
 	}
 	zerolog.Ctx(ctx).Info().Int64("database_id", db).Msg("Native mailbox live stream opened")
-	return covered, nil
+	return liveStep, covered, nil
+}
+
+func (conn *nativeMailboxConn) runExtraGroup(ctx context.Context, s *dgw.Socket, db int64) {
+	var backoff time.Duration
+	for ctx.Err() == nil {
+		start := time.Now()
+		step, _, err := conn.subscribeGroup(ctx, s, db, nil)
+		if err == nil {
+			select {
+			case <-step.closed:
+			case <-ctx.Done():
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if time.Since(start) > nativeMailboxStableAfter {
+				backoff = 0
+			}
+			if cursor, _ := conn.c.nativeMailbox.getGroupCursor(db); cursor == "" && backoff == 0 {
+				backoff = 5 * time.Second
+				continue
+			}
+			backoff = min(max(backoff*2, 5*time.Second), nativeMailboxMaxBackoff)
+			zerolog.Ctx(ctx).Warn().Int64("database_id", db).Dur("reconnect_in", backoff).Msg("Native sync group live stream closed")
+		} else if ctx.Err() != nil {
+			return
+		} else {
+			backoff = min(max(backoff*2, 5*time.Second), nativeMailboxMaxBackoff)
+			zerolog.Ctx(ctx).Warn().Err(err).Int64("database_id", db).Dur("reconnect_in", backoff).Msg("Failed to subscribe native sync group")
+		}
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fatalError func(error)) (covered bool, err error) {
-	covered, err = conn.subscribeGroup(ctx, s, nativeMailboxSyncGroup, fatalError, true)
+	_, covered, err = conn.subscribeGroup(ctx, s, nativeMailboxSyncGroup, fatalError)
 	if err != nil {
 		return false, err
 	}
@@ -767,11 +793,7 @@ func (conn *nativeMailboxConn) subscribe(ctx context.Context, s *dgw.Socket, fat
 		return covered, nil
 	}
 	for _, db := range nativeMailboxExtraSyncGroups {
-		go func(db int64) {
-			if _, err := conn.subscribeGroup(ctx, s, db, fatalError, true); err != nil && ctx.Err() == nil {
-				zerolog.Ctx(ctx).Warn().Err(err).Int64("database_id", db).Msg("Failed to subscribe native sync group")
-			}
-		}(db)
+		go conn.runExtraGroup(ctx, s, db)
 	}
 	return covered, nil
 }

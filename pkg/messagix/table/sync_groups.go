@@ -218,8 +218,8 @@ type LSDeleteThenInsertBotProfileInfoV2 struct {
 }
 
 type LSHandleSyncFailure struct {
-	DatabaseID   int64  `index:"0" json:",omitempty"`
-	ErrorMessage string `index:"1" json:",omitempty"`
+	DatabaseID   int64  `index:"0" dsindex:"0" json:",omitempty"`
+	ErrorMessage string `index:"1" dsindex:"1" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
