@@ -63,6 +63,7 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 		}
 	}
 
+	cursor := c.syncManager.GetCursor(1)
 	err := c.syncManager.ensureSyncedSocket(ctx, minimalFBSync, s)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrFatalSocketSyncError, err)
@@ -70,7 +71,8 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 
 	if reconnect {
 		c.HandleEvent(ctx, &ReconnectedEvent{})
-		if c.configs.MessengerOpenWrite {
+		interrupted := c.mailboxResnapshot.takeInterrupted()
+		if c.configs.MessengerOpenWrite && (interrupted || c.syncManager.GetCursor(1) != cursor) {
 			c.scheduleMailboxResnapshot(ctx)
 		}
 	} else {

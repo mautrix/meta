@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -335,18 +336,20 @@ func (c *Client) Connect(ctx context.Context) error {
 					reconnectIn = MaxConnectBackoff
 				}
 			}
+			delay := max(reconnectIn, time.Second)
+			delay += rand.N(delay / 5)
 			if err != nil {
 				logLevel := zerolog.ErrorLevel
 				if reconnectIn == 0 {
 					// Meta closes long-lived connections routinely
 					logLevel = zerolog.WarnLevel
 				}
-				c.Logger.WithLevel(logLevel).Err(err).Dur("reconnect_in", reconnectIn).Msg("Error in connection, reconnecting")
+				c.Logger.WithLevel(logLevel).Err(err).Dur("reconnect_in", delay).Msg("Error in connection, reconnecting")
 			} else {
-				c.Logger.Warn().Dur("reconnect_in", reconnectIn).Msg("Connection closed without error, reconnecting")
+				c.Logger.Warn().Dur("reconnect_in", delay).Msg("Connection closed without error, reconnecting")
 			}
 			select {
-			case <-time.After(reconnectIn):
+			case <-time.After(delay):
 			case <-ctx.Done():
 				return
 			}

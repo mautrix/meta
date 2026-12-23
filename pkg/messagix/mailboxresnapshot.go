@@ -37,6 +37,7 @@ type mailboxResnapshotState struct {
 	lastActivity map[int64]int64
 	echoCursor   string
 	echoUntil    time.Time
+	interrupted  bool
 }
 
 func (st *mailboxResnapshotState) clearLocked() {
@@ -88,7 +89,16 @@ func (st *mailboxResnapshotState) stopSession(session uint64) {
 	if st.session != session {
 		return
 	}
+	st.interrupted = st.interrupted || st.pending || st.running
 	st.stopLocked()
+}
+
+func (st *mailboxResnapshotState) takeInterrupted() bool {
+	st.Lock()
+	defer st.Unlock()
+	interrupted := st.interrupted
+	st.interrupted = false
+	return interrupted
 }
 
 func (st *mailboxResnapshotState) stop() {
