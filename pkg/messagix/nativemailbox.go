@@ -32,28 +32,6 @@ const (
 	nativeMailboxTrackedPushes = 256
 )
 
-type nativeMailboxIdentity struct {
-	AppID        string
-	AppVersion   string
-	UserAgent    string
-	BloksVersion string
-}
-
-var (
-	nativeMailboxAndroid = nativeMailboxIdentity{
-		AppID:        useragent.MessengerLiteAndroidAppID,
-		AppVersion:   useragent.MessengerLiteAndroidAppVersion,
-		UserAgent:    useragent.MessengerLiteAndroidUserAgent,
-		BloksVersion: bloks.BloksVersionAndroid,
-	}
-	nativeMailboxIOS = nativeMailboxIdentity{
-		AppID:        useragent.MessengerLiteIOSAppID,
-		AppVersion:   useragent.MessengerLiteIOSAppVersion,
-		UserAgent:    useragent.MessengerLiteIOSUserAgent,
-		BloksVersion: bloks.BloksVersionIOS,
-	}
-)
-
 type nativeMailboxState struct {
 	runLock    sync.Mutex
 	activeLock sync.Mutex
@@ -190,13 +168,13 @@ type nativeMailboxGraphQLVariables struct {
 	EnableFolderThreadLists      bool `json:"enable_folder_thread_lists"`
 }
 
-func (id nativeMailboxIdentity) resnapshotSyncParams() (string, error) {
+func nativeMailboxResnapshotSyncParams() (string, error) {
 	variables, err := json.Marshal(nativeMailboxGraphQLVariables{EnableTPQDFFPayloads: true})
 	if err != nil {
 		return "", err
 	}
 	params, err := json.Marshal(nativeMailboxSyncParams{
-		BloksVersion:                    id.BloksVersion,
+		BloksVersion:                    bloks.BloksVersionAndroid,
 		FullHeight:                      2560,
 		FullWidth:                       1600,
 		GIFMimeType:                     "image/gif",
@@ -231,27 +209,17 @@ type nativeMailboxQuery struct {
 type nativeMailboxConn struct {
 	c          *Client
 	session    *types.NativeSession
-	identity   nativeMailboxIdentity
 	userID     int64
 	regionHint string
 	traceID    string
 }
 
 func (c *Client) nativeMailboxConn() *nativeMailboxConn {
-	if !c.nativeMailboxEnabled || c.MessengerLite == nil {
-		return nil
-	}
-	var identity nativeMailboxIdentity
-	switch c.Platform {
-	case types.MessengerLiteAndroid:
-		identity = nativeMailboxAndroid
-	case types.MessengerLiteIOS:
-		identity = nativeMailboxIOS
-	default:
+	if !c.nativeMailboxEnabled || c.Platform != types.MessengerLiteAndroid || c.MessengerLite == nil {
 		return nil
 	}
 	session := c.MessengerLite.GetNativeSession()
-	if session == nil || session.AccessToken == "" {
+	if session == nil || session.AccessToken == "" || session.AppID != useragent.MessengerLiteAndroidAppID {
 		return nil
 	}
 	userID, err := strconv.ParseInt(c.socket.UserID, 10, 64)
@@ -261,7 +229,6 @@ func (c *Client) nativeMailboxConn() *nativeMailboxConn {
 	return &nativeMailboxConn{
 		c:          c,
 		session:    session,
-		identity:   identity,
 		userID:     userID,
 		regionHint: c.configs.BrowserConfigTable.MessengerWebRegion.Region,
 		traceID:    dgw.NewStreamGroupTraceID(),
@@ -285,7 +252,7 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 		Log:      log,
 		Facebook: true,
 		HTTPStream: &dgw.HTTPStreamOptions{
-			GetClient: c.http.GetHTTPClient,
+			GetClient: c.http.GetNativeHTTPClient,
 			URL:       nativeMailboxURL,
 			GetHeaders: func() (http.Header, error) {
 				return conn.headers(), nil
@@ -305,7 +272,7 @@ func (c *Client) runNativeMailbox(ctx context.Context) {
 	})
 	stopDisconnect := context.AfterFunc(ctx, s.Disconnect)
 	defer stopDisconnect()
-	log.Info().Str("app_id", conn.identity.AppID).Msg("Starting native mailbox stream")
+	log.Info().Str("app_id", useragent.MessengerLiteAndroidAppID).Msg("Starting native mailbox stream")
 	var backoff time.Duration
 	for {
 		start := time.Now()
@@ -424,7 +391,7 @@ func (conn *nativeMailboxConn) bootstrap(ctx context.Context, s *dgw.Socket) (cu
 	if sentinel, err = nativeMailboxNextCursor(payload); err != nil {
 		return "", "", false, fmt.Errorf("native mailbox sentinel response: %w", err)
 	}
-	syncParams, err := conn.identity.resnapshotSyncParams()
+	syncParams, err := nativeMailboxResnapshotSyncParams()
 	if err != nil {
 		return "", "", false, fmt.Errorf("failed to build native mailbox sync params: %w", err)
 	}
@@ -498,11 +465,13 @@ func (conn *nativeMailboxConn) headers() http.Header {
 		Authorization:  "OAuth " + conn.session.AccessToken,
 		AuthType:       "1:0",
 		UserID:         strconv.FormatInt(conn.userID, 10),
-		AppID:          conn.identity.AppID,
-		AppVersion:     conn.identity.AppVersion,
-		UserAgent:      conn.identity.UserAgent,
+		AppID:          useragent.MessengerLiteAndroidAppID,
+		AppVersion:     useragent.MessengerLiteAndroidAppVersion,
+		OSVersion:      useragent.MessengerLiteAndroidOSVersion,
+		UserAgent:      useragent.MessengerLiteAndroidUserAgent,
 		DeviceID:       conn.session.DeviceID.String(),
 		FamilyDeviceID: conn.session.FamilyDeviceID.String(),
+		MachineID:      conn.session.MachineID,
 		StreamGroup:    "lightspeed",
 		TraceID:        conn.traceID,
 		RegionHint:     conn.regionHint,
