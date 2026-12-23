@@ -459,11 +459,32 @@ func (c *HTTPClient) instagramNativeAccountError(status int, headers http.Header
 	case "login_required":
 		return fmt.Errorf("%w: login_required (logout_reason %d)", ErrTokenInvalidated, resp.LogoutReason)
 	case "challenge_required":
-		return RedirectedError{Type: ErrChallengeRequired, URL: resp.Challenge.URL}
+		return redirectedAccountError(ErrChallengeRequired, resp.Challenge.URL)
 	case "checkpoint_required":
-		return RedirectedError{Type: ErrCheckpointRequired, URL: resp.CheckpointURL}
+		return redirectedAccountError(ErrCheckpointRequired, resp.CheckpointURL)
 	}
 	return nil
+}
+
+func accountErrorForPath(path string) error {
+	if path == "/accounts/suspended/" {
+		return ErrAccountSuspended
+	} else if path == "/consent/" || path == "/terms/unblock/" || strings.HasPrefix(path, "/privacy/consent/") {
+		return ErrConsentRequired
+	}
+	return nil
+}
+
+func redirectedAccountError(defaultErr error, rawURL string) RedirectedError {
+	if parsed, err := url.Parse(rawURL); err == nil {
+		challenge, _ := accountVerificationPath(parsed.Path)
+		if !challenge {
+			if pathErr := accountErrorForPath(parsed.Path); pathErr != nil {
+				return RedirectedError{Type: pathErr, URL: rawURL}
+			}
+		}
+	}
+	return RedirectedError{Type: defaultErr, URL: rawURL}
 }
 
 func accountVerificationPath(path string) (challenge, checkpoint bool) {
@@ -514,10 +535,8 @@ func (c *HTTPClient) checkHTTPRedirect(req *http.Request, via []*http.Request) e
 	}
 	if challengeRedirect {
 		return RedirectedError{Type: ErrChallengeRequired, URL: req.URL.String()}
-	} else if req.URL.Path == "/accounts/suspended/" {
-		return RedirectedError{Type: ErrAccountSuspended, URL: req.URL.String()}
-	} else if req.URL.Path == "/consent/" || req.URL.Path == "/terms/unblock/" || strings.HasPrefix(req.URL.Path, "/privacy/consent/") {
-		return RedirectedError{Type: ErrConsentRequired, URL: req.URL.String()}
+	} else if pathErr := accountErrorForPath(req.URL.Path); pathErr != nil {
+		return RedirectedError{Type: pathErr, URL: req.URL.String()}
 	} else if checkpointRedirect {
 		return RedirectedError{Type: ErrCheckpointRequired, URL: req.URL.String()}
 	}
