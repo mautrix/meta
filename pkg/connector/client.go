@@ -716,26 +716,45 @@ func (m *MetaClient) saveCookies(ctx context.Context) {
 	}
 }
 
+func (m *MetaClient) hasClearedNativeMailboxCursor(evt *messagix.NativeMailboxCursorEvent) bool {
+	m.lastNativeCursorSaveLock.Lock()
+	defer m.lastNativeCursorSaveLock.Unlock()
+	if evt.Cursor == "" && (m.LoginMeta.NativeMailboxCursor != "" || m.LoginMeta.NativeMailboxSentinel != "") {
+		return true
+	}
+	for db, cur := range m.LoginMeta.NativeMailboxCursors {
+		if cur != "" && evt.Cursors[db] == "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *MetaClient) saveNativeMailboxCursor(ctx context.Context, force bool) {
 	evt := m.nativeMailboxCursor.Load()
 	if evt == nil {
 		return
 	}
 	unhandled := m.unhandledTables.Load() > 0
-	if evt.Cursor != "" && unhandled {
-		return
-	}
 	m.lastNativeCursorSaveLock.Lock()
 	defer m.lastNativeCursorSaveLock.Unlock()
 	if unhandled {
-		if m.LoginMeta.NativeMailboxCursor == "" && m.LoginMeta.NativeMailboxSentinel == "" && m.LoginMeta.NativeMailboxCursors[1] == "" {
-			return
+		var cleared bool
+		if evt.Cursor == "" && (m.LoginMeta.NativeMailboxCursor != "" || m.LoginMeta.NativeMailboxSentinel != "") {
+			m.LoginMeta.NativeMailboxCursor = ""
+			m.LoginMeta.NativeMailboxSentinel = ""
+			cleared = true
 		}
-		m.LoginMeta.NativeMailboxCursor = ""
-		m.LoginMeta.NativeMailboxSentinel = ""
-		delete(m.LoginMeta.NativeMailboxCursors, 1)
-		if err := m.UserLogin.Save(ctx); err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to clear native mailbox cursor")
+		for db, cur := range m.LoginMeta.NativeMailboxCursors {
+			if cur != "" && evt.Cursors[db] == "" {
+				delete(m.LoginMeta.NativeMailboxCursors, db)
+				cleared = true
+			}
+		}
+		if cleared {
+			if err := m.UserLogin.Save(ctx); err != nil {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to clear native mailbox cursor")
+			}
 		}
 		return
 	}
