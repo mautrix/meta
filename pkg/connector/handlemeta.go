@@ -1015,29 +1015,20 @@ func (m *MetaClient) handleMailboxSnapshot(ctx context.Context, evt *messagix.Ma
 		} else if msg.EditCount > int64(part.EditCount) {
 			tbl.LSEditMessage = append(tbl.LSEditMessage, &table.LSEditMessage{MessageID: msg.MessageId, Text: msg.Text, EditCount: msg.EditCount})
 		}
+		if len(reactions[msg.MessageId]) == 0 {
+			continue
+		}
 		existing, err := m.Main.Bridge.DB.Reaction.GetAllToMessage(ctx, part.Room.Receiver, part.ID)
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Str("message_id", msg.MessageId).Msg("Failed to get snapshot message reactions from database")
 			continue
 		}
-		current := make(map[networkid.UserID]struct{}, len(reactions[msg.MessageId]))
 		for _, reaction := range reactions[msg.MessageId] {
 			sender := metaid.MakeUserID(reaction.ActorId)
-			current[sender] = struct{}{}
 			if !slices.ContainsFunc(existing, func(dbReaction *database.Reaction) bool {
 				return dbReaction.SenderID == sender && variationselector.Remove(dbReaction.Emoji) == variationselector.Remove(reaction.Reaction)
 			}) {
 				tbl.LSUpsertReaction = append(tbl.LSUpsertReaction, reaction)
-			}
-		}
-		for _, dbReaction := range existing {
-			if _, ok := current[dbReaction.SenderID]; !ok && dbReaction.Timestamp.Before(evt.FetchedAt) {
-				current[dbReaction.SenderID] = struct{}{}
-				tbl.LSDeleteReaction = append(tbl.LSDeleteReaction, &table.LSDeleteReaction{
-					ThreadKey: msg.ThreadKey,
-					MessageId: msg.MessageId,
-					ActorId:   metaid.ParseUserID(dbReaction.SenderID),
-				})
 			}
 		}
 	}
@@ -1046,7 +1037,6 @@ func (m *MetaClient) handleMailboxSnapshot(ctx context.Context, evt *messagix.Ma
 			Int("edits", len(tbl.LSEditMessage)).
 			Int("unsends", len(tbl.LSDeleteMessage)).
 			Int("reactions", len(tbl.LSUpsertReaction)).
-			Int("reaction_removals", len(tbl.LSDeleteReaction)).
 			Msg("Applying message changes from mailbox snapshot")
 		m.parseAndQueueTable(ctx, tbl, false)
 	}

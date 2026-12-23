@@ -159,10 +159,9 @@ func (st *mailboxResnapshotState) commitActivity(changed map[int64]int64) {
 type MailboxSnapshotEvent struct {
 	Messages  []*table.LSUpsertMessage
 	Reactions []*table.LSUpsertReaction
-	FetchedAt time.Time
 }
 
-func (st *mailboxResnapshotState) changedMessages(tbl *table.LSTable, fetchedAt time.Time) (*MailboxSnapshotEvent, map[string]string) {
+func (st *mailboxResnapshotState) changedMessages(tbl *table.LSTable) (*MailboxSnapshotEvent, map[string]string) {
 	reactions := make(map[string][]*table.LSUpsertReaction, len(tbl.LSUpsertReaction))
 	for _, reaction := range tbl.LSUpsertReaction {
 		if reaction.Reaction != "" {
@@ -171,7 +170,7 @@ func (st *mailboxResnapshotState) changedMessages(tbl *table.LSTable, fetchedAt 
 	}
 	st.Lock()
 	defer st.Unlock()
-	evt := &MailboxSnapshotEvent{FetchedAt: fetchedAt}
+	evt := &MailboxSnapshotEvent{}
 	next := make(map[string]string, len(tbl.LSUpsertMessage))
 	for _, msg := range tbl.LSUpsertMessage {
 		if _, ok := next[msg.MessageId]; ok {
@@ -399,10 +398,9 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.Unlock()
 
 	var snapshotOK bool
-	fetchedAt := time.Now()
 	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string, seq int64) error {
 		changed := c.mailboxResnapshot.changedActivity(tbl.LSDeleteThenInsertThread)
-		snapshotMessages, messageState := c.mailboxResnapshot.changedMessages(tbl, fetchedAt)
+		snapshotMessages, messageState := c.mailboxResnapshot.changedMessages(tbl)
 		changedKeys := make([]int64, 0, len(changed))
 		for key := range changed {
 			changedKeys = append(changedKeys, key)
