@@ -41,7 +41,7 @@ func (fb *FacebookMethods) RegisterNativePushNotifications(ctx context.Context, 
 	if session == nil || session.AccessToken == "" || session.AppID != useragent.MessengerLiteAndroidAppID || session.DeviceID == uuid.Nil || session.FamilyDeviceID == uuid.Nil {
 		return errors.New("missing native Messenger session")
 	}
-	userID := fb.client.GetCookies().GetUserID()
+	userID := fb.client.GetUserID()
 	if userID <= 0 || token == "" {
 		return errors.New("missing native push account or token")
 	}

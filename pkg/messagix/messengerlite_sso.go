@@ -352,12 +352,13 @@ func (m *MessengerLiteMethods) exchangeMRegNonce(
 		return nil, nil, fmt.Errorf("native session exchange missing access token")
 	}
 
+	pureNative := m.client.nativeMailboxEnabled
 	newCookies := &cookies.Cookies{Platform: types.MessengerLiteAndroid}
 	newCookies.UpdateValues(make(map[cookies.MetaCookieName]string))
 	for _, raw := range authResp.SessionCookies {
 		newCookies.Set(cookies.MetaCookieName(raw.Name), raw.Value)
 	}
-	if !newCookies.IsLoggedIn() || newCookies.GetUserID() != expectedUID {
+	if (!pureNative && !newCookies.IsLoggedIn()) || (newCookies.GetUserID() > 0 && newCookies.GetUserID() != expectedUID) || (!pureNative && newCookies.GetUserID() != expectedUID) {
 		return nil, nil, fmt.Errorf("native session exchange missing valid session cookies")
 	}
 

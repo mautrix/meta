@@ -330,17 +330,32 @@ func loginWithCookies(
 	c *cookies.Cookies,
 	nativeSession *types.NativeSession,
 ) (*bridgev2.LoginStep, error) {
-	if missing := c.GetMissingCookieNames(); len(missing) > 0 {
-		return nil, loginerrors.MissingCookies.AppendMessage(": %v", missing)
-	} else if c.Platform.IsMessengerLite() && nativeSession == nil {
+	platform := client.GetPlatform()
+	if c != nil && c.Platform != types.Unset {
+		platform = c.Platform
+	}
+	pureNative := conn.Config.NativeMailbox &&
+		platform == types.MessengerLiteAndroid &&
+		nativeSession != nil &&
+		nativeSession.AccessToken != ""
+	if !pureNative {
+		if missing := c.GetMissingCookieNames(); len(missing) > 0 {
+			return nil, loginerrors.MissingCookies.AppendMessage(": %v", missing)
+		}
+	}
+	if platform.IsMessengerLite() && nativeSession == nil {
 		return nil, loginerrors.TokenExchange
 	} else if err := validateNativeSession(nativeSession); err != nil {
 		return nil, err
 	}
 	client.MessengerLite.SetNativeSession(nativeSession)
 
+	var cookieNames []string
+	if c != nil {
+		cookieNames = shape.Keys(c.GetAll())
+	}
 	log.Debug().
-		Strs("cookie_names", shape.Keys(c.GetAll())).
+		Strs("cookie_names", cookieNames).
 		Msg("Logging in with cookies")
 	user, tbl, err := client.LoadMessagesPage(ctx)
 	if err != nil {
@@ -364,12 +379,20 @@ func loginWithCookies(
 
 	id := user.GetFBID()
 	loginID := metaid.MakeUserLoginID(id)
-	if id != c.GetUserID() {
+	var cookieUID int64
+	if c != nil {
+		cookieUID = c.GetUserID()
+	}
+	if (!pureNative || cookieUID > 0) && id != cookieUID {
 		return nil, fmt.Errorf("logged-in account does not match cookies")
 	}
 	var loginUA string
 	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
 		loginUA = req.Header.Get("User-Agent")
+	}
+	savedCookies := c
+	if pureNative && (savedCookies == nil || !savedCookies.IsLoggedIn()) {
+		savedCookies = nil
 	}
 	ul, err := bridgeUser.NewLogin(ctx, &database.UserLogin{
 		ID:         loginID,
@@ -378,8 +401,8 @@ func loginWithCookies(
 			Name: user.GetName(),
 		},
 		Metadata: &metaid.UserLoginMetadata{
-			Platform:      c.Platform,
-			Cookies:       c,
+			Platform:      platform,
+			Cookies:       savedCookies,
 			LoginUA:       loginUA,
 			NativeSession: nativeSession,
 		},
@@ -690,16 +713,21 @@ func (m *MetaNativeLogin) completeWebCookieLogin(ctx context.Context, strCookies
 		}
 	}
 
+	existingLogins := m.User.GetUserLoginIDs()
 	newClient, err := getMessagixClient(ctx, log, m.Main, &cookies.Cookies{Platform: types.MessengerLiteAndroid}, m.Main.Config.ProxyOther)
 	if err != nil {
 		return nil, err
 	}
-	newClient.GetCookies().UpdateValues(nativeCookies.GetAll())
+	if nativeCookies != nil {
+		newClient.GetCookies().UpdateValues(nativeCookies.GetAll())
+	}
 
-	m.historyRelogin = slices.Contains(m.User.GetUserLoginIDs(), metaid.MakeUserLoginID(nativeCookies.GetUserID()))
 	step, err := loginWithCookies(ctx, log, newClient, m.User, m.Main, nativeCookies, nativeSession)
 	if err != nil {
 		return m.handleLoginError(ctx, err, nativeCookies)
+	}
+	if step != nil && step.CompleteParams != nil {
+		m.historyRelogin = slices.Contains(existingLogins, step.CompleteParams.UserLoginID)
 	}
 	m.phoneCookieFallback = false
 	m.checkpointCookieFallback = false
@@ -749,6 +777,7 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 
 	// Create a new messagix.Client here so that we can change
 	// proxy settings between the login and post-login.
+	existingLogins := m.User.GetUserLoginIDs()
 	fakeCookies := &cookies.Cookies{
 		Platform: m.Mode,
 	}
@@ -757,12 +786,16 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 		return nil, err
 	}
 
-	newClient.GetCookies().UpdateValues(newCookies.GetAll())
+	if newCookies != nil {
+		newClient.GetCookies().UpdateValues(newCookies.GetAll())
+	}
 
-	m.historyRelogin = slices.Contains(m.User.GetUserLoginIDs(), metaid.MakeUserLoginID(newCookies.GetUserID()))
 	step, err = loginWithCookies(ctx, log, newClient, m.User, m.Main, newCookies, m.SavedClient.MessengerLite.GetNativeSession())
 	if err != nil {
 		return m.handleLoginError(ctx, err, newCookies)
+	}
+	if step != nil && step.CompleteParams != nil {
+		m.historyRelogin = slices.Contains(existingLogins, step.CompleteParams.UserLoginID)
 	}
 
 	return m.startHistory(ctx, step)

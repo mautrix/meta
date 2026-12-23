@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -131,6 +132,26 @@ func (c *Client) GetCookies() *cookies.Cookies {
 	return c.cookies
 }
 
+func (c *Client) GetUserID() int64 {
+	if c == nil {
+		return 0
+	}
+	if uid := c.cookies.GetUserID(); uid > 0 {
+		return uid
+	}
+	if c.configs != nil && c.configs.BrowserConfigTable != nil {
+		if uid := c.configs.BrowserConfigTable.CurrentUserInitialData.GetFBID(); uid > 0 {
+			return uid
+		}
+	}
+	if c.socket != nil && c.socket.UserID != "" {
+		if uid, err := strconv.ParseInt(c.socket.UserID, 10, 64); err == nil && uid > 0 {
+			return uid
+		}
+	}
+	return 0
+}
+
 func (c *Client) GetHTTP() *httpclient.HTTPClient {
 	if c == nil {
 		return nil
@@ -155,6 +176,9 @@ func (c *Client) GetSecureHistoryClient() *securehistory.Client {
 		RegistrationID: c.configs.BrowserConfigTable.MessengerWebInitData.SessionID,
 		AppID:          c.configs.BrowserConfigTable.CurrentUserInitialData.AppID,
 		Native:         c.UseNativeTransport(),
+	}
+	if cli.Native {
+		cli.NativeTasks = c
 	}
 	if session := c.GetMessengerNativeSession(); session != nil {
 		if session.FamilyDeviceID != uuid.Nil {

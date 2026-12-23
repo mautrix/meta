@@ -31,12 +31,17 @@ var ErrNoBackup = errors.New("no Messenger encrypted history backup found")
 var ErrNoPINBackup = errors.New("no Messenger PIN backup found")
 var ErrRecoveryUnavailable = errors.New("recovery is unavailable for this Messenger session")
 
+type NativeTaskExecutor interface {
+	ExecuteNativeRawTask(ctx context.Context, label, queue, payload string) ([]byte, error)
+}
+
 type Client struct {
 	HTTP           *httpclient.HTTPClient
 	RegistrationID string
 	AppID          string
 	FamilyDeviceID string
 	Native         bool
+	NativeTasks    NativeTaskExecutor
 }
 
 type Backup struct {

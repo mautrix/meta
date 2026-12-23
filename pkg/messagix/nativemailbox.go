@@ -955,6 +955,43 @@ func (c *Client) nativeTaskConn() *nativeTaskConn {
 	return c.nativeMailbox.taskConn.Load()
 }
 
+func (c *Client) ExecuteNativeRawTask(ctx context.Context, label, queue, payloadJSON string) ([]byte, error) {
+	tc := c.nativeTaskConn()
+	if tc == nil {
+		return nil, dgw.ErrSocketNotOpen
+	}
+	var zero int64
+	var taskLabels []int64
+	if labelID, err := strconv.ParseInt(label, 10, 64); err == nil {
+		taskLabels = []int64{labelID}
+	}
+	payload, err := json.Marshal(&socket.TaskPayload{
+		EpochId: methods.GenerateEpochID(),
+		Format:  "flatbuffer",
+		Tasks: []socket.TaskData{{
+			FailureCount: &zero,
+			Label:        label,
+			Payload:      payloadJSON,
+			QueueName:    queue,
+			TaskID:       c.getTaskID(),
+		}},
+		VersionId: nativeMailboxLSVersion,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal native task %s payload: %w", label, err)
+	}
+	requestID := uint16(c.nativeMailbox.requestID.Add(1)%65535 + 1)
+	frame, err := tc.socket.DoOneOffStream(ctx, dgw.MarshalLightspeedTaskRequest(requestID, dgw.LightspeedRequestTypeTask, tc.userID, "", taskLabels, payload), false)
+	if err != nil {
+		return nil, err
+	}
+	respPayload, ok := parseNativeMailboxPayload(frame)
+	if !ok {
+		return nil, errors.New("invalid native task response")
+	}
+	return respPayload, nil
+}
+
 func (c *Client) executeNativeTasks(ctx context.Context, tc *nativeTaskConn, tasks ...socket.Task) (*table.LSTable, error) {
 	taskData := make([]socket.TaskData, 0, len(tasks))
 	taskLabels := make([]int64, 0, len(tasks))

@@ -23,6 +23,7 @@ var procedures = map[int64]procedure{
 	4913211303496554502: {"LSDeleteThenInsertMessageRequest", "LII"},
 	2275647257772559518: {"LSDeleteThenInsertThread", "LLsssiILIISslLlLLLIIiIlssslsslllliLIsssllssssilsLsisisisIIIisslLilIssslIlIsislllsLsisilliLLdiiIsilllIIssiiliillillllislilllsIIillssssssiilsLllIliiiLLlLliii"},
 	2778137949860499209: {"LSDeleteThread", "LI"},
+	1600760436782573298: {"LSDisableSyncForSyncGroup", "IS"},
 	3359666221412214536: {"LSEditMessage", "SISI"},
 	5477981548199940764: {"LSHandlePlaceholderPollData", "LII"},
 	1836812620067630966: {"LSHandleSyncFailure", "IS"},
@@ -73,6 +74,7 @@ var procedures = map[int64]procedure{
 	4772419172153834837: {"LSUpsertReaction", "LLSLSIilisl"},
 	1681164110936102919: {"LSUpsertSyncGroupThreadsRange", "ILLIIL"},
 	5006117592868225937: {"LSVerifyAndUpsertThreadQueueSequenceID", "LLI"},
+	5627782440164468085: {"LSVerifyAndUpsertThreadQueueSequenceID", "LL"},
 	50738335840710900:   {"LSVerifyContactRowExists", "LISsSssssIsislsslLLIDiIllIIILIDsIIIsiilillssssiIiIIsIlsssssiIIIlsIIssliIsldisslslssssliis"},
 	2520005080074779354: {"LSVerifyContactRowExists", "LISsSssssIsislsslLLIDiIllIIILIDsIIIsiilillssssiIiIIsIlsssssiIIIlsIIssliIsldisslslssssliis"},
 	4305924047199510536: {"LSVerifyContactRowExists", "LISsSssssIsislsslLLIDiIllIIILIDsIIIsiilillssssiIiIIsIlsssssiIIIlsIIssliIsldisslslssssliis"},
@@ -87,6 +89,12 @@ var procedures = map[int64]procedure{
 const upsertSequenceID = 6334942944517215230
 
 const ClearSyncGroupThreadRangeLoadingState int64 = 6119241180394171976
+
+const (
+	HandleUnifiedMessagesRestore   int64 = 432847980907302294
+	UpdateAttachmentCDNURL         int64 = 3367804213801923879
+	HandleAttachmentRestoreFailure int64 = 3161184323439920475
+)
 
 var sequenceProcedure = procedure{params: "Lli"}
 
@@ -104,6 +112,7 @@ var ignoredProcedures = map[int64]string{
 	4382383019900726566: "blobAttachmentNativeCallback",
 	4143676051545072652: "checkAuthoritativeMessageExists",
 	5242507186587984485: "clearMappingTableForSyncGroup",
+	5155102651996544585: "clearBackupStateOnClient",
 	8313454322887712689: "clearInboxThreadRangeLoadingState",
 	1472993721249932227: "clearPendingSenderEncryptedDeltas",
 	7065447627657592675: "clearPinnedMessages",
@@ -111,6 +120,7 @@ var ignoredProcedures = map[int64]string{
 	2474792486067453424: "countRecentAttachmentsWithFbid",
 	3511028596299180620: "deleteEditMessageHistory",
 	488885118981581764:  "deletePollAttachment",
+	6480889323904163734: "encryptedBackupsStatusTrigger",
 	5510853116101575010: "executeFinallyBlockForSyncTransaction",
 	3407628968436602498: "flushDataTrace",
 	162410568533288207:  "getFirstAvailableAdminMessageCTAID",
@@ -119,7 +129,7 @@ var ignoredProcedures = map[int64]string{
 	510817997777814596:  "handleRepliesOnMessageEdit",
 	3848476033553634509: "handleRepliesOnUnsend",
 	4118295599609731763: "hasMatchingAttachmentCTA",
-	432847980907302294:  "insertMinosSenderDeviceKeys",
+	432847980907302294:  "handleUnifiedMessagesRestore",
 	7319894135937503273: "insertSearchSection",
 	6139653468393449522: "insertThreadPointQueryTTRC",
 	2749937017649665000: "issueNewTask",

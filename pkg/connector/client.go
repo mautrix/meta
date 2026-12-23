@@ -24,6 +24,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
+	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -156,11 +157,27 @@ var (
 	_ status.BridgeStateFiller = (*MetaClient)(nil)
 )
 
+func (m *MetaClient) hasNativeCredentials() bool {
+	return m.Main.Config.NativeMailbox &&
+		m.LoginMeta.Platform == types.MessengerLiteAndroid &&
+		m.LoginMeta.NativeSession != nil &&
+		m.LoginMeta.NativeSession.AccessToken != ""
+}
+
+func (m *MetaClient) hasCredentials() bool {
+	return m.LoginMeta.Cookies != nil || m.hasNativeCredentials()
+}
+
 func (m *MetaClient) ensureMessagixClient() {
-	if m.LoginMeta.Cookies != nil && m.Client == nil {
-		m.LoginMeta.Cookies.Platform = m.LoginMeta.Platform
+	if m.hasCredentials() && m.Client == nil {
+		c := m.LoginMeta.Cookies
+		if c == nil {
+			c = &cookies.Cookies{Platform: m.LoginMeta.Platform}
+		} else {
+			c.Platform = m.LoginMeta.Platform
+		}
 		m.Client = messagix.NewClient(
-			m.LoginMeta.Cookies,
+			c,
 			m.UserLogin.Log.With().Str("component", "messagix").Logger(),
 			m.Main.getMessagixConfig(),
 		)
@@ -856,7 +873,7 @@ func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
 }
 
 func (m *MetaClient) IsLoggedIn() bool {
-	return m.LoginMeta.Cookies != nil && !m.permanentErrored.Load()
+	return m.hasCredentials() && !m.permanentErrored.Load()
 }
 
 func (m *MetaClient) IsThisUser(ctx context.Context, userID networkid.UserID) bool {
@@ -914,7 +931,7 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 }
 
 func (m *MetaClient) canReconnect() bool {
-	return time.Since(m.lastFullReconnect) > time.Duration(m.Main.Config.MinFullReconnectIntervalSeconds)*time.Second && m.LoginMeta.Cookies != nil
+	return time.Since(m.lastFullReconnect) > time.Duration(m.Main.Config.MinFullReconnectIntervalSeconds)*time.Second && m.hasCredentials()
 }
 
 //lint:ignore U1000 pending re-reversing of disconnect codes
@@ -937,7 +954,7 @@ func (m *MetaClient) reconnectAfterNetworkReset() {
 }
 
 func (m *MetaClient) FullReconnect() {
-	if m.LoginMeta.Cookies == nil || m.Client == nil {
+	if !m.hasCredentials() || m.Client == nil {
 		return
 	} else if !m.reconnecting.CompareAndSwap(false, true) {
 		m.UserLogin.Log.Debug().Msg("Not doing full reconnect as another reconnect is in progress")
