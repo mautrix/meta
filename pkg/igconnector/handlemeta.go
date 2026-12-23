@@ -122,9 +122,13 @@ func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientE
 		} else {
 			ic.catchingUpTo = evt.LatestSeqID
 		}
-		if !ic.Main.Bridge.Background && ic.Main.Config.ThreadBackfill.Enabled() {
+		if !ic.Main.Bridge.Background && ic.Main.Config.ThreadBackfill.BatchCount != 0 {
 			go func() {
-				if ic.doWaitMailboxProcessed(ctx) == nil {
+				if ic.doWaitMailboxProcessed(ctx) != nil {
+					return
+				}
+				ic.doMessageRequestBackfill(ctx)
+				if ctx.Err() == nil && ic.Main.Config.ThreadBackfill.Enabled() {
 					ic.doChatBackfill(ctx, "", time.Time{})
 				}
 			}()

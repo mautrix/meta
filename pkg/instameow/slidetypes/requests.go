@@ -205,11 +205,29 @@ func MakeMailboxRequest(deviceID string) *GetMailboxRequest {
 	}
 }
 
+type GetMessageRequestsRequest struct {
+	DeviceIDForIrisSubscription  string `json:"device_id_for_iris_subscription"`
+	NewerThanTimestampMS         int64  `json:"__relay_internal__pv__IGD30DayAgoTimestampMsrelayprovider,string"`
+	PinnedThreadsRenderEnabledGK bool   `json:"__relay_internal__pv__IGDPinnedThreadsRenderEnabledGKrelayprovider"`
+	MaxUnreadMessagesCount       int    `json:"__relay_internal__pv__IGDMaxUnreadMessagesCountrelayprovider"`
+	ThreadListActionsEnabledGK   bool   `json:"__relay_internal__pv__IGDThreadListActionsEnabledGKrelayprovider"`
+}
+
+func MakeMessageRequestsRequest(deviceID string, newerThanTimestampMS int64) *GetMessageRequestsRequest {
+	return &GetMessageRequestsRequest{
+		DeviceIDForIrisSubscription:  deviceID,
+		NewerThanTimestampMS:         newerThanTimestampMS,
+		PinnedThreadsRenderEnabledGK: true,
+		MaxUnreadMessagesCount:       5,
+		ThreadListActionsEnabledGK:   true,
+	}
+}
+
 type PaginateMailboxRequest struct {
 	Count                int    `json:"count"`
 	Cursor               string `json:"cursor"`
 	Folder               string `json:"folder"`
-	NewerThanTimestampMS *int64 `json:"newer_than_timestamp_ms"`
+	NewerThanTimestampMS *int64 `json:"newer_than_timestamp_ms,string"`
 	ViewerFBID           int64  `json:"id,string"`
 
 	IGDPinnedThreadsRenderEnabledGK bool `json:"__relay_internal__pv__IGDPinnedThreadsRenderEnabledGKrelayprovider"`
