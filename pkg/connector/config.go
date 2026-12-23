@@ -36,6 +36,9 @@ type Config struct {
 	NativeMailbox             bool `yaml:"native_mailbox"`
 
 	ThreadBackfill ThreadBackfillConfig `yaml:"thread_backfill"`
+
+	// Zero means the built-in BackfillTimeout/BackfillForwardTimeout/BackfillBackgroundTimeout.
+	HistoryFetchTimeout time.Duration `yaml:"history_fetch_timeout"`
 }
 
 type ThreadBackfillConfig struct {
@@ -80,6 +83,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "native_mailbox")
 	helper.Copy(up.Int, "thread_backfill", "batch_count")
 	helper.Copy(up.Str|up.Int, "thread_backfill", "batch_delay")
+	helper.Copy(up.Str|up.Int, "history_fetch_timeout")
 }
 
 func (m *MetaConnector) GetConfig() (string, any, up.Upgrader) {
