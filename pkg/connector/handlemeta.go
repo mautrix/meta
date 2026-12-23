@@ -490,7 +490,9 @@ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQ
 	})
 	upsert, insert := tbl.WrapMessages()
 	insert = slices.DeleteFunc(insert, m.handlePendingPoll)
+	m.handlePendingPollUpserts(upsert)
 	for _, data := range tbl.WrapPollData() {
+		m.handlePendingPollData(data)
 		if evt := m.wrapPollSnapshot(data); evt != nil {
 			innerQueue = append(innerQueue, evt)
 		}
