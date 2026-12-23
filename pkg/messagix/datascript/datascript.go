@@ -17,8 +17,12 @@ const (
 	opPushRegister    = 90
 	opSetRegister     = 91
 	opPushArguments   = 114
+	opEnterProcedure  = 121
 
-	cursorRegister = 2
+	currentCursorRegister = 1
+	cursorRegister        = 2
+
+	executeFirstBlockForSyncTransactionV4 = 8411575365133207526
 )
 
 // procedure is a native stored procedure. params has one letter per parameter from its signature
@@ -55,7 +59,8 @@ type Program struct {
 	// SequenceIDs are the mailbox sequence IDs the push upserts. Web uses the same sequence.
 	SequenceIDs []int64
 	// NextCursor is the cursor to resume the stream from after this push.
-	NextCursor string
+	NextCursor    string
+	CurrentCursor string
 }
 
 // Complete reports whether every procedure in the push was decoded and it carries a cursor.
@@ -109,9 +114,6 @@ func Parse(payload []byte) (*Program, error) {
 					continue
 				}
 				registers[reg] = value(op.Arguments[1])
-				if len(op.Arguments) == 2 && reg == cursorRegister {
-					p.NextCursor, _ = registers[reg].(string)
-				}
 			case opPushArguments:
 				if len(op.Arguments) < 2 {
 					continue
@@ -143,6 +145,18 @@ func Parse(payload []byte) (*Program, error) {
 					stack = nil
 				}
 			case opEndCall:
+			case opEnterProcedure:
+				if id, _ := value(nthArgument(op.Arguments, 0)).(int64); id == executeFirstBlockForSyncTransactionV4 {
+					if next, ok := registers[cursorRegister].(string); ok {
+						p.CurrentCursor, _ = registers[currentCursorRegister].(string)
+						p.NextCursor = next
+					} else if next, ok := registers[currentCursorRegister].(string); ok {
+						p.CurrentCursor = ""
+						p.NextCursor = next
+					}
+				}
+				stack = nil
+				clear(registers)
 			case opCallProcedure:
 				p.call(values(op.Arguments), frame, stack)
 				frame = nil

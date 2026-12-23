@@ -83,6 +83,8 @@ type UserLoginMetadata struct {
 	HistorySkipped         bool                          `json:"history_skipped,omitempty"`
 	NativeMailboxCursor    string                        `json:"native_mailbox_cursor,omitempty"`
 	NativeMailboxSentinel  string                        `json:"native_mailbox_sentinel,omitempty"`
+	NativeMailboxCursors   map[int64]string              `json:"native_mailbox_cursors,omitempty"`
+	NativeMailboxRegion    string                        `json:"native_mailbox_region,omitempty"`
 
 	// Thread backfill state
 	BackfillCompleted     bool   `json:"backfill_completed,omitempty"`

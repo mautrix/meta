@@ -166,7 +166,12 @@ func (m *MetaClient) ensureMessagixClient() {
 		)
 		m.Client.SetEventHandler(m.handleMetaEvent)
 		m.Client.MessengerLite.SetNativeSession(m.LoginMeta.NativeSession)
-		m.Client.SetNativeMailboxCursor(m.LoginMeta.NativeMailboxCursor, m.LoginMeta.NativeMailboxSentinel)
+		m.Client.SetNativeMailboxState(
+			m.LoginMeta.NativeMailboxCursors,
+			m.LoginMeta.NativeMailboxCursor,
+			m.LoginMeta.NativeMailboxSentinel,
+			m.LoginMeta.NativeMailboxRegion,
+		)
 		if m.Main.Config.ProxyOther && m.Main.Bridge.Config.Proxy.IsConfigured() {
 			m.Client.GetHTTP().GetNewProxy = m.Main.Bridge.GetProxy
 		}
@@ -711,20 +716,67 @@ func (m *MetaClient) saveCookies(ctx context.Context) {
 	}
 }
 
-func (m *MetaClient) saveNativeMailboxCursor(ctx context.Context, force bool) {
-	evt := m.nativeMailboxCursor.Load()
-	if evt == nil || (evt.Cursor != "" && m.unhandledTables.Load() > 0) {
-		return
-	}
+func (m *MetaClient) hasClearedNativeMailboxCursor(evt *messagix.NativeMailboxCursorEvent) bool {
 	m.lastNativeCursorSaveLock.Lock()
 	defer m.lastNativeCursorSaveLock.Unlock()
-	if (evt.Cursor == m.LoginMeta.NativeMailboxCursor && evt.Sentinel == m.LoginMeta.NativeMailboxSentinel) ||
+	if evt.Cursor == "" && (m.LoginMeta.NativeMailboxCursor != "" || m.LoginMeta.NativeMailboxSentinel != "") {
+		return true
+	}
+	for db, cur := range m.LoginMeta.NativeMailboxCursors {
+		if cur != "" && evt.Cursors[db] == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *MetaClient) saveNativeMailboxCursor(ctx context.Context, force bool) {
+	evt := m.nativeMailboxCursor.Load()
+	if evt == nil {
+		return
+	}
+	unhandled := m.unhandledTables.Load() > 0
+	m.lastNativeCursorSaveLock.Lock()
+	defer m.lastNativeCursorSaveLock.Unlock()
+	if unhandled {
+		var cleared bool
+		if evt.Cursor == "" && (m.LoginMeta.NativeMailboxCursor != "" || m.LoginMeta.NativeMailboxSentinel != "") {
+			m.LoginMeta.NativeMailboxCursor = ""
+			m.LoginMeta.NativeMailboxSentinel = ""
+			cleared = true
+		}
+		var next map[int64]string
+		for db, cur := range m.LoginMeta.NativeMailboxCursors {
+			if cur != "" && evt.Cursors[db] == "" {
+				if next == nil {
+					next = maps.Clone(m.LoginMeta.NativeMailboxCursors)
+				}
+				delete(next, db)
+				cleared = true
+			}
+		}
+		if next != nil {
+			m.LoginMeta.NativeMailboxCursors = next
+		}
+		if cleared {
+			if err := m.UserLogin.Save(ctx); err != nil {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to clear native mailbox cursor")
+			}
+		}
+		return
+	}
+	if (evt.Cursor == m.LoginMeta.NativeMailboxCursor &&
+		evt.Sentinel == m.LoginMeta.NativeMailboxSentinel &&
+		evt.RegionHint == m.LoginMeta.NativeMailboxRegion &&
+		maps.Equal(evt.Cursors, m.LoginMeta.NativeMailboxCursors)) ||
 		(!force && time.Since(m.lastNativeCursorSave) < time.Minute) {
 		return
 	}
 	m.lastNativeCursorSave = time.Now()
 	m.LoginMeta.NativeMailboxCursor = evt.Cursor
 	m.LoginMeta.NativeMailboxSentinel = evt.Sentinel
+	m.LoginMeta.NativeMailboxCursors = maps.Clone(evt.Cursors)
+	m.LoginMeta.NativeMailboxRegion = evt.RegionHint
 	if err := m.UserLogin.Save(ctx); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to save native mailbox cursor")
 	}

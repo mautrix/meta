@@ -742,12 +742,12 @@ func (ls *LSUpdateThreadMuteSetting) GetThreadKey() int64 {
 }
 
 type LSVerifyHybridThreadExists struct {
-	ThreadKey                    int64      `index:"0" json:",omitempty"`
-	ThreadJID                    int64      `index:"1" json:",omitempty"`
-	ThreadType                   ThreadType `index:"2" json:",omitempty"`
-	IsGroupThread                bool       `index:"5" json:",omitempty"`
-	LastActivityTimestampMS      int64      `index:"6" json:",omitempty"`
-	LastReadWatermarkTimestampMS int64      `index:"7" json:",omitempty"`
+	ThreadKey                    int64      `index:"0" dsindex:"0" json:",omitempty"`
+	ThreadJID                    int64      `index:"1" dsindex:"1" json:",omitempty"`
+	ThreadType                   ThreadType `index:"2" dsindex:"2" json:",omitempty"`
+	IsGroupThread                bool       `index:"5" dsindex:"5" json:",omitempty"`
+	LastActivityTimestampMS      int64      `index:"6" dsindex:"6" json:",omitempty"`
+	LastReadWatermarkTimestampMS int64      `index:"7" dsindex:"7" json:",omitempty"`
 	// 8 = unknown bool (true)
 	// 9 = unknown int64 (0)
 	// 10 = unknown bool (false)
@@ -765,8 +765,8 @@ type LSCreateOpenToE2EEThreadLink struct {
 }
 
 type LSUpdateThreadAuthorityAndMappingWithOTIDFromJID struct {
-	ThreadJID int64 `index:"0" json:",omitempty"`
-	ThreadKey int64 `index:"1" json:",omitempty"`
+	ThreadJID int64 `index:"0" dsindex:"0" json:",omitempty"`
+	ThreadKey int64 `index:"1" dsindex:"1" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }

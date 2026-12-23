@@ -93,7 +93,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		m.saveCookies(context.WithoutCancel(ctx))
 	case *messagix.NativeMailboxCursorEvent:
 		m.nativeMailboxCursor.Store(evt)
-		if evt.Cursor == "" {
+		if evt.Cursor == "" || m.hasClearedNativeMailboxCursor(evt) {
 			m.saveNativeMailboxCursor(ctx, true)
 		}
 	case *messagix.ConnectedEvent:

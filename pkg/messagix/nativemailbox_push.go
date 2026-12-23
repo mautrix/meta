@@ -12,22 +12,13 @@ import (
 
 type nativeMailboxPush struct {
 	*datascript.Program
-	covered bool
+	covered    bool
+	syncFailed bool
 }
 
 // dropped reports whether the push changed something the bridge didn't apply.
 func (push *nativeMailboxPush) dropped() bool {
 	return !push.Complete() && push.HasChanges()
-}
-
-func nativeMailboxNextCursor(payload []byte) (string, error) {
-	program, err := datascript.Parse(payload)
-	if err != nil {
-		return "", err
-	} else if program.NextCursor == "" {
-		return "", errors.New("no next cursor in native mailbox payload")
-	}
-	return program.NextCursor, nil
 }
 
 // hasAdminMessage reports admin messages whose side effects the native push may not carry, like a
@@ -74,15 +65,15 @@ func hasAdminMessage(tbl *table.LSTable) bool {
 	return false
 }
 
-func (c *Client) handleNativeMailboxFrame(ctx context.Context, frame []byte) (*nativeMailboxPush, error) {
+func (c *Client) handleNativeMailboxFrame(ctx context.Context, syncGroup int64, frame []byte) (*nativeMailboxPush, error) {
 	resp, ok := parseNativeMailboxResponse(frame)
 	if !ok {
 		return nil, errors.New("invalid native mailbox response")
 	}
-	return c.handleNativeMailboxPayload(ctx, resp.PayloadBytes())
+	return c.handleNativeMailboxPayload(ctx, syncGroup, resp.PayloadBytes())
 }
 
-func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte) (*nativeMailboxPush, error) {
+func (c *Client) handleNativeMailboxPayload(ctx context.Context, syncGroup int64, payload []byte) (*nativeMailboxPush, error) {
 	if len(payload) == 0 {
 		return &nativeMailboxPush{Program: &datascript.Program{}, covered: true}, nil
 	}
@@ -92,10 +83,26 @@ func (c *Client) handleNativeMailboxPayload(ctx context.Context, payload []byte)
 	}
 	push := &nativeMailboxPush{Program: program}
 	tbl, rows := push.Table()
+	for _, hint := range tbl.LSSetRegionHint {
+		if hint.Unknown0 == nativeMailboxSyncGroup {
+			c.nativeMailbox.setRegionHint(hint.RegionHint)
+		}
+	}
 	complete := push.Complete()
+	push.syncFailed = len(tbl.LSHandleSyncFailure) > 0
 	push.covered = complete && !hasAdminMessage(tbl)
-	c.nativeMailbox.notePush(push)
-	zerolog.Ctx(ctx).Debug().
+	if syncGroup == nativeMailboxSyncGroup {
+		c.nativeMailbox.notePush(push)
+	}
+	logEvt := zerolog.Ctx(ctx).Debug()
+	if !complete && push.HasChanges() {
+		logEvt = zerolog.Ctx(ctx).Warn()
+	}
+	if push.syncFailed {
+		logEvt = logEvt.Str("sync_error", tbl.LSHandleSyncFailure[0].ErrorMessage)
+	}
+	logEvt.
+		Int64("database_id", syncGroup).
 		Int("payload_bytes", len(payload)).
 		Ints64("procedures", push.Procedures).
 		Ints64("sequence_ids", push.SequenceIDs).

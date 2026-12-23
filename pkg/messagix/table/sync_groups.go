@@ -116,8 +116,8 @@ type LSUpsertSequenceID struct {
 }
 
 type LSSetRegionHint struct {
-	Unknown0   int64  `index:"0" json:",omitempty"`
-	RegionHint string `index:"1" json:",omitempty"`
+	Unknown0   int64  `index:"0" dsindex:"0" json:",omitempty"`
+	RegionHint string `index:"1" dsindex:"1" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -218,8 +218,8 @@ type LSDeleteThenInsertBotProfileInfoV2 struct {
 }
 
 type LSHandleSyncFailure struct {
-	DatabaseID   int64  `index:"0" json:",omitempty"`
-	ErrorMessage string `index:"1" json:",omitempty"`
+	DatabaseID   int64  `index:"0" dsindex:"0" json:",omitempty"`
+	ErrorMessage string `index:"1" dsindex:"1" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
