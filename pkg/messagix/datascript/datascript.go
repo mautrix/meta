@@ -192,13 +192,23 @@ func (p procedure) resolve(frame, stack, literals []any) []any {
 	if len(literals) > 0 {
 		candidates = append(candidates, reversed[1:])
 		if len(frame) > 0 {
-			candidates = append(candidates, slices.Concat(frame, reversed), slices.Concat(reversed, frame))
+			candidates = append(candidates, slices.Concat(frame, reversed))
+			if frame[0] == nil {
+				candidates = append(candidates, slices.Concat(frame[1:], reversed))
+			}
+			candidates = append(candidates, slices.Concat(reversed, frame))
 		}
 	} else if len(frame) > 0 {
 		candidates = append(candidates, frame)
+		if frame[0] == nil {
+			candidates = append(candidates, frame[1:])
+		}
 	}
 	if len(stack) > 0 {
 		candidates = append(candidates, slices.Concat(stack, reversed))
+		if stack[0] == nil {
+			candidates = append(candidates, slices.Concat(stack[1:], reversed))
+		}
 	}
 	for _, args := range candidates {
 		if p.accepts(args) {
