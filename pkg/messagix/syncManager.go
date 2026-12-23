@@ -445,7 +445,14 @@ func (sm *SyncManager) GetCursor(db int64) string {
 }
 
 func (c *Client) GetCursor(db int64) string {
-	if c == nil || c.syncManager == nil {
+	if c == nil {
+		return ""
+	}
+	if c.nativeTaskConn() != nil {
+		cursor, _ := c.nativeMailbox.getGroupCursor(db)
+		return cursor
+	}
+	if c.syncManager == nil {
 		return ""
 	}
 	return c.syncManager.GetCursor(db)

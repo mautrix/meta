@@ -83,6 +83,8 @@ func (m *MetaClient) sendPollTask(ctx context.Context, pending *pendingPollSend,
 			err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSHandleFailedTask[0].Message)
 		case len(resp.LSMarkOptimisticMessageFailed) > 0:
 			err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSMarkOptimisticMessageFailed[0].Message)
+		case len(resp.LSUpdateSubscriptErrorMessage) > 0:
+			err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSUpdateSubscriptErrorMessage[0].Message)
 		case len(resp.LSIssueNewError) > 0:
 			err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
 		default:

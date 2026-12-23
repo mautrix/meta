@@ -34,9 +34,13 @@ func (m *MetaClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*b
 		}
 		if len(resp.LSDeleteThenInsertContact) > 0 {
 			return m.wrapUserInfo(resp.LSDeleteThenInsertContact[0]), nil
-		} else {
-			return nil, fmt.Errorf("user info not found via GetContactsFullTask")
 		}
+		for _, contact := range resp.LSVerifyContactRowExists {
+			if contact.ContactId == contactID {
+				return m.wrapUserInfo(contact), nil
+			}
+		}
+		return nil, fmt.Errorf("user info not found via GetContactsFullTask")
 	}
 	return nil, nil
 }

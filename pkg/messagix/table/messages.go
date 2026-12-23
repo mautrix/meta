@@ -569,8 +569,8 @@ type LSEditMessage struct {
 
 // can't spell ?
 type LSReplaceOptimsiticMessage struct {
-	OfflineThreadingId string `index:"0" json:",omitempty"`
-	MessageId          string `index:"1" json:",omitempty"`
+	OfflineThreadingId string `index:"0" dsindex:"0" json:",omitempty"`
+	MessageId          string `index:"1" dsindex:"1" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -588,9 +588,9 @@ type LSUpdateMessagesOptimisticContext struct {
 }
 
 type LSReplaceOptimisticReaction struct {
-	ThreadKey int64  `index:"0" json:",omitempty"`
-	ActorId   int64  `index:"1" json:",omitempty"`
-	MessageId string `index:"2" json:",omitempty"`
+	ThreadKey int64  `index:"0" dsindex:"0" json:",omitempty"`
+	ActorId   int64  `index:"1" dsindex:"1" json:",omitempty"`
+	MessageId string `index:"2" dsindex:"2" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -608,8 +608,8 @@ func (ls *LSDeleteThenInsertMessageRequest) GetThreadKey() int64 {
 }
 
 type LSMarkOptimisticMessageFailed struct {
-	OTID    string `index:"0" json:",omitempty"`
-	Message string `index:"1" json:",omitempty"`
+	OTID    string `index:"0" dsindex:"1" json:",omitempty"`
+	Message string `index:"1" dsindex:"2" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
@@ -623,18 +623,18 @@ type LSHandleFailedTask struct {
 }
 
 type LSUpdateSubscriptErrorMessage struct {
-	ThreadKey int64  `index:"0" json:",omitempty"`
-	OTID      string `index:"1" json:",omitempty"`
-	Message   string `index:"2" json:",omitempty"`
+	ThreadKey int64  `index:"0" dsindex:"0" json:",omitempty"`
+	OTID      string `index:"1" dsindex:"1" json:",omitempty"`
+	Message   string `index:"2" dsindex:"2" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
 
 type LSIssueNewError struct {
-	TaskID       int64  `index:"0" json:",omitempty"`
-	ErrorCode    int64  `index:"1" json:",omitempty"`
-	ErrorTitle   string `index:"2" json:",omitempty"`
-	ErrorMessage string `index:"3" json:",omitempty"`
+	TaskID       int64  `index:"0" dsindex:"0" json:",omitempty"`
+	ErrorCode    int64  `index:"1" dsindex:"1" json:",omitempty"`
+	ErrorTitle   string `index:"2" dsindex:"2" json:",omitempty"`
+	ErrorMessage string `index:"3" dsindex:"3" json:",omitempty"`
 
 	Unrecognized map[int]any `json:",omitempty"`
 }

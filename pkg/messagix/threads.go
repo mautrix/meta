@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"strconv"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
 func (c *Client) ExecuteTasks(ctx context.Context, tasks ...socket.Task) (*table.LSTable, error) {
@@ -15,6 +17,11 @@ func (c *Client) ExecuteTasks(ctx context.Context, tasks ...socket.Task) (*table
 		return nil, ErrClientIsNil
 	} else if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if tc := c.nativeTaskConn(); tc != nil {
+		return c.executeNativeTasks(ctx, tc, tasks...)
+	} else if c.Platform == types.MessengerLiteAndroid && c.nativeMailboxEnabled && (c.socket == nil || c.configs == nil) {
+		return nil, dgw.ErrSocketNotOpen
 	}
 	tskm := c.newTaskManager()
 	for _, task := range tasks {
@@ -45,6 +52,11 @@ func (c *Client) ExecuteStatelessTask(ctx context.Context, task socket.Task) err
 		return ErrClientIsNil
 	} else if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if tc := c.nativeTaskConn(); tc != nil {
+		return c.executeNativeStatelessTask(ctx, tc, task)
+	} else if c.Platform == types.MessengerLiteAndroid && c.nativeMailboxEnabled && (c.socket == nil || c.configs == nil) {
+		return dgw.ErrSocketNotOpen
 	}
 	innerPayload, queueName := task.Create()
 	label := task.GetLabel()

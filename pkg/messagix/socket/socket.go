@@ -7,6 +7,7 @@ import (
 type TaskPayload struct {
 	EpochId     int64      `json:"epoch_id"`
 	DataTraceId string     `json:"data_trace_id,omitempty"`
+	Format      string     `json:"format,omitempty"`
 	Tasks       []TaskData `json:"tasks,omitempty"`
 	VersionId   string     `json:"version_id"`
 }
