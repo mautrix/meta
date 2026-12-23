@@ -47,6 +47,14 @@ func (m *ModuleParser) handleConfigData(configData *ModuleEntry, reflectedMs ref
 	if len(configData.Data) < 3 {
 		return nil
 	}
+	if strings.HasPrefix(configData.Name, "cr:") {
+		switch gjson.GetBytes(configData.Data[1], "__rc.0").Str {
+		case "WmiMessengerOpenIgnitionStart":
+			m.configs.MessengerOpenIgnitionStart = true
+		case "WmiMessengerOpenIgnition":
+			m.configs.MessengerOpenIgnition = true
+		}
+	}
 
 	var configID int
 	if err := json.Unmarshal(configData.Data[2], &configID); err != nil {
@@ -183,7 +191,7 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 	return nil
 }
 
-var messengerOpenWritePaths = []string{"#.gkxData.9575.result", "#.qexData.2933.r", "#.qexData.2960.r", "#.qexData.848.r"}
+var messengerOpenWritePaths = []string{"#.gkxData.9575.result", "#.gkxData.30559.result", "#.gkxData.30561.result", "#.qexData.2933.r", "#.qexData.2960.r", "#.qexData.848.r"}
 
 func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
 	for _, path := range messengerOpenWritePaths {
@@ -193,6 +201,9 @@ func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
 				m.configs.MessengerOpenWrite = true
 			}
 		}
+	}
+	for _, res := range gjson.GetBytes(data, "#.justknobxData.4794.r").Array() {
+		m.configs.MessengerOpenIgnitionMaxStarts = res.Int()
 	}
 }
 

@@ -24,6 +24,10 @@ type Configs struct {
 	ParentThreadKeys   []int64
 
 	MessengerOpenWrite bool
+
+	MessengerOpenIgnitionStart     bool
+	MessengerOpenIgnition          bool
+	MessengerOpenIgnitionMaxStarts int64
 }
 
 func NewConfigs(client Client) *Configs {
