@@ -19,8 +19,8 @@ var (
 		"login.step.instagram.complete.instructions", "Logged in as {name} ({id})",
 		l10n.WithComment("name is the Instagram account's display name, id is its numeric user ID"),
 	)
-	msgStepWebChallengeInstructions = L.Define("login.step.instagram.web_challenge.instructions", "Instagram needs you to finish a verification step. Complete it in the browser (you may need to sign in again), then your login will continue here.")
-	msgStepWebLoginInstructions     = L.Define("login.step.instagram.web_login.instructions", "Instagram couldn't sign you in here. Sign in on Instagram's page instead, then your login will continue here.")
+	msgStepWebChallengeInstructions = L.Define("login.step.instagram.web_challenge.instructions", "Instagram needs you to confirm it's you on its page.")
+	msgStepWebLoginInstructions     = L.Define("login.step.instagram.web_login.instructions", "Instagram needs you to sign in on its page to confirm it's you.")
 	msgStepInboxRetryInstructions   = L.Define("login.step.instagram.inbox_retry.instructions", "Your device couldn't load the Instagram inbox. Check your connection and retry to finish signing in.")
 	msgFieldRetryName               = L.Define("login.field.instagram.retry.name", "Finish signing in")
 	msgFieldRetryOptionRetry        = L.Define("login.field.instagram.retry.option.retry_loading_inbox", "Retry loading inbox")

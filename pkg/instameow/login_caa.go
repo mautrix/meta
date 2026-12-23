@@ -454,13 +454,16 @@ func (c *Client) doInstagramCAALoginSteps(ctx context.Context, userInput map[str
 	if err != nil {
 		return nil, err
 	}
+	credentialsStep := func() (*bridgev2.LoginStep, error) {
+		state.Browser.State = bloks.StateEmailPasswordPage
+		step, stepErr := state.Browser.DoLoginStep(ctx, nil)
+		state.Browser.State = bloks.StateInitialInstagram
+		return step, stepErr
+	}
 	if state.Browser.State == bloks.StateInitialInstagram {
 		username, password := userInput["username"], userInput["password"]
 		if username == "" || password == "" {
-			state.Browser.State = bloks.StateEmailPasswordPage
-			step, stepErr := state.Browser.DoLoginStep(ctx, nil)
-			state.Browser.State = bloks.StateInitialInstagram
-			return step, stepErr
+			return credentialsStep()
 		}
 		delete(userInput, "username")
 		delete(userInput, "password")
@@ -498,6 +501,9 @@ func (c *Client) doInstagramCAALoginSteps(ctx context.Context, userInput map[str
 	for automaticSteps := 0; state.Browser.State != bloks.StateSuccess; automaticSteps++ {
 		if automaticSteps >= instagramCAAAutomaticStepLimit {
 			return nil, errors.New("instagram CAA login exceeded automatic step limit")
+		}
+		if state.Browser.State == bloks.StateInitialInstagram {
+			return credentialsStep()
 		}
 		if exactAccount {
 			switch state.Browser.State {

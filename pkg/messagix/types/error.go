@@ -46,12 +46,22 @@ func (gqe *GraphQLError) Error() string {
 	if gqe.Summary != "" || gqe.Description != "" {
 		message = fmt.Sprintf("%s - %s", gqe.Summary, gqe.Description)
 	}
-	return fmt.Sprintf("graphql error at %s: %s", strings.Join(exslices.CastFunc(gqe.Path, func(from any) string { return fmt.Sprint(from) }), "."), message)
+	path := strings.Join(exslices.CastFunc(gqe.Path, func(from any) string { return fmt.Sprint(from) }), ".")
+	if path != "" && gqe.Code != 0 {
+		return fmt.Sprintf("graphql error %d at %s: %s", gqe.Code, path, message)
+	} else if path != "" {
+		return fmt.Sprintf("graphql error at %s: %s", path, message)
+	} else if gqe.Code != 0 {
+		return fmt.Sprintf("graphql error %d: %s", gqe.Code, message)
+	}
+	return fmt.Sprintf("graphql error: %s", message)
 }
 
 func (gqe *GraphQLError) HumanError() string {
 	return gqe.Description
 }
+
+const GraphQLErrorCodeRateLimited = 1675004
 
 var ErrPleaseLogIn = &ErrorResponse{ErrorCode: 1357001}
 var ErrPleaseReloadPage = &ErrorResponse{ErrorCode: 1357004}
@@ -62,19 +72,41 @@ func (er *ErrorResponse) Is(other error) bool {
 	return errors.As(other, &otherLS) && er.ErrorCode == otherLS.ErrorCode
 }
 
+var errNullGraphQLError = errors.New("graphql error: null")
+
+func (er *ErrorResponse) IsRateLimited() bool {
+	if er.ErrorCode == GraphQLErrorCodeRateLimited {
+		return true
+	}
+	for _, gqlErr := range er.Errors {
+		if gqlErr != nil && gqlErr.Code == GraphQLErrorCodeRateLimited {
+			return true
+		}
+	}
+	return false
+}
+
 func (er *ErrorResponse) AsError() error {
 	if er.ErrorCode != 0 {
 		return er
-	} else if len(er.Errors) > 0 {
-		return er.WrapGQLErrors()
 	}
-	return nil
+	return er.WrapGQLErrors()
 }
 
 func (er *ErrorResponse) WrapGQLErrors() error {
-	return errors.Join(exslices.CastFunc(er.Errors, func(from *GraphQLError) error {
-		return from
-	})...)
+	if len(er.Errors) == 0 {
+		return nil
+	}
+	errs := make([]error, 0, len(er.Errors))
+	for _, gqlErr := range er.Errors {
+		if gqlErr != nil {
+			errs = append(errs, gqlErr)
+		}
+	}
+	if len(errs) == 0 {
+		return errNullGraphQLError
+	}
+	return errors.Join(errs...)
 }
 
 func (er *ErrorResponse) HumanError() string {

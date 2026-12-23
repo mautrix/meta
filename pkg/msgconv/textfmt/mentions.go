@@ -62,13 +62,13 @@ func parseMetaMentions(ctx context.Context, text string, mentions []socket.Menti
 				droppedSameOffset++
 			}
 			continue
-		} else if mention.Offset >= len(utf16Text) {
+		} else if mention.Offset >= len(utf16Text) || mention.Length < 0 {
 			zerolog.Ctx(ctx).Warn().Msg("Ignoring mention outside of message")
 			continue
 		}
-		end := mention.Offset + mention.Length
-		if end > len(utf16Text) {
-			end = len(utf16Text)
+		end := len(utf16Text)
+		if mention.Length < end-mention.Offset {
+			end = mention.Offset + mention.Length
 		}
 		placeholder := random.String(10)
 		output.WriteString(utf16Text[prevEnd:mention.Offset].String())

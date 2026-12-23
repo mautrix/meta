@@ -97,7 +97,7 @@ func DownscaleGIF(ctx context.Context, data []byte) ([]byte, error) {
 	inputPath := filepath.Join(tempDir, "input.gif")
 	palettePath := filepath.Join(tempDir, "palette.png")
 	outputPath := filepath.Join(tempDir, "output.gif")
-	err = os.WriteFile(inputPath, data, 0600)
+	err = os.WriteFile(inputPath, data, 0o640)
 	if err != nil {
 		return nil, err
 	}

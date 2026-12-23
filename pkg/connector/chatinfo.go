@@ -49,6 +49,11 @@ const (
 	powerAdmin      = 50
 	powerSuperAdmin = 75
 
+	powerGroupDefault    = 0
+	powerGroupModerator  = 50
+	powerGroupAdmin      = 75
+	powerGroupSuperAdmin = 95
+
 	contactAuthorityAuthoritative = 80
 	contactTypePage               = 2
 	contactCapMessageAndReply     = 1<<0 | 1<<1
@@ -322,6 +327,7 @@ func (m *MetaClient) makeMinimalChatInfo(threadID int64, threadType table.Thread
 	if m.LoginMeta.Platform.IsMessenger() && threadType == table.GROUP_THREAD {
 		members.PowerLevels = &bridgev2.PowerLevelOverrides{Events: map[event.Type]int{
 			event.EventUnstablePollResponse: powerDefault,
+			event.StatePowerLevels:          powerGroupAdmin,
 		}}
 	}
 	if threadType == table.ENCRYPTED_OVER_WA_ONE_TO_ONE {
@@ -476,11 +482,11 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 func (m *MetaClient) wrapChatMember(tbl *table.LSAddParticipantIdToGroupThread) bridgev2.ChatMember {
 	var power int
 	if tbl.IsSuperAdmin {
-		power = 95
+		power = powerGroupSuperAdmin
 	} else if tbl.IsAdmin {
-		power = 75
+		power = powerGroupAdmin
 	} else if tbl.IsModerator {
-		power = 50
+		power = powerGroupModerator
 	}
 	return bridgev2.ChatMember{
 		EventSender: m.makeEventSender(tbl.ContactId),

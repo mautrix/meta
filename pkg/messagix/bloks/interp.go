@@ -19,6 +19,9 @@ import (
 
 type CheckpointError struct {
 	error
+	URL                         string
+	UID                         int64
+	StartInternalWebviewFromURL bool
 }
 
 type ToastError struct {
@@ -46,13 +49,14 @@ type InterpBridge struct {
 	DeleteSecureNonce      func(ctx context.Context, nonceType, userID string)
 	DoPageRPC              func(ctx context.Context, name string, params map[string]string) (*BloksBundle, error)
 	DoActionRPC            func(ctx context.Context, name string, params map[string]string) (*BloksScriptNode, error)
-	DisplayNewScreen       func(context.Context, string, *BloksBundle) error
+	DisplayNewScreen       func(ctx context.Context, name, tag string, page *BloksBundle) error
 	HandleLoginResponse    func(ctx context.Context, data string) error
 	StartTimer             func(name string, interval time.Duration, callback func(context.Context) error) error
 	CancelTimer            func(name string) error
 	OpenURL                func(url string) error
 	OpenDialog             func(context.Context, *BloksDialog) error
 	PopScreen              func(context.Context, string) error
+	UnwindToScreen         func(ctx context.Context, tag string) error
 	HandleVariableChange   func(ctx context.Context, name string, value *BloksScriptLiteral) error
 
 	ShowLoggedInResetPassword func(ctx context.Context) error
@@ -81,7 +85,7 @@ type Interpreter struct {
 	SessionStore map[string]*BloksScriptLiteral
 }
 
-func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *Interpreter, clearLocals bool) (*Interpreter, error) {
+func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *Interpreter, clearLocals bool) (res *Interpreter, err error) {
 	p := b.Layout.Payload
 	scripts := map[BloksScriptID]*BloksLambda{}
 	payloads := map[BloksPayloadID]*BloksBundleRef{}
@@ -89,13 +93,32 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 	globals := map[BloksVariableID]*BloksScriptLiteral{}
 	locals := map[BloksVariableID]*BloksScriptLiteral{}
 	sessionStore := map[string]*BloksScriptLiteral{}
+	var navigated bool
 	if old != nil {
 		maps.Copy(scripts, old.Scripts)
 		maps.Copy(payloads, old.Payloads)
 		maps.Copy(values, old.Values)
-		maps.Copy(globals, old.GlobalVars)
+		if old.GlobalVars == nil {
+			old.GlobalVars = globals
+		} else {
+			globals = old.GlobalVars
+		}
 		maps.Copy(locals, old.LocalVars)
-		maps.Copy(sessionStore, old.SessionStore)
+		if old.SessionStore == nil {
+			old.SessionStore = sessionStore
+		} else {
+			sessionStore = old.SessionStore
+		}
+		globalsBackup := maps.Clone(globals)
+		sessionBackup := maps.Clone(sessionStore)
+		defer func() {
+			if err != nil && !navigated {
+				clear(globals)
+				maps.Copy(globals, globalsBackup)
+				clear(sessionStore)
+				maps.Copy(sessionStore, sessionBackup)
+			}
+		}()
 	}
 	for id, script := range p.Scripts {
 		scripts[id] = &BloksLambda{
@@ -200,7 +223,7 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 		}
 	}
 	if br.DisplayNewScreen == nil {
-		br.DisplayNewScreen = func(ctx context.Context, name string, bb *BloksBundle) error {
+		br.DisplayNewScreen = func(ctx context.Context, name, tag string, bb *BloksBundle) error {
 			return fmt.Errorf("unhandled new screen %s", name)
 		}
 	}
@@ -234,10 +257,28 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 			return fmt.Errorf("unhandled screen pop")
 		}
 	}
+	if br.UnwindToScreen == nil {
+		br.UnwindToScreen = func(_ context.Context, tag string) error {
+			return fmt.Errorf("unhandled screen unwind to %s", tag)
+		}
+	}
 	if br.HandleVariableChange == nil {
 		br.HandleVariableChange = func(ctx context.Context, name string, value *BloksScriptLiteral) error {
 			return nil
 		}
+	}
+	if old != nil {
+		origDisplay := br.DisplayNewScreen
+		br.DisplayNewScreen = func(ctx context.Context, name, tag string, bb *BloksBundle) error {
+			err := origDisplay(ctx, name, tag, bb)
+			if err == nil {
+				navigated = true
+			}
+			return err
+		}
+		defer func() {
+			br.DisplayNewScreen = origDisplay
+		}()
 	}
 	for _, item := range p.Variables {
 		// We already handled the static variables
@@ -281,6 +322,7 @@ func (interp *Interpreter) MergeActionBundle(ctx context.Context, b *BloksBundle
 	interp.Values = newInterp.Values
 	interp.LocalVars = newInterp.LocalVars
 	interp.GlobalVars = newInterp.GlobalVars
+	interp.SessionStore = newInterp.SessionStore
 	return nil
 }
 
@@ -414,6 +456,41 @@ func findTreePropNode(
 		}
 	}
 	return nil, nil
+}
+
+func evalScreenTag(ctx context.Context, i *Interpreter, form *BloksScriptNode) string {
+	makeCall, ok := form.Content.(*BloksScriptFuncall)
+	if !ok || makeCall.Function != "bk.action.tree.Make" || len(makeCall.Args) < 1 || len(makeCall.Args)%2 != 1 {
+		return ""
+	}
+	treeID, err := evalAs[int64](ctx, i, &makeCall.Args[0], "tree.make")
+	if err != nil {
+		return ""
+	}
+	var tagAttr int64
+	switch treeID {
+	case 13647:
+		tagAttr = 40
+	case 13784:
+		tagAttr = 45
+	case 16237, 16338:
+		tagAttr = 38
+	default:
+		return ""
+	}
+	prop, err := findTreePropNode(ctx, i, form, tagAttr, "screen tag")
+	if err != nil || prop == nil {
+		return ""
+	}
+	if subCall, ok := prop.Content.(*BloksScriptFuncall); ok && subCall.Function == "bk.action.tree.Make" {
+		return ""
+	}
+	value, err := i.Evaluate(ctx, prop)
+	if err != nil || value == nil {
+		return ""
+	}
+	tag, _ := value.Value().(string)
+	return tag
 }
 
 func evalOptionalTreeStringProp(
@@ -572,15 +649,15 @@ func InterpBindArgs(ctx context.Context, args ...any) context.Context {
 }
 
 type checkpointsFlowErrorData struct {
-	URL                         string `json:"url"`
-	FlowID                      int64  `json:"flow_id"`
-	UID                         int64  `json:"uid"`
-	ShowNativeCheckpoints       bool   `json:"show_native_checkpoints"`
-	StartInternalWebviewFromURL bool   `json:"start_internal_webview_from_url"`
+	URL                         string      `json:"url"`
+	FlowID                      json.Number `json:"flow_id"`
+	UID                         json.Number `json:"uid"`
+	ShowNativeCheckpoints       bool        `json:"show_native_checkpoints"`
+	StartInternalWebviewFromURL bool        `json:"start_internal_webview_from_url"`
 }
 
 type checkpointsFlowError struct {
-	UID              int64                    `json:"uid"`
+	UID              json.Number              `json:"uid"`
 	Code             int                      `json:"code"`
 	Message          any                      `json:"message"`
 	ErrorUserTitle   string                   `json:"error_user_title"`
@@ -639,6 +716,9 @@ func getBloksType(lit *BloksScriptLiteral) (int64, error) {
 }
 
 func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*BloksScriptLiteral, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if lit, ok := form.Content.(*BloksScriptLiteral); ok {
 		return lit, nil
 	}
@@ -1717,11 +1797,12 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
+		tag := evalScreenTag(ctx, i, &call.Args[0])
 		bundle, err := evalAs[*BloksBundleRef](ctx, i, &call.Args[1], "opensyncscreen")
 		if err != nil {
 			return nil, err
 		}
-		err = i.Bridge.DisplayNewScreen(ctx, name, bundle.Bundle)
+		err = i.Bridge.DisplayNewScreen(ctx, name, tag, bundle.Bundle)
 		if err != nil {
 			return nil, err
 		}
@@ -1754,6 +1835,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
+		tag := evalScreenTag(ctx, i, &call.Args[0])
 		params, err := evalAs[map[string]*BloksScriptLiteral](ctx, i, &call.Args[2], "pushscreen")
 		if err != nil {
 			return nil, err
@@ -1770,7 +1852,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		err = i.Bridge.DisplayNewScreen(ctx, name, page)
+		err = i.Bridge.DisplayNewScreen(ctx, name, tag, page)
 		if err != nil {
 			return nil, err
 		}
@@ -1866,7 +1948,16 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		return nil, CheckpointError{fmt.Errorf("%s: %s", flow.Error.ErrorUserTitle, flow.Error.ErrorUserMessage)}
+		uid, _ := flow.Error.ErrorData.UID.Int64()
+		if uid == 0 {
+			uid, _ = flow.Error.UID.Int64()
+		}
+		return nil, CheckpointError{
+			error:                       fmt.Errorf("%s: %s", flow.Error.ErrorUserTitle, flow.Error.ErrorUserMessage),
+			URL:                         flow.Error.ErrorData.URL,
+			UID:                         uid,
+			StartInternalWebviewFromURL: flow.Error.ErrorData.StartInternalWebviewFromURL,
+		}
 	case "ig.action.cdsdialog.OpenDialog":
 		if len(call.Args) < 1 {
 			return nil, fmt.Errorf("instagram dialog has no model argument")
@@ -1891,6 +1982,18 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			style = "default"
 		}
 		if err = i.Bridge.PopScreen(ctx, style); err != nil {
+			return nil, err
+		}
+		return BloksNothing, nil
+	case "bk.action.cds.UnwindToScreen":
+		if len(call.Args) < 1 {
+			return nil, fmt.Errorf("unwind to screen has no screen id argument")
+		}
+		tag, err := evalAs[string](ctx, i, &call.Args[0], "unwind to screen")
+		if err != nil {
+			return nil, err
+		}
+		if err = i.Bridge.UnwindToScreen(ctx, tag); err != nil {
 			return nil, err
 		}
 		return BloksNothing, nil

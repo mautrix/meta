@@ -246,10 +246,17 @@ func (c *HTTPClient) MakeGraphQLRequest(ctx context.Context, name string, variab
 		})
 	}
 	if err == nil && resp != nil {
-		c.parent.GetCookies().UpdateFromResponse(resp)
+		c.updateCookies(ctx, resp)
 	}
 	respData = bytes.TrimPrefix(respData, AntiJSPrefix)
 	return resp, respData, err
+}
+
+func wrapLSGraphQLError(resp *types.ErrorResponse, err error) error {
+	if resp.IsRateLimited() {
+		return fmt.Errorf("%w: %w", ErrRateLimited, err)
+	}
+	return err
 }
 
 func (c *HTTPClient) MakeLSRequest(ctx context.Context, variables *graphql.LSPlatformGraphQLLightspeedVariables, reqType int) (*table.LSTable, error) {
@@ -295,9 +302,12 @@ func (c *HTTPClient) MakeLSRequest(ctx context.Context, variables *graphql.LSPla
 			Int("error_code", graphQLData.ErrorCode).
 			Msg("GraphQL error in lightspeed request")
 		if graphQLData.Data == nil {
-			return nil, fmt.Errorf("graphql error %w", &graphQLData.ErrorResponse)
+			return nil, wrapLSGraphQLError(&graphQLData.ErrorResponse, fmt.Errorf("graphql error %w", &graphQLData.ErrorResponse))
 		}
 	} else if graphQLData.Data == nil {
+		if err = graphQLData.WrapGQLErrors(); err != nil {
+			return nil, wrapLSGraphQLError(&graphQLData.ErrorResponse, err)
+		}
 		c.log.Debug().RawJSON("respBody", respBody).Msg("LS response with no data and no error")
 		return nil, fmt.Errorf("graphql request didn't return data")
 	}
@@ -309,9 +319,13 @@ func (c *HTTPClient) MakeLSRequest(ctx context.Context, variables *graphql.LSPla
 	} else if graphQLData.Data.Viewer.LightspeedWebRequest != nil {
 		lightSpeedRes = []byte(graphQLData.Data.Viewer.LightspeedWebRequest.Payload)
 		deps = graphQLData.Data.Viewer.LightspeedWebRequest.Dependencies
-	} else {
-		if graphQLData.Errors != nil {
-			return nil, graphQLData.WrapGQLErrors()
+	}
+	if len(lightSpeedRes) == 0 {
+		if err = graphQLData.AsError(); err != nil {
+			if graphQLData.ErrorCode != 0 {
+				err = fmt.Errorf("graphql error %w", err)
+			}
+			return nil, wrapLSGraphQLError(&graphQLData.ErrorResponse, err)
 		}
 		c.log.Debug().RawJSON("respBody", respBody).Msg("LS response with no lightspeed response data and no error")
 		return nil, fmt.Errorf("graphql request didn't return LS data")

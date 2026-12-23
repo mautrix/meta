@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,14 @@ func (ic *IGClient) processMailbox(ctx, retryCtx context.Context, mailbox *slide
 	}
 	startTS := time.Now()
 
+	mailbox.ThreadsByFolder.Edges = slices.DeleteFunc(mailbox.ThreadsByFolder.Edges, func(node slidetypes.Node[slidetypes.WrappedThreadInfo]) bool {
+		thread := node.Node.AsIGDirectThread
+		if thread == nil || thread.Viewer == nil || slices.Contains(thread.Users, nil) {
+			zerolog.Ctx(ctx).Warn().Str("thread_igid", node.Node.ID).Msg("Skipping invalid thread in mailbox")
+			return true
+		}
+		return false
+	})
 	events := make([]bridgev2.RemoteEvent, 0, len(mailbox.ThreadsByFolder.Edges))
 	for _, node := range mailbox.ThreadsByFolder.Edges {
 		if retryCtx.Err() != nil {

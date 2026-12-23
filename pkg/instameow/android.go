@@ -36,9 +36,17 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
+const maxAvatarDimension = 4096
+
 func (c *Client) EditGroupAvatar(ctx context.Context, threadID string, avatar []byte) error {
 	detectedType := http.DetectContentType(avatar)
 	if detectedType != "image/jpeg" && detectedType != "image/png" {
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(avatar))
+		if err != nil {
+			return fmt.Errorf("failed to decode avatar image config: %w", err)
+		} else if cfg.Width > maxAvatarDimension || cfg.Height > maxAvatarDimension {
+			return fmt.Errorf("avatar image is too large (%dx%d)", cfg.Width, cfg.Height)
+		}
 		img, _, err := image.Decode(bytes.NewReader(avatar))
 		if err != nil {
 			return fmt.Errorf("failed to decode avatar image: %w", err)
