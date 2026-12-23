@@ -24,6 +24,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -57,6 +58,13 @@ var ErrServerRejectedMessage = bridgev2.WrapErrorInStatus(errors.New("server rej
 	WithMessage("rejected by Facebook, if this keeps happening, check the Facebook website or app for a notice on your account").
 	WithStatus(event.MessageStatusFail).
 	WithErrorReason(event.MessageStatusNetworkError).
+	WithIsCertain(true).
+	WithSendNotice(true)
+
+var ErrRecipientUnavailable = bridgev2.WrapErrorInStatus(errors.New("recipient unavailable on Messenger")).
+	WithMessage("this person is unavailable on Messenger").
+	WithStatus(event.MessageStatusFail).
+	WithErrorReason(event.MessageStatusNoPermission).
 	WithIsCertain(true).
 	WithSendNotice(true)
 
@@ -109,6 +117,55 @@ func (m *MetaClient) getTrayStickerID(ctx context.Context, msg *bridgev2.MatrixM
 	return 0
 }
 
+func findOptimisticMessageFailure(failures []*table.LSMarkOptimisticMessageFailed, otidStr string) *table.LSMarkOptimisticMessageFailed {
+	var fallback *table.LSMarkOptimisticMessageFailed
+	for _, failed := range failures {
+		if failed == nil {
+			continue
+		}
+		if failed.OTID == otidStr {
+			return failed
+		}
+		if failed.OTID == "" && fallback == nil {
+			fallback = failed
+		}
+	}
+	return fallback
+}
+
+func (m *MetaClient) markUnavailableDMOnSendFailure(ctx context.Context, client *messagix.Client, portal *bridgev2.Portal, threadType table.ThreadType) bool {
+	if client == nil ||
+		!m.LoginMeta.Platform.IsMessenger() ||
+		!threadType.IsOneToOne() ||
+		threadType.IsWhatsApp() ||
+		portal.RoomType != database.RoomTypeDM ||
+		portal.UserBlocked {
+		return false
+	}
+	contactID := metaid.ParseFBPortalID(portal.ID)
+	if contactID <= 0 || metaid.MakeUserLoginID(contactID) == m.UserLogin.ID {
+		return false
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := client.ExecuteTasks(lookupCtx, &socket.GetContactsFullTask{
+		ContactID: contactID,
+	})
+	if err != nil || resp == nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Int64("contact_id", contactID).Msg("Failed to fetch contact info after send failure")
+		return false
+	}
+	contact := latestAuthoritativeContact(resp.LSDeleteThenInsertContact, contactID)
+	readOnly, known := contactDMReadOnly(contact)
+	if !known || !readOnly {
+		return false
+	}
+	if portal.MXID != "" {
+		go m.UserLogin.QueueRemoteEvent(m.makeDMReadOnlyChangeEvent(portal.PortalKey, contactID, contact, true, "SendFailure"))
+	}
+	return true
+}
+
 func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
 	if m.LoginMeta.Cookies == nil {
 		return nil, bridgev2.ErrNotLoggedIn
@@ -116,9 +173,10 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	log := zerolog.Ctx(ctx)
 
 	portalMeta := msg.Portal.Metadata.(*metaid.PortalMetadata)
+	threadType := portalMeta.ThreadType
 	otid := getOTID(msg.InputTransactionID)
 
-	switch portalMeta.ThreadType {
+	switch threadType {
 	case table.ENCRYPTED_OVER_WA_ONE_TO_ONE, table.ENCRYPTED_OVER_WA_GROUP:
 		if !m.e2eeConnectWaiter.WaitTimeout(ConnectWaitTimeout) {
 			return nil, ErrNotConnected
@@ -197,15 +255,17 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		otidStr := strconv.FormatInt(otid, 10)
 
 		var resp *table.LSTable
+		var client *messagix.Client
 
 		// An attempt that fails after the tasks were written may still have been delivered, so later
 		// failures can't be certain either.
 		maybeSent := false
 		for retries := 0; retries < 5; retries++ {
-			if err = m.Client.WaitUntilCanSendMessages(ctx, 15*time.Second); err != nil {
+			client = m.Client
+			if err = client.WaitUntilCanSendMessages(ctx, 15*time.Second); err != nil {
 				log.Err(err).Msg("Error waiting to be able to send messages, retrying")
 			} else {
-				resp, err = m.Client.ExecuteTasks(ctx, tasks...)
+				resp, err = client.ExecuteTasks(ctx, tasks...)
 				if err == nil {
 					break
 				}
@@ -235,8 +295,11 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 			}
 			if len(msgID) == 0 {
 				log.Warn().Any("response", resp).Msg("Message send response didn't include message ID")
-				for _, failed := range resp.LSMarkOptimisticMessageFailed {
+				if failed := findOptimisticMessageFailure(resp.LSMarkOptimisticMessageFailed, otidStr); failed != nil {
 					log.Warn().Str("message", failed.Message).Msg("Sending message failed (optimistic)")
+					if m.markUnavailableDMOnSendFailure(ctx, client, msg.Portal, threadType) {
+						return nil, fmt.Errorf("%w: %s", ErrRecipientUnavailable, failed.Message)
+					}
 					return nil, fmt.Errorf("%w: %s", ErrServerRejectedMessage, failed.Message)
 				}
 				for _, failed := range resp.LSHandleFailedTask {

@@ -59,6 +59,8 @@ const marketplaceFolderThreadKey = -12
 type VerifyThreadExistsEvent struct {
 	*table.LSVerifyThreadExists
 	m *MetaClient
+
+	DMReadOnly *bool
 }
 
 var (
@@ -132,7 +134,7 @@ func (evt *VerifyThreadExistsEvent) GetChatInfo(ctx context.Context, portal *bri
 	}
 	chatInfo := evt.m.makeMinimalChatInfo(evt.ThreadKey, threadType, evt.ParentThreadKey)
 	chatInfo.MessageRequest = ptr.Ptr(evt.FolderName == folderPending)
-	return chatInfo, nil
+	return evt.m.applyDMReadOnlyToPortalChatInfo(portal, chatInfo, evt.DMReadOnly), nil
 }
 
 type FBMessageEvent struct {
@@ -674,6 +676,7 @@ type FBChatResync struct {
 	m         *MetaClient
 
 	UncertainReceiver bool
+	DMReadOnly        *bool
 
 	filled bool
 }
@@ -757,6 +760,9 @@ func (r *FBChatResync) GetChatInfo(ctx context.Context, portal *bridgev2.Portal)
 		self := r.Info.Members.MemberMap[networkid.UserID(r.m.UserLogin.ID)]
 		r.Info.Members.MemberMap = make(map[networkid.UserID]bridgev2.ChatMember, len(r.Members))
 		for id, member := range r.Members {
+			if r.Info.Members.OtherUserID != "" {
+				member.PowerLevel = nil
+			}
 			r.Info.Members.MemberMap[metaid.MakeUserID(id)] = member
 		}
 		if r.Info.Members.TotalMemberCount > 0 {
@@ -777,7 +783,7 @@ func (r *FBChatResync) GetChatInfo(ctx context.Context, portal *bridgev2.Portal)
 			r.Info.Members.MemberMap = makeNoteToSelfMembers(portal.OtherUserID, r.Info.Members.MemberMap[portal.OtherUserID].UserInfo)
 		}
 	}
-	return r.Info, nil
+	return r.m.applyDMReadOnlyToPortalChatInfo(portal, r.Info, r.DMReadOnly), nil
 }
 
 func (r *FBChatResync) CheckNeedsBackfill(ctx context.Context, lastMessage *database.Message) (bool, error) {

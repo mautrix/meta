@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -52,7 +53,190 @@ const (
 	powerGroupModerator  = 50
 	powerGroupAdmin      = 75
 	powerGroupSuperAdmin = 95
+
+	contactAuthorityAuthoritative = 80
+	contactTypePage               = 2
+	contactCapMessageAndReply     = 1<<0 | 1<<1
 )
+
+var dmReadOnlyAllowedEvents = []event.Type{
+	event.EventEncrypted,
+	event.EventReaction,
+	event.EventRedaction,
+	event.BeeperDeleteChat,
+	event.BeeperBlockUser,
+}
+
+func contactDMReadOnly(contact *table.LSDeleteThenInsertContact) (readOnly, known bool) {
+	if contact == nil ||
+		contact.AuthorityLevel < contactAuthorityAuthoritative ||
+		contact.ContactType == contactTypePage ||
+		contact.BlockedByViewerStatus != 0 ||
+		contact.BlockedSinceTimestampMs != 0 ||
+		contact.RestrictionType == int64(table.RestrictionTypeEncryptedThread) {
+		return false, false
+	}
+	return contact.Capabilities&contactCapMessageAndReply != contactCapMessageAndReply, true
+}
+
+func collectContactDMReadOnly(contacts []*table.LSDeleteThenInsertContact) map[int64]bool {
+	dmReadOnly := make(map[int64]bool)
+	for _, contact := range contacts {
+		if contact == nil || contact.AuthorityLevel < contactAuthorityAuthoritative {
+			continue
+		}
+		if readOnly, known := contactDMReadOnly(contact); known {
+			dmReadOnly[contact.GetFBID()] = readOnly
+		} else {
+			delete(dmReadOnly, contact.GetFBID())
+		}
+	}
+	return dmReadOnly
+}
+
+func latestAuthoritativeContact(contacts []*table.LSDeleteThenInsertContact, contactID int64) *table.LSDeleteThenInsertContact {
+	var latest *table.LSDeleteThenInsertContact
+	for _, contact := range contacts {
+		if contact != nil && contact.Id == contactID && contact.AuthorityLevel >= contactAuthorityAuthoritative {
+			latest = contact
+		}
+	}
+	return latest
+}
+
+func (m *MetaClient) dmReadOnlyForThread(threadKey int64, threadType table.ThreadType, folderName, cannotReplyReason string, userBlocked bool, dmReadOnly map[int64]bool) *bool {
+	switch folderName {
+	case folderBlocked, folderE2EECutover, folderE2EECutoverArchived, folderE2EECutoverPending, folderE2EECutoverOther:
+		return nil
+	}
+	if !m.LoginMeta.Platform.IsMessenger() ||
+		!threadType.IsOneToOne() ||
+		threadType.IsWhatsApp() ||
+		metaid.MakeUserLoginID(threadKey) == m.UserLogin.ID ||
+		cannotReplyReason == "broadcast_chat_read_only" ||
+		cannotReplyReason == "blocked" ||
+		userBlocked {
+		return nil
+	}
+	readOnly, ok := dmReadOnly[threadKey]
+	if !ok {
+		return nil
+	}
+	return ptr.Ptr(readOnly)
+}
+
+func (m *MetaClient) applyDMReadOnlyPowerLevels(members *bridgev2.ChatMemberList, otherUserID networkid.UserID, readOnly bool) {
+	if members == nil || otherUserID == "" {
+		return
+	}
+	ghostMXID := m.Main.Bridge.Matrix.FormatGhostMXID(otherUserID)
+	if members.PowerLevels == nil {
+		members.PowerLevels = &bridgev2.PowerLevelOverrides{}
+	}
+	if readOnly {
+		members.PowerLevels.EventsDefault = ptr.Ptr(powerAdmin)
+		for _, evtType := range dmReadOnlyAllowedEvents {
+			members.PowerLevels.SetEvent(evtType, powerDefault)
+		}
+		members.PowerLevels.SetExtraUser(ghostMXID, powerAdmin)
+		return
+	}
+	botMXID := m.Main.Bridge.Bot.GetMXID()
+	members.PowerLevels.AddCustom(func(content *event.PowerLevelsEventContent) bool {
+		if content.EventsDefault != powerAdmin || content.GetUserLevel(ghostMXID) != powerAdmin {
+			return false
+		}
+		if botMXID != "" && content.GetUserLevel(botMXID) < powerAdmin {
+			return false
+		}
+		content.EventsDefault = powerDefault
+		content.SetUserLevel(ghostMXID, powerDefault)
+		for _, evtType := range dmReadOnlyAllowedEvents {
+			content.SetEventLevel(evtType, powerDefault)
+		}
+		return true
+	})
+}
+
+func (m *MetaClient) applyDMReadOnlyToPortalChatInfo(portal *bridgev2.Portal, info *bridgev2.ChatInfo, readOnly *bool) *bridgev2.ChatInfo {
+	if readOnly == nil || info == nil || info.Members == nil || info.Members.OtherUserID == "" {
+		return info
+	}
+	userBlocked := false
+	if portal != nil && portal.Portal != nil {
+		if meta, ok := portal.Metadata.(*metaid.PortalMetadata); ok && meta != nil && meta.ThreadType.IsWhatsApp() {
+			return info
+		}
+		userBlocked = portal.UserBlocked
+	}
+	if info.UserBlocked != nil {
+		userBlocked = *info.UserBlocked
+	}
+	if userBlocked {
+		return info
+	}
+	clonedInfo := *info
+	clonedMembers := *info.Members
+	if info.Members.PowerLevels != nil {
+		clonedPL := *info.Members.PowerLevels
+		clonedPL.Events = maps.Clone(info.Members.PowerLevels.Events)
+		clonedPL.ExtraUsers = maps.Clone(info.Members.PowerLevels.ExtraUsers)
+		clonedMembers.PowerLevels = &clonedPL
+	}
+	m.applyDMReadOnlyPowerLevels(&clonedMembers, clonedMembers.OtherUserID, *readOnly)
+	clonedInfo.Members = &clonedMembers
+	return &clonedInfo
+}
+
+type dmReadOnlyChangeEvent struct {
+	simplevent.EventMeta
+	otherUserID networkid.UserID
+	contact     *table.LSDeleteThenInsertContact
+	readOnly    bool
+	m           *MetaClient
+}
+
+var _ bridgev2.RemoteChatInfoChange = (*dmReadOnlyChangeEvent)(nil)
+
+func (evt *dmReadOnlyChangeEvent) GetChatInfoChange(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfoChange, error) {
+	if portal == nil || portal.Portal == nil || portal.MXID == "" || portal.RoomType != database.RoomTypeDM || portal.UserBlocked {
+		return nil, nil
+	}
+	meta, ok := portal.Metadata.(*metaid.PortalMetadata)
+	if !ok || meta == nil || !meta.ThreadType.IsOneToOne() || meta.ThreadType.IsWhatsApp() {
+		return nil, nil
+	}
+	if evt.contact != nil && evt.contact.GetName() != "" {
+		evt.m.syncGhost(ctx, evt.contact)
+	}
+	members := &bridgev2.ChatMemberList{
+		OtherUserID: evt.otherUserID,
+	}
+	evt.m.applyDMReadOnlyPowerLevels(members, evt.otherUserID, evt.readOnly)
+	return &bridgev2.ChatInfoChange{MemberChanges: members}, nil
+}
+
+func (m *MetaClient) makeDMReadOnlyChangeEvent(
+	portalKey networkid.PortalKey,
+	contactID int64,
+	contact *table.LSDeleteThenInsertContact,
+	readOnly bool,
+	changeType string,
+) *dmReadOnlyChangeEvent {
+	return &dmReadOnlyChangeEvent{
+		EventMeta: simplevent.EventMeta{
+			Type:      bridgev2.RemoteEventChatInfoChange,
+			PortalKey: portalKey,
+			LogContext: func(c zerolog.Context) zerolog.Context {
+				return c.Int64("thread_id", contactID).Str("change_type", changeType)
+			},
+		},
+		otherUserID: metaid.MakeUserID(contactID),
+		contact:     contact,
+		readOnly:    readOnly,
+		m:           m,
+	}
+}
 
 func (m *MetaClient) wrapWAGroupInfo(chatInfo *types.GroupInfo) *bridgev2.ChatInfo {
 	var disappear database.DisappearingSetting
@@ -267,6 +451,9 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 	}
 	if tbl.GetFolderName() == folderE2EECutover {
 		chatInfo.ExtraUpdates = bridgev2.MergeExtraUpdaters(chatInfo.ExtraUpdates, markPortalAsEncrypted)
+		if m.LoginMeta.Platform.IsMessenger() && *chatInfo.Type == database.RoomTypeDM && chatInfo.Members.OtherUserID != "" {
+			m.applyDMReadOnlyPowerLevels(chatInfo.Members, chatInfo.Members.OtherUserID, false)
+		}
 	}
 	if tbl.GetCannotReplyReason() == "broadcast_chat_read_only" {
 		chatInfo.Members.PowerLevels = &bridgev2.PowerLevelOverrides{
