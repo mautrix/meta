@@ -286,7 +286,7 @@ func loginWithCookies(
 	ul.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 	go func() {
 		igClient.connectWithMailbox(backgroundCtx, backgroundCtx, user, mailbox)
-		igClient.schedulePeriodicReconnect(backgroundCtx)
+		igClient.schedulePeriodicReconnect(backgroundCtx, igClient.Client.LastPageLoad())
 		zerolog.Ctx(ctx).Debug().Msg("Processed mailbox after login, connecting to DGW")
 		go igClient.Client.Connect(backgroundCtx)
 		igClient.refreshVettedDeviceNonces(backgroundCtx, true)
