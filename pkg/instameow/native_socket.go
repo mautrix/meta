@@ -133,5 +133,5 @@ func (c *Client) makeNativeStreamInitPayload(retryCount int, syncParameters, cur
 	if err != nil {
 		return nil, nil, err
 	}
-	return dgw.MarshalLightspeedRequest(uint16(retryCount%65535+1), userID, dataTraceID, payload), params, nil
+	return dgw.MarshalLightspeedRequest(uint16(retryCount%65535+1), dgw.LightspeedRequestTypeSyncDelta, userID, dataTraceID, payload), params, nil
 }

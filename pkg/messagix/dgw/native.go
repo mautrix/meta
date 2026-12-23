@@ -78,7 +78,12 @@ func NewStreamGroupTraceID() string {
 	return fmt.Sprintf("%d%d%d", rand.Uint32(), rand.Uint32(), rand.Uint32())
 }
 
-func MarshalLightspeedRequest(requestID uint16, userID int64, dataTraceID string, payload []byte) []byte {
+const (
+	LightspeedRequestTypeSyncSnapshot uint16 = 1
+	LightspeedRequestTypeSyncDelta    uint16 = 2
+)
+
+func MarshalLightspeedRequest(requestID, requestType uint16, userID int64, dataTraceID string, payload []byte) []byte {
 	b := flatbuffers.NewBuilder(len(payload) + 64)
 	body := b.CreateByteString(payload)
 	var traceID flatbuffers.UOffsetT
@@ -87,7 +92,7 @@ func MarshalLightspeedRequest(requestID uint16, userID int64, dataTraceID string
 	}
 	lightspeed.RequestStart(b)
 	lightspeed.RequestAddRequestId(b, requestID)
-	lightspeed.RequestAddRequestType(b, 2)
+	lightspeed.RequestAddRequestType(b, requestType)
 	lightspeed.RequestAddPayload(b, body)
 	lightspeed.RequestAddUserId(b, userID)
 	lightspeed.RequestAddTransport(b, 3)
