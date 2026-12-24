@@ -33,6 +33,7 @@ import (
 	lightspeed "go.mau.fi/mautrix-meta/pkg/instameow/flatbuffer"
 	"go.mau.fi/mautrix-meta/pkg/instameow/mdCoreSync"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -107,7 +108,7 @@ func (c *Client) Connect(ctx context.Context) {
 	defer c.socketStopped.Set()
 	c.streamControllerStopped.Clear()
 	go c.connectStreamController(ctx)
-	go c.ensureRegionHint(ctx)
+	c.ensureRegionHint(ctx)
 	c.socketRetries = 0
 	sequentialFailures := 0
 	ctx = sock.Log.WithContext(ctx)
@@ -243,9 +244,24 @@ type connectPayload struct {
 type syncParams struct {
 	UserAgent                string             `json:"user_agent"`
 	SnapshotAtMS             jsontime.UnixMilli `json:"snapshot_at_ms"`
-	SnapshotAppVersion       string             `json:"snapshot_app_version,omitempty"`
 	PrevalidatedGraphQLDocID string             `json:"prevalidated_graphql_doc_id,omitempty"`
-	GraphQLDocID             string             `json:"graphql_doc_id,omitempty"`
+}
+
+type nativeSyncParams struct {
+	AppID                         string             `json:"app_id"`
+	DeviceID                      string             `json:"device_id"`
+	UserAgent                     string             `json:"user_agent"`
+	Timestamp                     jsontime.UnixMilli `json:"timestamp"`
+	SubscriptionType              string             `json:"subscription_type"`
+	TimezoneOffset                int                `json:"timezone_offset"`
+	BloksVersioningID             string             `json:"bloks_versioning_id"`
+	SnapshotAtMS                  jsontime.UnixMilli `json:"snapshot_at_ms"`
+	SnapshotAppVersion            string             `json:"snapshot_app_version"`
+	GraphQLDocID                  string             `json:"graphql_doc_id"`
+	SubscribeReason               string             `json:"subscribe_reason"`
+	GraphQLVariables              string             `json:"graphql_variables"`
+	IsMDCorePendingSyncEnabled    bool               `json:"is_mdcore_pending_sync_enabled"`
+	MDCorePendingSyncGraphQLDocID string             `json:"mdcore_pending_sync_graphql_doc_id"`
 }
 
 type seqIDCursor struct {
@@ -253,17 +269,35 @@ type seqIDCursor struct {
 }
 
 func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.RawMessage, error) {
-	native := c.mobileSession.Load() != nil
-	params := syncParams{SnapshotAtMS: jsontime.UM(c.seqIDTS)}
-	if native {
-		params.UserAgent = useragent.IGAndroidUserAgent
-		params.SnapshotAppVersion = useragent.IGAndroidAppVersion
-		params.GraphQLDocID = graphql.IGDirectRealtimeDeltasQuery
+	session := c.mobileSession.Load()
+	var marshaledSyncParams []byte
+	var err error
+	if session != nil {
+		now := time.Now()
+		_, timezoneOffset := now.Zone()
+		marshaledSyncParams, err = json.Marshal(&nativeSyncParams{
+			AppID:                         useragent.IGAndroidAppID,
+			DeviceID:                      session.Device.DeviceID,
+			UserAgent:                     useragent.IGAndroidUserAgent,
+			Timestamp:                     jsontime.UM(now),
+			SubscriptionType:              "message",
+			TimezoneOffset:                timezoneOffset,
+			BloksVersioningID:             bloks.BloksVersionInstagramAndroid,
+			SnapshotAtMS:                  jsontime.UM(c.seqIDTS),
+			SnapshotAppVersion:            useragent.IGAndroidAppVersion,
+			GraphQLDocID:                  graphql.IGDirectRealtimeDeltasQuery,
+			SubscribeReason:               fmt.Sprintf("foreground-initial_sequence_id-run_back_off-%d", retryCount+1),
+			GraphQLVariables:              `{"skip_for_schematized_deltas_actions":[]}`,
+			IsMDCorePendingSyncEnabled:    false,
+			MDCorePendingSyncGraphQLDocID: graphql.IGMiRealtimeMessagingPayloads,
+		})
 	} else {
-		params.UserAgent = useragent.IGDUserAgent
-		params.PrevalidatedGraphQLDocID = graphql.IGDSlideDeltaProcessorQuery
+		marshaledSyncParams, err = json.Marshal(&syncParams{
+			UserAgent:                useragent.IGDUserAgent,
+			SnapshotAtMS:             jsontime.UM(c.seqIDTS),
+			PrevalidatedGraphQLDocID: graphql.IGDSlideDeltaProcessorQuery,
+		})
 	}
-	marshaledSyncParams, err := json.Marshal(&params)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -273,7 +307,7 @@ func (c *Client) makeStreamInitPayload(retryCount int) (json.RawMessage, json.Ra
 	if err != nil {
 		return nil, nil, err
 	}
-	if native {
+	if session != nil {
 		return c.makeNativeStreamInitPayload(retryCount, marshaledSyncParams, marshaledCursor)
 	}
 	marshaledDatabaseQuery, err := json.Marshal(&socket.DatabaseQuery{

@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
@@ -88,6 +89,20 @@ type typingSubscribeParameters struct {
 	HTTPReferer string `json:"x-dgw-app-XRSS-http_referer"`
 }
 
+type nativeTypingSubscribeParameters struct {
+	StreamTraceID                   string `json:"x-dgw-streamtraceid"`
+	ClientDocID                     string `json:"x-dgw-app-XRSS-client_doc_id"`
+	SRAckTimeout                    string `json:"x-dgw-app-XRS-SRAck-Timeout"`
+	EnableCanonicalNamingAmbiguous  string `json:"x-dgw-app-XRSB-enable_canonical_naming_ambiguous_type_prefixing"`
+	Body                            string `json:"x-dgw-app-xrs-body"`
+	AcceptAck                       string `json:"x-dgw-app-XRS-Accept-Ack"`
+	EnableCanonicalNaming           string `json:"x-dgw-app-XRSB-enable_canonical_naming"`
+	Method                          string `json:"x-dgw-app-XRSS-method"`
+	ShouldBatchStream               string `json:"x-dgw-app-XRSB-should_batch_stream"`
+	EnableCanonicalVariableOverride string `json:"x-dgw-app-XRSB-enable_canonical_variable_overrides"`
+	MetadataTags                    string `json:"x-dgw-app-x-dgw-metadatatags"`
+}
+
 type typingSubscribePayload struct {
 	InputData struct {
 		UserID string `json:"user_id"`
@@ -95,6 +110,16 @@ type typingSubscribePayload struct {
 	Options struct {
 		UseOSSResponseFormat        bool `json:"useOSSResponseFormat"`
 		ClientHasODSUsecaseCounters bool `json:"client_has_ods_usecase_counters"`
+	} `json:"%options"`
+}
+
+type nativeTypingSubscribePayload struct {
+	Input struct {
+		ClientSubscriptionID string `json:"client_subscription_id"`
+		UserID               string `json:"user_id"`
+	} `json:"input"`
+	Options struct {
+		UseOSSResponseFormat bool `json:"useOSSResponseFormat"`
 	} `json:"%options"`
 }
 
@@ -110,16 +135,35 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 		UserID:         c.configs.BrowserConfigTable.PolarisViewer.ID,
 		DeviceID:       c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID,
 		OnConnect: func(ctx context.Context, s *dgw.Socket, fatalError func(error)) error {
-			// Note: the official web app subscribes to multiple streams like presence and other realtime events,
-			// but we only support typing for now
-			params, err := json.Marshal(&typingSubscribeParameters{
-				Method:      "FBGQLS:XDT_DIRECT_REALTIME_EVENT",
-				DocID:       graphql.IGDTypingIndicatorClientSubscription,
-				RoutingHint: "IGDTypingIndicatorClientSubscription",
-				Body:        "true",
-				AcceptAck:   "RSAck",
-				HTTPReferer: "https://www.instagram.com/direct/",
-			})
+			session := c.mobileSession.Load()
+			var rawParams any
+			if session != nil {
+				rawParams = &nativeTypingSubscribeParameters{
+					StreamTraceID:                   dgw.NewStreamGroupTraceID(),
+					ClientDocID:                     graphql.IGDirectTypingIndicatorSubscribe,
+					SRAckTimeout:                    "10",
+					EnableCanonicalNamingAmbiguous:  "1",
+					Body:                            "true",
+					AcceptAck:                       "RSAck",
+					EnableCanonicalNaming:           "1",
+					Method:                          "FBGQLS:DIRECT_TYPING_INDICATOR_SUBSCRIBE",
+					ShouldBatchStream:               "0",
+					EnableCanonicalVariableOverride: "1",
+					MetadataTags:                    "FBGQLS:DIRECT_TYPING_INDICATOR_SUBSCRIBE",
+				}
+			} else {
+				// Note: the official web app subscribes to multiple streams like presence and other realtime events,
+				// but we only support typing for now
+				rawParams = &typingSubscribeParameters{
+					Method:      "FBGQLS:XDT_DIRECT_REALTIME_EVENT",
+					DocID:       graphql.IGDTypingIndicatorClientSubscription,
+					RoutingHint: "IGDTypingIndicatorClientSubscription",
+					Body:        "true",
+					AcceptAck:   "RSAck",
+					HTTPReferer: "https://www.instagram.com/direct/",
+				}
+			}
+			params, err := json.Marshal(rawParams)
 			if err != nil {
 				return fmt.Errorf("failed to marshal typing subscribe parameters: %w", err)
 			}
@@ -137,15 +181,21 @@ func (c *Client) getStreamControllerSocketOptions() dgw.SocketOptions {
 				c.log.Err(err).Msg("Failed to establish typing stream")
 				return err
 			}
-			var tsp typingSubscribePayload
-			if session := c.mobileSession.Load(); session != nil {
-				tsp.InputData.UserID = session.UserID
+			var rawPayload any
+			if session != nil {
+				var tsp nativeTypingSubscribePayload
+				tsp.Input.ClientSubscriptionID = uuid.NewString()
+				tsp.Input.UserID = session.UserID
+				tsp.Options.UseOSSResponseFormat = true
+				rawPayload = &tsp
 			} else {
+				var tsp typingSubscribePayload
 				tsp.InputData.UserID = c.configs.BrowserConfigTable.PolarisViewer.ID
+				tsp.Options.UseOSSResponseFormat = true
+				tsp.Options.ClientHasODSUsecaseCounters = true
+				rawPayload = &tsp
 			}
-			tsp.Options.UseOSSResponseFormat = true
-			tsp.Options.ClientHasODSUsecaseCounters = true
-			tspMarshaled, err := json.Marshal(tsp)
+			tspMarshaled, err := json.Marshal(rawPayload)
 			if err != nil {
 				return fmt.Errorf("failed to marshal typing subscribe payload: %w", err)
 			}
@@ -213,14 +263,19 @@ func (c *Client) handleStreamControllerFrame(ctx context.Context, frame []byte) 
 		}
 		unexpectedData := false
 		var evt slidetypes.StreamControllerPayload
-		if err = json.Unmarshal(delta.Data.Bytes, &evt); err != nil {
+		var realtimeEvent slidetypes.StreamControllerEvent
+		var ok bool
+		if err = json.Unmarshal(delta.Data.Bytes, &evt); err == nil {
+			realtimeEvent, ok, err = evt.RealtimeEvent()
+		}
+		if err != nil {
 			zerolog.Ctx(ctx).Err(err).
 				Bytes("data", delta.Data.Bytes).
 				Msg("Failed to unmarshal stream controller payload")
-		} else if evt.Data.XDTDirectRealtimeEvent.Event != "patch" {
+		} else if !ok || realtimeEvent.Event != "patch" {
 			unexpectedData = true
 		} else {
-			for _, p := range evt.Data.XDTDirectRealtimeEvent.Data {
+			for _, p := range realtimeEvent.Data {
 				var realEvt slidetypes.TypingNotification
 				if p.Op != "add" {
 					unexpectedData = true
