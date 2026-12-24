@@ -30,7 +30,12 @@ import (
 var ErrMRegNonceRejected = errors.New("mreg nonce was rejected")
 
 func isAllowedFacebookWebHost(host string) bool {
-	return host == "m.facebook.com" || host == "www.facebook.com"
+	switch host {
+	case "m.facebook.com", "www.facebook.com", "web.facebook.com", "mobile.facebook.com", "free.facebook.com", "mbasic.facebook.com":
+		return true
+	default:
+		return false
+	}
 }
 
 func mregRedirectError(parsed *url.URL) error {
@@ -45,6 +50,8 @@ func mregRedirectError(parsed *url.URL) error {
 		return httpclient.ErrChallengeRequired
 	case strings.HasPrefix(p, "/login.php"), p == "/login", p == "/login/":
 		return httpclient.ErrTokenInvalidated
+	case strings.HasPrefix(p, "/zero/"):
+		return ErrMRegNonceRejected
 	}
 	return nil
 }
