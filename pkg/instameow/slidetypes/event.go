@@ -39,6 +39,7 @@ func (*MarkUnreadEvent) isDeltaEvent()         {}
 func (*ReadReceiptEvent) isDeltaEvent()        {}
 func (*EditMessageEvent) isDeltaEvent()        {}
 func (*DeleteMessageEvent) isDeltaEvent()      {}
+func (*FBDeleteMessageEvent) isDeltaEvent()    {}
 func (*DeleteThreadEvent) isDeltaEvent()       {}
 func (*UpdateThreadFolderEvent) isDeltaEvent() {}
 func (*PinThreadEvent) isDeltaEvent()          {}
@@ -129,6 +130,11 @@ type DeleteMessageEvent struct {
 	Unrecognized    map[string]any `json:",unknown"`
 }
 
+type FBDeleteMessageEvent struct {
+	MessageID    string         `json:"message_id"`
+	Unrecognized map[string]any `json:",unknown"`
+}
+
 type DeleteThreadEvent struct {
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -141,10 +147,16 @@ type UpdateThreadNameEvent struct {
 }
 
 type UpdateThreadImageEvent struct {
-	Message     *Message `json:"message"`
-	ThreadImage struct {
+	Message               *Message `json:"message"`
+	IsCustomThreadPicture bool     `json:"is_custom_thread_picture"`
+	ThreadImage           struct {
 		URI string `json:"uri"`
 	} `json:"thread_image"`
+	ThreadImageWithFallback *struct {
+		URI                  string            `json:"uri"`
+		FallbackURI          string            `json:"fallback_uri"`
+		ExpirationTimestampS types.StringOrInt `json:"expiration_timestamp_s"`
+	} `json:"thread_image_with_fallback"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -180,8 +192,17 @@ type ParticipantLeaveEvent struct {
 }
 
 type ParticipantJoinEvent struct {
-	Message *Message                         `json:"message"`
-	Thread  AsThread[ParticipantsOnlyThread] `json:"thread"`
+	Message           *Message                         `json:"message"`
+	Thread            AsThread[ParticipantsOnlyThread] `json:"thread"`
+	AddedParticipants *struct {
+		ParticipantList []struct {
+			ContactID   types.StringOrInt `json:"contact_id"`
+			Participant *struct {
+				ID   types.StringOrInt `json:"id"`
+				Name string            `json:"name"`
+			} `json:"participant"`
+		} `json:"participant_list"`
+	} `json:"added_participants"`
 }
 
 type AdminChangeEvent struct {
@@ -191,7 +212,8 @@ type AdminChangeEvent struct {
 }
 
 type MuteThreadEvent struct {
-	IsMutedNow bool `json:"is_muted_now"`
+	IsMutedNow      bool               `json:"is_muted_now"`
+	MuteUntilTimeMS *types.StringOrInt `json:"mute_until_time_ms"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -321,7 +343,7 @@ func (d *Delta) UnmarshalJSON(data []byte) error {
 		d.Data = &MarkUnreadEvent{}
 	case "SlideUQPPReadReceipt", "FBReadReceiptMessagingPayload":
 		d.Data = &ReadReceiptEvent{}
-	case "SlideUQPPNewMessage", "SlideUQPPNewRavenMessage", "SlideUQPPNewGenieMessage", "FBNewMessageMessagingPayload":
+	case "SlideUQPPNewMessage", "SlideUQPPNewRavenMessage", "SlideUQPPNewGenieMessage", "FBNewMessageMessagingPayload", "FBReplaceMessageMessagingPayload":
 		d.Data = &NewMessageEvent{}
 	case "SlideUQPPAdminTextMessage":
 		d.Data = &AdminMessageEvent{}
@@ -329,21 +351,23 @@ func (d *Delta) UnmarshalJSON(data []byte) error {
 		d.Data = &EditMessageEvent{}
 	case "SlideUQPPDeleteMessage", "FBRecallMessageMessagingPayload":
 		d.Data = &DeleteMessageEvent{}
+	case "FBMessageDeleteMessagingPayload":
+		d.Data = &FBDeleteMessageEvent{}
 	case "SlideUQPPDeleteThread":
 		d.Data = &DeleteThreadEvent{}
 	case "SlideUQPPUpdateThreadFolder":
 		d.Data = &UpdateThreadFolderEvent{}
-	case "SlideUQPPThreadName":
+	case "SlideUQPPThreadName", "FBChangeThreadNameMessagingPayload":
 		d.Data = &UpdateThreadNameEvent{}
-	case "SlideUQPPThreadImage":
+	case "SlideUQPPThreadImage", "FBChangeThreadImageMessagingPayload":
 		d.Data = &UpdateThreadImageEvent{}
-	case "SlideUQPPParticipantLeftGroupThread":
+	case "SlideUQPPParticipantLeftGroupThread", "FBParticipantLeftGroupThreadMessagingPayload":
 		d.Data = &ParticipantLeaveEvent{}
-	case "SlideUQPPParticipantsAddedToGroupThread":
+	case "SlideUQPPParticipantsAddedToGroupThread", "FBParticipantsAddedToGroupThreadMessagingPayload":
 		d.Data = &ParticipantJoinEvent{}
 	case "SlideUQPPGenericMapAdminsKeyMutation":
 		d.Data = &AdminChangeEvent{}
-	case "SlideUQPPChangeMuteSettings":
+	case "SlideUQPPChangeMuteSettings", "FBChangeMuteSettingsMessagingPayload":
 		d.Data = &MuteThreadEvent{}
 	case "SlideUQPPPinnedThread":
 		d.Data = &PinThreadEvent{}

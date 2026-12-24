@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/rs/zerolog"
 	"github.com/tidwall/gjson"
@@ -60,8 +62,16 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 			MessageId: cmp.Or(evt.RecallMessageID, evt.MessageID),
 			IsUnsent:  true,
 		})
+	case *slidetypes.FBDeleteMessageEvent:
+		if evt.MessageID == "" {
+			return false, nil
+		}
+		tbl.LSDeleteMessage = append(tbl.LSDeleteMessage, &table.LSDeleteMessage{
+			ThreadKey: threadKey,
+			MessageId: evt.MessageID,
+		})
 	case *slidetypes.CreateReactionEvent:
-		if evt.Reaction.AttachmentFBID != "" {
+		if evt.MessageID == "" || evt.Reaction.Reaction == "" || evt.Reaction.SenderFBID == 0 {
 			return false, nil
 		}
 		tbl.LSUpsertReaction = append(tbl.LSUpsertReaction, &table.LSUpsertReaction{
@@ -72,13 +82,14 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 			Reaction:    evt.Reaction.Reaction,
 		})
 	case *slidetypes.DeleteReactionEvent:
-		if evt.AttachmentFBID != "" {
+		actorID := cmp.Or(int64(evt.ActorFBID), evt.Reaction.SenderFBID)
+		if evt.MessageID == "" || actorID == 0 {
 			return false, nil
 		}
 		tbl.LSDeleteReaction = append(tbl.LSDeleteReaction, &table.LSDeleteReaction{
 			ThreadKey: threadKey,
 			MessageId: evt.MessageID,
-			ActorId:   cmp.Or(int64(evt.ActorFBID), evt.Reaction.SenderFBID),
+			ActorId:   actorID,
 		})
 	case *slidetypes.ReadReceiptEvent:
 		tbl.LSUpdateReadReceipt = append(tbl.LSUpdateReadReceipt, &table.LSUpdateReadReceipt{
@@ -92,10 +103,82 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 			ThreadKey:                    threadKey,
 			LastReadWatermarkTimestampMs: evt.ReadTimestampMS.UnixMilli(),
 		})
+	case *slidetypes.UpdateThreadNameEvent:
+		tbl.LSSyncUpdateThreadName = append(tbl.LSSyncUpdateThreadName, &table.LSSyncUpdateThreadName{
+			ThreadKey:   threadKey,
+			ThreadName:  evt.ThreadName,
+			ThreadName1: evt.ThreadName,
+		})
+		addOpenEmbeddedAdminMessage(tbl, threadKey, evt.Message)
+	case *slidetypes.UpdateThreadImageEvent:
+		row := &table.LSSetThreadImageURL{
+			ThreadKey:             threadKey,
+			IsCustomThreadPicture: evt.IsCustomThreadPicture,
+		}
+		if img := evt.ThreadImageWithFallback; img != nil {
+			row.ImageURL = img.URI
+			row.ImageFallbackURL = img.FallbackURI
+			row.ImageURLExpiryTimeMS = int64(img.ExpirationTimestampS) * 1000
+		} else {
+			row.ImageURL = evt.ThreadImage.URI
+		}
+		tbl.LSSetThreadImageURL = append(tbl.LSSetThreadImageURL, row)
+		addOpenEmbeddedAdminMessage(tbl, threadKey, evt.Message)
+	case *slidetypes.ParticipantJoinEvent:
+		if evt.AddedParticipants != nil {
+			for _, p := range evt.AddedParticipants.ParticipantList {
+				contactID := int64(p.ContactID)
+				if contactID == 0 && p.Participant != nil {
+					contactID = int64(p.Participant.ID)
+				}
+				if contactID != 0 {
+					tbl.LSAddParticipantIdToGroupThread = append(tbl.LSAddParticipantIdToGroupThread, &table.LSAddParticipantIdToGroupThread{
+						ThreadKey: threadKey,
+						ContactId: contactID,
+					})
+				}
+			}
+		}
+		addOpenEmbeddedAdminMessage(tbl, threadKey, evt.Message)
+	case *slidetypes.ParticipantLeaveEvent:
+		if evt.LeftParticipantFBID != 0 {
+			tbl.LSRemoveParticipantFromThread = append(tbl.LSRemoveParticipantFromThread, &table.LSRemoveParticipantFromThread{
+				ThreadKey:     threadKey,
+				ParticipantId: evt.LeftParticipantFBID,
+			})
+		}
+		addOpenEmbeddedAdminMessage(tbl, threadKey, evt.Message)
+	case *slidetypes.MuteThreadEvent:
+		if evt.MuteUntilTimeMS == nil {
+			return false, nil
+		}
+		tbl.LSUpdateThreadMuteSetting = append(tbl.LSUpdateThreadMuteSetting, &table.LSUpdateThreadMuteSetting{
+			ThreadKey:        threadKey,
+			MuteExpireTimeMS: int64(*evt.MuteUntilTimeMS),
+		})
 	default:
 		return false, nil
 	}
 	return true, nil
+}
+
+func addOpenEmbeddedAdminMessage(tbl *table.LSTable, threadKey int64, msg *slidetypes.Message) {
+	if msg == nil || msg.MessageID == "" {
+		return
+	}
+	admin, ok := msg.Content.Content.(*slidetypes.MessageContentAdminText)
+	if !ok || admin.XMAT == nil || admin.XMAT.Text == "" {
+		return
+	}
+	tbl.LSInsertMessage = append(tbl.LSInsertMessage, &table.LSInsertMessage{
+		Text:               admin.XMAT.Text,
+		ThreadKey:          threadKey,
+		TimestampMs:        msg.TimestampMS.UnixMilli(),
+		MessageId:          msg.MessageID,
+		OfflineThreadingId: msg.OfflineThreadingID,
+		SenderId:           msg.SenderFBID,
+		IsAdminMessage:     true,
+	})
 }
 
 func addOpenNewMessage(tbl *table.LSTable, delta *slidetypes.Delta, evt *slidetypes.NewMessageEvent) error {
@@ -117,9 +200,13 @@ func addOpenNewMessage(tbl *table.LSTable, delta *slidetypes.Delta, evt *slidety
 		vte.ParentThreadKey = int64(evt.BumpThread.ParentThreadKey)
 	}
 	for _, list := range evt.ThreadListsByFolder {
-		if list.Folder.SystemFolder == "PENDING" {
+		switch list.Folder.SystemFolder {
+		case "PENDING":
 			vte.FolderName = "pending"
 			vte.ParentThreadKey = -1
+		case "INTEROP":
+			vte.FolderName = "interop"
+			vte.ParentThreadKey = -19
 		}
 	}
 	tbl.LSVerifyThreadExists = append(tbl.LSVerifyThreadExists, vte)
@@ -201,8 +288,184 @@ func addOpenNewMessage(tbl *table.LSTable, delta *slidetypes.Delta, evt *slidety
 		if content.XMAT != nil {
 			row.Text = content.XMAT.Text
 		}
+		if content.PollV1 != nil || content.PollV2 != nil {
+			addOpenPoll(tbl, row, msg, content)
+		} else if content.CompanionXMA != nil {
+			addOpenXMA(tbl, row, content.CompanionXMA)
+		}
 	}
 	return nil
+}
+
+func openPollUpdateEventType(newOpts, addedVotes, removedVotes []string) table.PollEventType {
+	hasVotes := len(addedVotes) > 0 || len(removedVotes) > 0
+	hasNewOpts := len(newOpts) > 0
+	if !hasVotes && !hasNewOpts {
+		return 0
+	} else if hasVotes && !hasNewOpts {
+		if len(addedVotes) > 0 && len(removedVotes) > 0 && len(addedVotes) != len(removedVotes) {
+			return table.PollEventMultipleUpdates
+		}
+		return table.PollEventVote
+	} else if hasVotes {
+		return table.PollEventMultipleUpdates
+	}
+	return table.PollEventAddOption
+}
+
+func addOpenPoll(tbl *table.LSTable, row *table.LSInsertMessage, msg *slidetypes.Message, content *slidetypes.MessageContentAdminText) {
+	poll := content.PollV1
+	if poll == nil {
+		poll = content.PollV2
+	}
+	if poll == nil || poll.Question == nil || poll.Question.PollID == 0 {
+		return
+	}
+	pollID := int64(poll.Question.PollID)
+	pollIDStr := strconv.FormatInt(pollID, 10)
+
+	validOpts := make([]*slidetypes.OpenPollOption, 0, len(poll.Options))
+	optsByID := make(map[string]*slidetypes.OpenPollOption, len(poll.Options))
+	for _, opt := range poll.Options {
+		if opt == nil || opt.OptionID == 0 {
+			continue
+		}
+		validOpts = append(validOpts, opt)
+		optsByID[strconv.FormatInt(int64(opt.OptionID), 10)] = opt
+	}
+
+	topOpts := slices.Clone(validOpts)
+	slices.SortStableFunc(topOpts, func(a, b *slidetypes.OpenPollOption) int {
+		return cmp.Compare(b.TotalVoteCount, a.TotalVoteCount)
+	})
+	xma := &table.LSInsertXmaAttachment{
+		ThreadKey:                row.ThreadKey,
+		AttachmentType:           table.AttachmentTypeXMA,
+		TimestampMs:              row.TimestampMs,
+		MessageId:                row.MessageId,
+		AttachmentFbid:           pollIDStr,
+		ListItemsDescriptionText: poll.Question.PollQuestionText,
+		ListItemsId:              pollID,
+	}
+	if len(topOpts) > 0 {
+		xma.ListItemId1 = int64(topOpts[0].OptionID)
+		xma.ListItemTitleText1 = topOpts[0].OptionText
+		xma.ListItemTotalCount1 = topOpts[0].TotalVoteCount
+	}
+	if len(topOpts) > 1 {
+		xma.ListItemId2 = int64(topOpts[1].OptionID)
+		xma.ListItemTitleText2 = topOpts[1].OptionText
+		xma.ListItemTotalCount2 = topOpts[1].TotalVoteCount
+	}
+	if len(topOpts) > 2 {
+		xma.ListItemId3 = int64(topOpts[2].OptionID)
+		xma.ListItemTitleText3 = topOpts[2].OptionText
+		xma.ListItemTotalCount3 = topOpts[2].TotalVoteCount
+	}
+	tbl.LSInsertXmaAttachment = append(tbl.LSInsertXmaAttachment, xma)
+	tbl.LSInsertAttachmentCta = append(tbl.LSInsertAttachmentCta, &table.LSInsertAttachmentCta{
+		AttachmentFbid: pollIDStr,
+		ThreadKey:      row.ThreadKey,
+		MessageId:      row.MessageId,
+		Title:          "Vote",
+		Type_:          "xma_poll_details_card",
+		TargetId:       pollID,
+	})
+
+	isPollUpdate := content.PollV1 != nil && msg.MessageRenderingType != "NON_COLLAPSIBLE_ADMIN_MESSAGE"
+	if isPollUpdate {
+		eventType := openPollUpdateEventType(content.PollNewOptionIDs, content.PollAddedVoteOptionIDs, content.PollRemovedVoteOptionIDs)
+		if eventType == 0 {
+			return
+		}
+		tbl.LSUpdatePollAdminMessageSummary = append(tbl.LSUpdatePollAdminMessageSummary, &table.LSUpdatePollAdminMessageSummary{
+			PollID:           pollID,
+			ThreadKey:        row.ThreadKey,
+			MessageID:        row.MessageId,
+			TimestampMS:      row.TimestampMs,
+			MessageEventType: eventType,
+			MessageText:      content.PollAdminMessageSummaryText,
+		})
+		for _, idStr := range content.PollNewOptionIDs {
+			optID, err := strconv.ParseInt(idStr, 10, 64)
+			if err != nil || optID == 0 {
+				continue
+			}
+			var optText string
+			var sortKey int64
+			if opt := optsByID[idStr]; opt != nil {
+				optText = opt.OptionText
+				sortKey = int64(opt.SortKeyCreationTimestampMS)
+			}
+			tbl.LSAddPollOptionV2 = append(tbl.LSAddPollOptionV2, &table.LSAddPollOptionV2{
+				OptionID:                 optID,
+				PollID:                   pollID,
+				OptionText:               optText,
+				SortKeyCreationTimestamp: sortKey,
+				ThreadKey:                row.ThreadKey,
+				MessageTimestampMS:       row.TimestampMs,
+				MessageID:                row.MessageId,
+				MessageEventType:         eventType,
+			})
+		}
+		for _, idStr := range content.PollAddedVoteOptionIDs {
+			optID, err := strconv.ParseInt(idStr, 10, 64)
+			if err != nil || optID == 0 {
+				continue
+			}
+			var voteCount int64
+			if opt := optsByID[idStr]; opt != nil {
+				voteCount = opt.TotalVoteCount
+			}
+			tbl.LSAddPollVoteV2 = append(tbl.LSAddPollVoteV2, &table.LSAddPollVote{
+				OptionID:         optID,
+				PollID:           pollID,
+				ContactID:        row.SenderId,
+				TimestampMS:      row.TimestampMs,
+				VoteCount:        voteCount,
+				ThreadKey:        row.ThreadKey,
+				MessageID:        row.MessageId,
+				MessageEventType: eventType,
+			})
+		}
+		for _, idStr := range content.PollRemovedVoteOptionIDs {
+			optID, err := strconv.ParseInt(idStr, 10, 64)
+			if err != nil || optID == 0 {
+				continue
+			}
+			var voteCount int64
+			if opt := optsByID[idStr]; opt != nil {
+				voteCount = opt.TotalVoteCount
+			}
+			tbl.LSRemovePollVoteV2 = append(tbl.LSRemovePollVoteV2, &table.LSAddPollVote{
+				OptionID:         optID,
+				PollID:           pollID,
+				ContactID:        row.SenderId,
+				TimestampMS:      row.TimestampMs,
+				VoteCount:        voteCount,
+				ThreadKey:        row.ThreadKey,
+				MessageID:        row.MessageId,
+				MessageEventType: eventType,
+			})
+		}
+		return
+	}
+
+	tbl.LSAddPollForThread = append(tbl.LSAddPollForThread, &table.LSAddPollForThread{
+		PollID:                       pollID,
+		ThreadKey:                    row.ThreadKey,
+		LastUpdateMessageID:          row.MessageId,
+		LastUpdateMessageTimestampMS: row.TimestampMs,
+		LastUpdateMessageEventType:   table.PollEventCreate,
+	})
+	for _, opt := range validOpts {
+		tbl.LSAddPollOption = append(tbl.LSAddPollOption, &table.LSAddPollOption{
+			OptionID:                 int64(opt.OptionID),
+			PollID:                   pollID,
+			OptionText:               opt.OptionText,
+			SortKeyCreationTimestamp: int64(opt.SortKeyCreationTimestampMS),
+		})
+	}
 }
 
 func addOpenBlobs(tbl *table.LSTable, msg *table.LSInsertMessage, atts []*slidetypes.Attachment, attType table.AttachmentType) {
@@ -236,14 +499,45 @@ func openBlobRow(msg *table.LSInsertMessage, att *slidetypes.Attachment, attType
 	}
 }
 
+func isOpenCallLogLayout(contentType string) bool {
+	switch contentType {
+	case "RTC_AUDIO_CALL",
+		"RTC_VIDEO_CALL",
+		"RTC_MISSED_AUDIO_CALL",
+		"RTC_MISSED_VIDEO_CALL",
+		"RTC_GROUP_AUDIO_CALL",
+		"RTC_GROUP_VIDEO_CALL":
+		return true
+	default:
+		return false
+	}
+}
+
 func addOpenXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.XMAContent) {
-	if xma.Typename != "MessageStandardXMALayout" && xma.Typename != "MessageStandardDXMALayout" {
-		return
-	} else if xma.TitleText == "" && (xma.PreviewImage == nil || xma.PreviewImage.URL == "") {
+	switch xma.Typename {
+	case "MessageStandardXMALayout", "MessageStandardDXMALayout":
+		addOpenStandardXMA(tbl, msg, xma)
+	case "MessageDataclassXMALayout":
+		addOpenDataclassXMA(tbl, msg, xma)
+	case "MessageGenAIUnifiedResponseXMALayout":
+		addOpenGenAIXMA(tbl, msg, xma)
+	}
+}
+
+func addOpenStandardXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.XMAContent) {
+	if xma.TitleText == "" && (xma.PreviewImage == nil || xma.PreviewImage.URL == "") {
 		return
 	}
+	isCallLog := isOpenCallLogLayout(xma.XMAContentType)
 	attachmentFBID := "ee." + msg.MessageId
+	if isCallLog {
+		attachmentFBID = "cl." + msg.MessageId
+	}
 	targetID, _ := strconv.ParseInt(xma.TargetID, 10, 64)
+	isShareable := true
+	if xma.IsShareable != nil {
+		isShareable = *xma.IsShareable
+	}
 	row := &table.LSInsertXmaAttachment{
 		ThreadKey:       msg.ThreadKey,
 		AttachmentType:  table.AttachmentTypeXMA,
@@ -258,7 +552,7 @@ func addOpenXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.
 		HeaderTitle:     xma.HeaderTitleText,
 		CaptionBodyText: xma.CaptionBodyText,
 		TargetId:        targetID,
-		IsSharable:      true,
+		IsSharable:      isShareable,
 	}
 	if img := xma.PreviewImage; img != nil {
 		row.PreviewUrl = img.URL
@@ -269,7 +563,14 @@ func addOpenXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.
 		row.PreviewHeight = int64(img.Height)
 	}
 	tbl.LSInsertXmaAttachment = append(tbl.LSInsertXmaAttachment, row)
-	if cta := xma.DefaultCTA; cta != nil {
+
+	cta := xma.DefaultCTA
+	if isCallLog && len(xma.CTAButtons) > 0 {
+		cta = xma.CTAButtons[0]
+	} else if cta == nil && len(xma.CTAButtons) > 0 {
+		cta = xma.CTAButtons[0]
+	}
+	if cta != nil {
 		row.ActionUrl = cmp.Or(cta.ActionURL, row.ActionUrl)
 		tbl.LSInsertAttachmentCta = append(tbl.LSInsertAttachmentCta, &table.LSInsertAttachmentCta{
 			AttachmentFbid: attachmentFBID,
@@ -282,4 +583,105 @@ func addOpenXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.
 			TargetId:       int64(cta.TargetID),
 		})
 	}
+}
+
+func addOpenDataclassXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.XMAContent) {
+	if xma.XMADataclass == "" {
+		return
+	}
+	var parsed struct {
+		IsShareable bool `json:"is_shareable"`
+		Content     struct {
+			Body struct {
+				Title    string `json:"title"`
+				Subtitle string `json:"subtitle"`
+			} `json:"body"`
+			CustomTemplateData struct {
+				Title    string `json:"title"`
+				Subtitle string `json:"subtitle"`
+				Preview  struct {
+					Medias []struct {
+						URL      string `json:"url"`
+						MimeType string `json:"mime_type"`
+						Width    int64  `json:"width"`
+						Height   int64  `json:"height"`
+					} `json:"medias"`
+				} `json:"preview"`
+			} `json:"custom_template_data"`
+			DefaultCTA *struct {
+				ActionURL string `json:"action_url"`
+				CTAType   string `json:"cta_type"`
+				NativeURL string `json:"native_url"`
+				Title     string `json:"title"`
+			} `json:"default_cta"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(xma.XMADataclass), &parsed); err != nil {
+		return
+	}
+	title := cmp.Or(parsed.Content.Body.Title, parsed.Content.CustomTemplateData.Title)
+	subtitle := cmp.Or(parsed.Content.Body.Subtitle, parsed.Content.CustomTemplateData.Subtitle)
+	if title == "" && len(parsed.Content.CustomTemplateData.Preview.Medias) == 0 {
+		return
+	}
+	attachmentFBID := "ee." + msg.MessageId
+	isShareable := parsed.IsShareable
+	if xma.IsShareable != nil {
+		isShareable = *xma.IsShareable
+	}
+	row := &table.LSInsertXmaAttachment{
+		ThreadKey:      msg.ThreadKey,
+		AttachmentType: table.AttachmentTypeXMA,
+		TimestampMs:    msg.TimestampMs,
+		MessageId:      msg.MessageId,
+		AttachmentFbid: attachmentFBID,
+		TitleText:      title,
+		SubtitleText:   subtitle,
+		XmaDataclass:   xma.XMADataclass,
+		IsSharable:     isShareable,
+	}
+	if len(parsed.Content.CustomTemplateData.Preview.Medias) > 0 {
+		media := parsed.Content.CustomTemplateData.Preview.Medias[0]
+		row.PreviewUrl = media.URL
+		row.PreviewUrlLarge = media.URL
+		row.PreviewUrlMimeType = media.MimeType
+		row.PreviewWidth = media.Width
+		row.PreviewHeight = media.Height
+	}
+	tbl.LSInsertXmaAttachment = append(tbl.LSInsertXmaAttachment, row)
+	if cta := parsed.Content.DefaultCTA; cta != nil {
+		row.ActionUrl = cta.ActionURL
+		tbl.LSInsertAttachmentCta = append(tbl.LSInsertAttachmentCta, &table.LSInsertAttachmentCta{
+			AttachmentFbid: attachmentFBID,
+			ThreadKey:      msg.ThreadKey,
+			MessageId:      msg.MessageId,
+			Title:          cta.Title,
+			Type_:          cmp.Or(strings.ToLower(cta.CTAType), "fallback"),
+			ActionUrl:      cta.ActionURL,
+			NativeUrl:      cta.NativeURL,
+		})
+	}
+}
+
+func addOpenGenAIXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.XMAContent) {
+	if xma.UnifiedResponsePayload == "" {
+		return
+	}
+	text := gjson.Get(xma.UnifiedResponsePayload, "sections.0.view_model.primitive.text").Str
+	if text == "" {
+		return
+	}
+	isShareable := false
+	if xma.IsShareable != nil {
+		isShareable = *xma.IsShareable
+	}
+	tbl.LSInsertXmaAttachment = append(tbl.LSInsertXmaAttachment, &table.LSInsertXmaAttachment{
+		ThreadKey:      msg.ThreadKey,
+		AttachmentType: table.AttachmentTypeXMA,
+		TimestampMs:    msg.TimestampMs,
+		MessageId:      msg.MessageId,
+		AttachmentFbid: "ee." + msg.MessageId,
+		TitleText:      text,
+		IsSharable:     isShareable,
+	})
 }

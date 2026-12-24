@@ -53,6 +53,7 @@ type Message struct {
 	IGDWearablesAttributionType any                       `json:"igd_wearables_attribution_type"`
 	ExpirationTimestampMS       jsontime.UnixMilliString  `json:"expiration_timestamp_ms"`
 	ViewExpirationTimestampMS   jsontime.UnixMilliString  `json:"view_expiration_timestamp_ms"`
+	MessageRenderingType        string                    `json:"message_rendering_type"`
 	Typename                    string                    `json:"__typename"`
 
 	IGItemID   string `json:"-"`

@@ -398,7 +398,6 @@ func (c *Client) handleOpenIgnitionOperation(ctx context.Context, rawOp *mdCoreS
 			Msg("Subscribed to open ignition")
 		c.openIgnition.lock.Lock()
 		c.openIgnition.subscribed = true
-		c.openIgnition.requests = 0
 		c.openIgnition.lock.Unlock()
 	case *mdCoreSync.Operation_Delta:
 		seqID, tbl, err := parseOpenIgnitionDelta(ctx, []byte(op.Delta.GetDelta()))

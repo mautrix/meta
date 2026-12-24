@@ -184,13 +184,43 @@ type AnimatedAttachment struct {
 }
 
 type MessageContentAdminText struct {
-	IsReactionActionLog bool           `json:"is_reaction_action_log"`
-	TextFragments       []TextFragment `json:"text_fragments"`
-	XMAT                *struct {
+	IsReactionActionLog         bool           `json:"is_reaction_action_log"`
+	AdminTextType               string         `json:"admin_text_type"`
+	TextFragments               []TextFragment `json:"text_fragments"`
+	XMAT                        *struct {
 		Text string `json:"text"`
 	} `json:"xmat"`
+	PollV1                      *OpenPollData  `json:"poll_v1"`
+	PollV2                      *OpenPollData  `json:"poll_v2"`
+	PollNewOptionIDs            []string       `json:"poll_new_option_ids"`
+	PollAddedVoteOptionIDs      []string       `json:"poll_added_vote_option_ids"`
+	PollRemovedVoteOptionIDs    []string       `json:"poll_removed_vote_option_ids"`
+	PollAdminMessageSummaryText string         `json:"poll_admin_message_summary_text"`
+	CompanionXMA                *XMAContent    `json:"companion_xma"`
 
 	Unrecognized map[string]any `json:",unknown"`
+}
+
+type OpenPollData struct {
+	ParticipantCount int               `json:"participant_count"`
+	Question         *OpenPollQuestion `json:"question"`
+	Options          []*OpenPollOption `json:"options"`
+}
+
+type OpenPollQuestion struct {
+	PollID              types.StringOrInt `json:"poll_id"`
+	PollType            string            `json:"poll_type"`
+	PollQuestionText    string            `json:"poll_question_text"`
+	ViewerCanDeletePoll bool              `json:"viewer_can_delete_poll"`
+	ViewerHasVoted      bool              `json:"viewer_has_voted"`
+}
+
+type OpenPollOption struct {
+	OptionID                   types.StringOrInt `json:"option_id"`
+	OptionText                 string            `json:"option_text"`
+	OptionUserID               types.StringOrInt `json:"option_user_id"`
+	TotalVoteCount             int64             `json:"total_vote_count"`
+	SortKeyCreationTimestampMS types.StringOrInt `json:"sort_key_creation_timestamp_ms"`
 }
 
 type TextFragment struct {
@@ -252,6 +282,11 @@ type XMAContent struct {
 	Favicon                any              `json:"favicon"`
 	EyebrowText            string           `json:"eyebrow_text"`
 	CollapsibleID          any              `json:"collapsible_id"`
+	BodyText               string           `json:"body_text"`
+	XMAContentType         string           `json:"xma_content_type"`
+	XMADataclass           string           `json:"xma_dataclass"`
+	UnifiedResponsePayload string           `json:"unified_response_payload"`
+	IsShareable            *bool            `json:"is_shareable"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
