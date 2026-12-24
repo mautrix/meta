@@ -165,8 +165,8 @@ func cookieListToFields(cookies []cookies.MetaCookieName, domain string) []bridg
 	return fields
 }
 
-const facebookCookiesWaitForURLPattern = `^https://(?:www|web)\.facebook\.com/(?:home\.php|messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
-const facebookCheckpointWaitForURLPattern = `^https://(?:www|web|m)\.facebook\.com/(?:home\.php|messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
+const facebookCookiesWaitForURLPattern = `^https://(?:www|web|m|mobile)\.facebook\.com/(?:home\.php|messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
+const facebookCheckpointWaitForURLPattern = `^https://(?:www|web|m|mobile)\.facebook\.com/(?:home\.php|messages/(?:e2ee/)?(?:t/[0-9]+/?)?)?(?:\?[^#]*)?(?:#.*)?$`
 
 var facebookCheckpointWaitForURLRegexp = regexp.MustCompile(facebookCheckpointWaitForURLPattern)
 
@@ -176,7 +176,7 @@ func isAllowedFacebookCheckpointURL(rawURL string) bool {
 		return false
 	}
 	switch parsed.Hostname() {
-	case "www.facebook.com", "web.facebook.com", "m.facebook.com":
+	case "www.facebook.com", "web.facebook.com", "m.facebook.com", "mobile.facebook.com":
 	default:
 		return false
 	}
@@ -250,7 +250,7 @@ const cookieLoginJS = `(messenger => {
 		input?.scrollIntoView({block: "center"})
 		input?.focus()
 	}, 1000)
-	if (messenger && (location.origin === "https://www.facebook.com" || location.origin === "https://web.facebook.com")) {
+	if (messenger && (location.origin === "https://www.facebook.com" || location.origin === "https://web.facebook.com" || location.origin === "https://m.facebook.com" || location.origin === "https://mobile.facebook.com")) {
 		const redirect = setInterval(() => {
 			if (location.href === location.origin + "/checkpoint/?next=" + encodeURIComponent(location.origin + "/")) {
 				clearInterval(redirect)
