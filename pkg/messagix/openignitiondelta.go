@@ -56,6 +56,25 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 			Text:      evt.TextBody,
 			EditCount: gjson.GetBytes(delta.Raw, "edit_count").Int(),
 		})
+	case *slidetypes.ReplaceMessageEvent:
+		if evt.Message == nil {
+			return false, nil
+		}
+		msgID := cmp.Or(evt.ReplacedMessageID, evt.Message.MessageID)
+		text := evt.Message.Content.TextBody
+		if text == "" {
+			if xma, ok := evt.Message.Content.Content.(*slidetypes.MessageContentXMA); ok && xma.XMA != nil && xma.XMA.UnifiedResponsePayload != "" {
+				text = gjson.Get(xma.XMA.UnifiedResponsePayload, "sections.0.view_model.primitive.text").Str
+			}
+		}
+		if msgID == "" || text == "" {
+			return false, nil
+		}
+		tbl.LSEditMessage = append(tbl.LSEditMessage, &table.LSEditMessage{
+			MessageID: msgID,
+			Text:      text,
+			EditCount: gjson.GetBytes(delta.Raw, "message.edit_count").Int(),
+		})
 	case *slidetypes.DeleteMessageEvent:
 		tbl.LSDeleteThenInsertMessage = append(tbl.LSDeleteThenInsertMessage, &table.LSDeleteThenInsertMessage{
 			ThreadKey: threadKey,
@@ -71,7 +90,7 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 			MessageId: evt.MessageID,
 		})
 	case *slidetypes.CreateReactionEvent:
-		if evt.MessageID == "" || evt.Reaction.Reaction == "" || evt.Reaction.SenderFBID == 0 {
+		if evt.MessageID == "" || evt.Reaction.AttachmentFBID != "" || evt.Reaction.Reaction == "" || evt.Reaction.SenderFBID == 0 {
 			return false, nil
 		}
 		tbl.LSUpsertReaction = append(tbl.LSUpsertReaction, &table.LSUpsertReaction{
@@ -83,7 +102,7 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 		})
 	case *slidetypes.DeleteReactionEvent:
 		actorID := cmp.Or(int64(evt.ActorFBID), evt.Reaction.SenderFBID)
-		if evt.MessageID == "" || actorID == 0 {
+		if evt.MessageID == "" || evt.AttachmentFBID != "" || actorID == 0 {
 			return false, nil
 		}
 		tbl.LSDeleteReaction = append(tbl.LSDeleteReaction, &table.LSDeleteReaction{
@@ -291,7 +310,7 @@ func addOpenNewMessage(tbl *table.LSTable, delta *slidetypes.Delta, evt *slidety
 		if content.PollV1 != nil || content.PollV2 != nil {
 			addOpenPoll(tbl, row, msg, content)
 		} else if content.CompanionXMA != nil {
-			addOpenXMA(tbl, row, content.CompanionXMA)
+			addOpenCompanionXMA(tbl, row, content.CompanionXMA)
 		}
 	}
 	return nil
@@ -372,7 +391,11 @@ func addOpenPoll(tbl *table.LSTable, row *table.LSInsertMessage, msg *slidetypes
 		TargetId:       pollID,
 	})
 
-	isPollUpdate := content.PollV1 != nil && msg.MessageRenderingType != "NON_COLLAPSIBLE_ADMIN_MESSAGE"
+	if content.PollV1 == nil {
+		return
+	}
+
+	isPollUpdate := msg.MessageRenderingType != "NON_COLLAPSIBLE_ADMIN_MESSAGE"
 	if isPollUpdate {
 		eventType := openPollUpdateEventType(content.PollNewOptionIDs, content.PollAddedVoteOptionIDs, content.PollRemovedVoteOptionIDs)
 		if eventType == 0 {
@@ -524,15 +547,43 @@ func addOpenXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.
 	}
 }
 
+func openCollapsibleID(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		return v
+	case float64:
+		return strconv.FormatInt(int64(v), 10)
+	case json.Number:
+		return v.String()
+	default:
+		return ""
+	}
+}
+
+func addOpenCompanionXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.XMAContent) {
+	if xma.Typename != "MessageStandardXMALayout" && xma.Typename != "MessageStandardDXMALayout" {
+		return
+	}
+	collapsibleID := openCollapsibleID(xma.CollapsibleID)
+	if collapsibleID == "" {
+		return
+	}
+	addOpenStandardXMAWithFBID(tbl, msg, xma, collapsibleID)
+}
+
 func addOpenStandardXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.XMAContent) {
+	attachmentFBID := "ee." + msg.MessageId
+	if isOpenCallLogLayout(xma.XMAContentType) {
+		attachmentFBID = "cl." + msg.MessageId
+	}
+	addOpenStandardXMAWithFBID(tbl, msg, xma, attachmentFBID)
+}
+
+func addOpenStandardXMAWithFBID(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.XMAContent, attachmentFBID string) {
 	if xma.TitleText == "" && (xma.PreviewImage == nil || xma.PreviewImage.URL == "") {
 		return
 	}
 	isCallLog := isOpenCallLogLayout(xma.XMAContentType)
-	attachmentFBID := "ee." + msg.MessageId
-	if isCallLog {
-		attachmentFBID = "cl." + msg.MessageId
-	}
 	targetID, _ := strconv.ParseInt(xma.TargetID, 10, 64)
 	isShareable := true
 	if xma.IsShareable != nil {
@@ -585,47 +636,49 @@ func addOpenStandardXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *sli
 	}
 }
 
+func isOpenDataclassFallbackTemplate(typename string) bool {
+	switch typename {
+	case "XMSGXmaGamePredictionLeaderboardTemplateData",
+		"XMSGXmaGamePredictionTemplateData",
+		"XMSGXmaWatchPartyBasketballEventTemplateData",
+		"XMSGXmaWatchPartySoccerEventTemplateData",
+		"XMSGXmaWatchPartyTennisEventTemplateData":
+		return true
+	default:
+		return false
+	}
+}
+
+func openGJSONString(res gjson.Result) string {
+	if res.Type == gjson.String {
+		return res.Str
+	}
+	return ""
+}
+
 func addOpenDataclassXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidetypes.XMAContent) {
-	if xma.XMADataclass == "" {
+	if xma.XMADataclass == "" || !gjson.Valid(xma.XMADataclass) {
 		return
 	}
-	var parsed struct {
-		IsShareable bool `json:"is_shareable"`
-		Content     struct {
-			Body struct {
-				Title    string `json:"title"`
-				Subtitle string `json:"subtitle"`
-			} `json:"body"`
-			CustomTemplateData struct {
-				Title    string `json:"title"`
-				Subtitle string `json:"subtitle"`
-				Preview  struct {
-					Medias []struct {
-						URL      string `json:"url"`
-						MimeType string `json:"mime_type"`
-						Width    int64  `json:"width"`
-						Height   int64  `json:"height"`
-					} `json:"medias"`
-				} `json:"preview"`
-			} `json:"custom_template_data"`
-			DefaultCTA *struct {
-				ActionURL string `json:"action_url"`
-				CTAType   string `json:"cta_type"`
-				NativeURL string `json:"native_url"`
-				Title     string `json:"title"`
-			} `json:"default_cta"`
-		} `json:"content"`
+	parsed := gjson.Parse(xma.XMADataclass)
+	content := parsed.Get("content")
+	template := content.Get("custom_template_data")
+	allowFallback := isOpenDataclassFallbackTemplate(openGJSONString(template.Get("__typename")))
+
+	title := openGJSONString(content.Get("body.title"))
+	if title == "" && allowFallback {
+		title = openGJSONString(template.Get("title"))
 	}
-	if err := json.Unmarshal([]byte(xma.XMADataclass), &parsed); err != nil {
+	if title == "" {
 		return
 	}
-	title := cmp.Or(parsed.Content.Body.Title, parsed.Content.CustomTemplateData.Title)
-	subtitle := cmp.Or(parsed.Content.Body.Subtitle, parsed.Content.CustomTemplateData.Subtitle)
-	if title == "" && len(parsed.Content.CustomTemplateData.Preview.Medias) == 0 {
-		return
+	subtitle := openGJSONString(content.Get("body.subtitle"))
+	if subtitle == "" && allowFallback {
+		subtitle = openGJSONString(template.Get("subtitle"))
 	}
+
 	attachmentFBID := "ee." + msg.MessageId
-	isShareable := parsed.IsShareable
+	isShareable := parsed.Get("is_shareable").Bool()
 	if xma.IsShareable != nil {
 		isShareable = *xma.IsShareable
 	}
@@ -640,25 +693,27 @@ func addOpenDataclassXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *sl
 		XmaDataclass:   xma.XMADataclass,
 		IsSharable:     isShareable,
 	}
-	if len(parsed.Content.CustomTemplateData.Preview.Medias) > 0 {
-		media := parsed.Content.CustomTemplateData.Preview.Medias[0]
-		row.PreviewUrl = media.URL
-		row.PreviewUrlLarge = media.URL
-		row.PreviewUrlMimeType = media.MimeType
-		row.PreviewWidth = media.Width
-		row.PreviewHeight = media.Height
+	if media := template.Get("preview.medias.0"); media.IsObject() {
+		if mediaURL := openGJSONString(media.Get("url")); mediaURL != "" {
+			row.PreviewUrl = mediaURL
+			row.PreviewUrlLarge = mediaURL
+			row.PreviewUrlMimeType = openGJSONString(media.Get("mime_type"))
+			row.PreviewWidth = media.Get("width").Int()
+			row.PreviewHeight = media.Get("height").Int()
+		}
 	}
 	tbl.LSInsertXmaAttachment = append(tbl.LSInsertXmaAttachment, row)
-	if cta := parsed.Content.DefaultCTA; cta != nil {
-		row.ActionUrl = cta.ActionURL
+	if cta := content.Get("default_cta"); cta.IsObject() {
+		actionURL := openGJSONString(cta.Get("action_url"))
+		row.ActionUrl = actionURL
 		tbl.LSInsertAttachmentCta = append(tbl.LSInsertAttachmentCta, &table.LSInsertAttachmentCta{
 			AttachmentFbid: attachmentFBID,
 			ThreadKey:      msg.ThreadKey,
 			MessageId:      msg.MessageId,
-			Title:          cta.Title,
-			Type_:          cmp.Or(strings.ToLower(cta.CTAType), "fallback"),
-			ActionUrl:      cta.ActionURL,
-			NativeUrl:      cta.NativeURL,
+			Title:          openGJSONString(cta.Get("title")),
+			Type_:          cmp.Or(strings.ToLower(openGJSONString(cta.Get("cta_type"))), "fallback"),
+			ActionUrl:      actionURL,
+			NativeUrl:      openGJSONString(cta.Get("native_url")),
 		})
 	}
 }
@@ -667,10 +722,11 @@ func addOpenGenAIXMA(tbl *table.LSTable, msg *table.LSInsertMessage, xma *slidet
 	if xma.UnifiedResponsePayload == "" {
 		return
 	}
-	text := gjson.Get(xma.UnifiedResponsePayload, "sections.0.view_model.primitive.text").Str
+	text := openGJSONString(gjson.Get(xma.UnifiedResponsePayload, "sections.0.view_model.primitive.text"))
 	if text == "" {
 		return
 	}
+	msg.Text = ""
 	isShareable := false
 	if xma.IsShareable != nil {
 		isShareable = *xma.IsShareable

@@ -38,6 +38,7 @@ func (*MarkReadEvent) isDeltaEvent()           {}
 func (*MarkUnreadEvent) isDeltaEvent()         {}
 func (*ReadReceiptEvent) isDeltaEvent()        {}
 func (*EditMessageEvent) isDeltaEvent()        {}
+func (*ReplaceMessageEvent) isDeltaEvent()     {}
 func (*DeleteMessageEvent) isDeltaEvent()      {}
 func (*FBDeleteMessageEvent) isDeltaEvent()    {}
 func (*DeleteThreadEvent) isDeltaEvent()       {}
@@ -122,6 +123,12 @@ type EditMessageEvent struct {
 	EditCount int `json:"-"`
 
 	Unrecognized map[string]any `json:",unknown"`
+}
+
+type ReplaceMessageEvent struct {
+	ReplacedMessageID string         `json:"replaced_message_id"`
+	Message           *Message       `json:"message"`
+	Unrecognized      map[string]any `json:",unknown"`
 }
 
 type DeleteMessageEvent struct {
@@ -343,8 +350,10 @@ func (d *Delta) UnmarshalJSON(data []byte) error {
 		d.Data = &MarkUnreadEvent{}
 	case "SlideUQPPReadReceipt", "FBReadReceiptMessagingPayload":
 		d.Data = &ReadReceiptEvent{}
-	case "SlideUQPPNewMessage", "SlideUQPPNewRavenMessage", "SlideUQPPNewGenieMessage", "FBNewMessageMessagingPayload", "FBReplaceMessageMessagingPayload":
+	case "SlideUQPPNewMessage", "SlideUQPPNewRavenMessage", "SlideUQPPNewGenieMessage", "FBNewMessageMessagingPayload":
 		d.Data = &NewMessageEvent{}
+	case "FBReplaceMessageMessagingPayload":
+		d.Data = &ReplaceMessageEvent{}
 	case "SlideUQPPAdminTextMessage":
 		d.Data = &AdminMessageEvent{}
 	case "SlideUQPPEditMessage", "FBEditMessageMessagingPayload":

@@ -184,19 +184,19 @@ type AnimatedAttachment struct {
 }
 
 type MessageContentAdminText struct {
-	IsReactionActionLog         bool           `json:"is_reaction_action_log"`
-	AdminTextType               string         `json:"admin_text_type"`
-	TextFragments               []TextFragment `json:"text_fragments"`
-	XMAT                        *struct {
+	IsReactionActionLog bool           `json:"is_reaction_action_log"`
+	AdminTextType       string         `json:"admin_text_type"`
+	TextFragments       []TextFragment `json:"text_fragments"`
+	XMAT                *struct {
 		Text string `json:"text"`
 	} `json:"xmat"`
-	PollV1                      *OpenPollData  `json:"poll_v1"`
-	PollV2                      *OpenPollData  `json:"poll_v2"`
-	PollNewOptionIDs            []string       `json:"poll_new_option_ids"`
-	PollAddedVoteOptionIDs      []string       `json:"poll_added_vote_option_ids"`
-	PollRemovedVoteOptionIDs    []string       `json:"poll_removed_vote_option_ids"`
-	PollAdminMessageSummaryText string         `json:"poll_admin_message_summary_text"`
-	CompanionXMA                *XMAContent    `json:"companion_xma"`
+	PollV1                      *OpenPollData `json:"poll_v1"`
+	PollV2                      *OpenPollData `json:"poll_v2"`
+	PollNewOptionIDs            []string      `json:"poll_new_option_ids"`
+	PollAddedVoteOptionIDs      []string      `json:"poll_added_vote_option_ids"`
+	PollRemovedVoteOptionIDs    []string      `json:"poll_removed_vote_option_ids"`
+	PollAdminMessageSummaryText string        `json:"poll_admin_message_summary_text"`
+	CompanionXMA                *XMAContent   `json:"companion_xma"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
