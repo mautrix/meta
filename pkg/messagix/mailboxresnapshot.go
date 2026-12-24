@@ -107,15 +107,28 @@ func (st *mailboxResnapshotState) currentSession() uint64 {
 	return st.session
 }
 
-func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenInsertThread) {
+func (st *mailboxResnapshotState) updateActivityFromTable(tbl *table.LSTable) {
+	if tbl == nil || (len(tbl.LSDeleteThenInsertThread) == 0 && len(tbl.LSInsertMessage) == 0 && len(tbl.LSUpsertMessage) == 0) {
+		return
+	}
 	st.Lock()
 	defer st.Unlock()
 	if st.lastActivity == nil {
-		st.lastActivity = make(map[int64]int64, len(threads))
+		st.lastActivity = make(map[int64]int64, len(tbl.LSDeleteThenInsertThread)+len(tbl.LSInsertMessage)+len(tbl.LSUpsertMessage))
 	}
-	for _, thread := range threads {
-		if thread.LastActivityTimestampMs > st.lastActivity[thread.ThreadKey] {
+	for _, thread := range tbl.LSDeleteThenInsertThread {
+		if thread != nil && thread.ThreadKey != 0 && thread.LastActivityTimestampMs > st.lastActivity[thread.ThreadKey] {
 			st.lastActivity[thread.ThreadKey] = thread.LastActivityTimestampMs
+		}
+	}
+	for _, msg := range tbl.LSInsertMessage {
+		if msg != nil && msg.ThreadKey != 0 && msg.TimestampMs > st.lastActivity[msg.ThreadKey] {
+			st.lastActivity[msg.ThreadKey] = msg.TimestampMs
+		}
+	}
+	for _, msg := range tbl.LSUpsertMessage {
+		if msg != nil && msg.ThreadKey != 0 && msg.TimestampMs > st.lastActivity[msg.ThreadKey] {
+			st.lastActivity[msg.ThreadKey] = msg.TimestampMs
 		}
 	}
 }
@@ -316,7 +329,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.cancelRun = cancelRun
 	c.mailboxResnapshot.Unlock()
 
-	var snapshotOK, hadChanges bool
+	var snapshotOK bool
 	var snapshotSeqID int64
 	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) error {
 		for _, block := range tbl.GetLSExecuteFirstBlockForSyncTransactionV4() {
@@ -335,7 +348,6 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 			Ints64("changed_threads", changedKeys).
 			Msg("Resnapshotted mailbox")
 		if len(changed) > 0 {
-			hadChanges = true
 			filterTableThreads(tbl, changed)
 			tbl.LSExecuteFirstBlockForSyncTransactionV4 = nil
 			tbl.LSExecuteFirstBlockForSyncTransaction = nil
@@ -392,7 +404,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 		if realignSeqID <= 0 {
 			realignSeqID = c.syncManager.currentSeqID(1)
 		}
-		if hadChanges || !c.openIgnition.live() {
+		if !c.openIgnition.live() {
 			c.realignOpenIgnition(realignSeqID)
 		} else {
 			c.openIgnition.advanceSeqID(realignSeqID)

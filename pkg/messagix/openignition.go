@@ -398,6 +398,7 @@ func (c *Client) handleOpenIgnitionOperation(ctx context.Context, rawOp *mdCoreS
 			Msg("Subscribed to open ignition")
 		c.openIgnition.lock.Lock()
 		c.openIgnition.subscribed = true
+		c.openIgnition.requests = 0
 		c.openIgnition.lock.Unlock()
 	case *mdCoreSync.Operation_Delta:
 		seqID, tbl, err := parseOpenIgnitionDelta(ctx, []byte(op.Delta.GetDelta()))
@@ -414,6 +415,9 @@ func (c *Client) handleOpenIgnitionOperation(ctx context.Context, rawOp *mdCoreS
 			Msg("Received open ignition delta")
 		if len(tbl.NonNilFields()) > 0 {
 			c.HandleEvent(ctx, tbl)
+			if ctx.Err() == nil {
+				c.mailboxResnapshot.updateActivityFromTable(tbl)
+			}
 		}
 		c.openIgnition.advanceSeqID(seqID)
 	case *mdCoreSync.Operation_Resnapshot:

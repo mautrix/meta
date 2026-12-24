@@ -167,6 +167,9 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to parse table")
 	} else {
 		c.HandleEvent(ctx, tbl)
+		if ctx.Err() == nil {
+			c.mailboxResnapshot.updateActivityFromTable(tbl)
+		}
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
 		if isSequenceOnlyMailboxTransaction(tbl) {
 			c.handleMailboxSequenceBump(ctx, tbl)
