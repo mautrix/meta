@@ -399,16 +399,12 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	}
 	c.mailboxResnapshot.Unlock()
 
-	if snapshotOK && sameSession {
+	if snapshotOK && sameSession && !c.openIgnition.live() {
 		realignSeqID := snapshotSeqID
 		if realignSeqID <= 0 {
 			realignSeqID = c.syncManager.currentSeqID(1)
 		}
-		if !c.openIgnition.live() {
-			c.realignOpenIgnition(realignSeqID)
-		} else {
-			c.openIgnition.advanceSeqID(realignSeqID)
-		}
+		c.realignOpenIgnition(realignSeqID)
 	}
 	if err != nil && (sameSession || (rateLimited && ctx.Err() == nil)) {
 		logEvt := zerolog.Ctx(ctx).Err(err)
