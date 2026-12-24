@@ -34,6 +34,7 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/crypto"
+	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
@@ -45,7 +46,6 @@ const (
 	instagramCAALegacyHomepage     = "com.bloks.www.caa.login.login_homepage"
 	instagramCAAAutomaticStepLimit = 16
 	instagramCAAGraphQLURL         = "https://i.instagram.com/graphql_www"
-	instagramUSDIDRegistrationDoc  = "124930351917786857261002920888"
 )
 
 func instagramDeviceNetworkInfo() map[string]any {
@@ -130,6 +130,10 @@ func makeInstagramUSDIDRegistrationToken(state *mobileLoginState) (string, error
 	if err != nil {
 		return "", err
 	}
+	keyID, err := makeUSDIDKeyID(&state.USDIDKey.PublicKey)
+	if err != nil {
+		return "", err
+	}
 	now := time.Now().Unix()
 	encode := func(value any) (string, error) {
 		data, marshalErr := json.Marshal(value)
@@ -142,7 +146,7 @@ func makeInstagramUSDIDRegistrationToken(state *mobileLoginState) (string, error
 	if err != nil {
 		return "", err
 	}
-	protected, err := encode(map[string]any{"typ": "JWT", "alg": "ES256", "kid": state.USDIDKeyID, "aid": useragent.IGAndroidAppID, "ver": "1"})
+	protected, err := encode(map[string]any{"typ": "JWT", "alg": "ES256", "kid": keyID, "aid": useragent.IGAndroidAppID, "ver": "1"})
 	if err != nil {
 		return "", err
 	}
@@ -161,24 +165,39 @@ func (c *Client) registerInstagramUSDID(ctx context.Context, state *mobileLoginS
 	if err != nil {
 		return fmt.Errorf("build USDID registration token: %w", err)
 	}
-	variables, _ := json.Marshal(map[string]any{"input": map[string]any{
+	doc := graphql.GraphQLDocs["IGFamilyUSDIDRegistrationMutation"]
+	variables, err := json.Marshal(map[string]any{"input": map[string]any{
 		"usdid_token": map[string]string{"sensitive_string_value": token},
-		"fdid":        map[string]string{"sensitive_string_value": state.PhoneID},
 	}})
-	form := url.Values{
-		"method": {"post"}, "pretty": {"false"}, "format": {"json"},
-		"server_timestamps": {"true"}, "locale": {"user"}, "purpose": {"fetch"},
-		"fb_api_req_friendly_name": {"IGUSDIDRegistrationMutation"},
-		"enable_canonical_naming":  {"true"}, "enable_canonical_variable_overrides": {"true"},
-		"enable_canonical_naming_ambiguous_type_prefixing": {"true"},
-		"client_doc_id": {instagramUSDIDRegistrationDoc}, "variables": {string(variables)},
+	if err != nil {
+		return fmt.Errorf("marshal USDID registration variables: %w", err)
+	}
+	form := orderedQuery(
+		"method", "post",
+		"format", "json",
+		"server_timestamps", "true",
+		"locale", "user",
+		"fb_api_req_friendly_name", doc.FriendlyName,
+		"client_doc_id", doc.ClientDocID,
+		"enable_canonical_naming", "true",
+		"enable_canonical_variable_overrides", "true",
+		"enable_canonical_naming_ambiguous_type_prefixing", "true",
+		"variables", string(variables),
+	)
+	payload, err := gzipPayload([]byte(form))
+	if err != nil {
+		return fmt.Errorf("compress USDID registration payload: %w", err)
 	}
 	headers := c.mobileLoginHeaders(state)
-	headers.Set("x-fb-friendly-name", "IGUSDIDRegistrationMutation")
+	headers.Set("content-encoding", "gzip")
+	headers.Set("priority", "u=3, i")
+	headers.Set("x-fb-friendly-name", doc.FriendlyName)
 	headers.Set("x-root-field-name", "usdid_registration")
 	headers.Set("x-graphql-client-library", "pando")
-	headers.Set("x-client-doc-id", instagramUSDIDRegistrationDoc)
-	body, err := c.makeMobileLoginRequest(ctx, state, instagramCAAGraphQLURL, headers, []byte(form.Encode()))
+	headers.Set("x-client-doc-id", doc.ClientDocID)
+	headers.Set("x-fb-request-analytics-tags", pandoAnalyticsTags)
+	headers.Set("x-ig-validate-null-in-legacy-dict", "true")
+	body, err := c.makeMobileLoginRequest(ctx, state, instagramCAAGraphQLURL, headers, payload)
 	if err != nil {
 		return err
 	}

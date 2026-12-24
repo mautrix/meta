@@ -19,6 +19,7 @@ package instameow
 import (
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -164,6 +165,13 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 		"client_doc_id", graphQLDoc.ClientDocID,
 		"variables", string(vBytes),
 	))
+	if native {
+		payloadBytes, err = gzipPayload(payloadBytes)
+		if err != nil {
+			return nil, fmt.Errorf("failed to compress graphql request: %w", err)
+		}
+		h.Set("content-encoding", "gzip")
+	}
 
 	resp, respBody, err := c.http.MakeRequest(ctx, graphQLUrl, http.MethodPost, h, payloadBytes, types.FORM)
 	if err != nil {
@@ -173,6 +181,18 @@ func (c *Client) makeIGraphQLRequest(ctx context.Context, docName, rootFieldName
 	c.updateNativeSession(ctx, resp)
 
 	return respBody, nil
+}
+
+func gzipPayload(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(data); err != nil {
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func orderedQuery(pairs ...string) string {

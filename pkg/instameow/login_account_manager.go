@@ -125,6 +125,9 @@ func (c *Client) instagramAccountManagerHeaders() http.Header {
 	if session.WWWClaim != "" {
 		headers.Set("x-ig-www-claim", session.WWWClaim)
 	}
+	if usdid := c.nativeUSDIDHeader(session.Device); usdid != "" {
+		headers.Set("x-meta-usdid", usdid)
+	}
 	headers.Set("x-mid", cmp.Or(session.Device.MachineID, c.cookies.Get(cookies.IGCookieMachineID)))
 	return headers
 }
@@ -135,6 +138,11 @@ func (c *Client) nativeAPIHeaders(path string) http.Header {
 	headers := c.instagramAccountManagerHeaders()
 	headers.Set("x-fb-friendly-name", "IgApi: "+path)
 	headers.Set("x-fb-request-analytics-tags", nativeAPIAnalyticsTags)
+	if strings.HasPrefix(path, "direct_v2") {
+		if session := c.mobileSession.Load(); session != nil && session.DirectRegionHint != "" {
+			headers.Set("x-msgr-region", session.DirectRegionHint)
+		}
+	}
 	return headers
 }
 
