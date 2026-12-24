@@ -254,9 +254,7 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 		if tbl.GetThreadName() != "" {
 			chatInfo.Name = ptr.Ptr(tbl.GetThreadName())
 		}
-		if tbl.GetThreadPictureUrl() != "" {
-			chatInfo.Avatar = wrapAvatar(tbl.GetThreadPictureUrl())
-		}
+		chatInfo.Avatar = wrapAvatar(tbl.GetThreadPictureUrl())
 	}
 	if chatInfo.UserLocal == nil {
 		chatInfo.UserLocal = &bridgev2.UserLocalPortalInfo{}
