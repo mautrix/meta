@@ -474,6 +474,21 @@ func (b *Browser) pushScreen(
 	b.PageTransitionCount++
 }
 
+func (b *Browser) runAFADDisappear(ctx context.Context) {
+	if (b.State != StateAFADPage && b.State != StateAFADPageWaiting) ||
+		b.CurrentPage == nil || b.CurrentPage.Interpreter == nil {
+		return
+	}
+	for _, comp := range b.CurrentPage.FindDescendants(func(comp *BloksTreeComponent) bool {
+		return comp.ComponentID == "bk.components.VisibilityExtension" && comp.GetScript("on_disappear") != nil
+	}) {
+		script := comp.GetScript("on_disappear")
+		if _, err := b.CurrentPage.Interpreter.Evaluate(ctx, &script.AST); err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to evaluate AFAD on_disappear script")
+		}
+	}
+}
+
 func (b *Browser) popScreen(stateOverride BrowserState) {
 	if len(b.screenStack) == 0 {
 		return
@@ -1244,6 +1259,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				(hasVisibleIncorrectPasswordText(ctx, page) ||
 					(b.State == StateMFALandingPage && hasVisibleIncorrectPasswordText(ctx, b.CurrentPage)))
 
+			b.runAFADDisappear(ctx)
 			b.pushScreen(page, newState, name, tag, setupTimer.interval, setupTimer.callback)
 			b.pendingIncorrectPassword = incorrectPassword
 			return nil
@@ -1350,6 +1366,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Str("style", style).
 				Str("new_state", string(prev.state)).
 				Msg("Popping native Bloks screen")
+			b.runAFADDisappear(ctx)
 			b.popScreen(prev.state)
 			b.pendingIncorrectPassword = false
 			return nil
@@ -1377,6 +1394,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 					return screen.state == StateChooseMFAPage
 				})
 			b.saveMFAPickerTransition()
+			b.runAFADDisappear(ctx)
 			target := b.screenStack[idx]
 			target.state = b.resolveRestoredLandingState(target, leftMFAPicker)
 			zerolog.Ctx(ctx).Debug().
