@@ -50,13 +50,15 @@ const (
 
 func instagramDeviceNetworkInfo() map[string]any {
 	return map[string]any{
-		"active_subscriptions_info":  []any{},
-		"default_subscription_info":  nil,
-		"is_airplane_mode":           false,
-		"is_active_network_cellular": false,
-		"is_device_sms_capable":      true,
-		"sim_count":                  2,
-		"is_wifi":                    true,
+		"active_subscriptions_info":     nil,
+		"default_subscription_info":     nil,
+		"active_data_subscription_info": nil,
+		"default_sms_subscription_info": nil,
+		"is_airplane_mode":              0,
+		"is_active_network_cellular":    0,
+		"is_device_sms_capable":         1,
+		"sim_count":                     1,
+		"is_wifi":                       1,
 	}
 }
 
@@ -311,14 +313,6 @@ func (c *Client) prepareInstagramCAAPreflight(ctx context.Context, state *instag
 	if err := c.registerInstagramUSDID(ctx, state.Mobile); err != nil {
 		c.log.Warn().Err(err).Msg("Failed to register Instagram USDID")
 	}
-	process, err := c.makeInstagramBloksRequest(ctx, &bloks.BloksActionDocInstagram,
-		instagramCAALoginEntrypoint, instagramCAAProcessParams(state), "", "")
-	if err != nil {
-		return err
-	}
-	if state.AAC = instagramCAAValue(process, ""); state.AAC == "" {
-		return errors.New("instagram CAA preflight did not return account access context")
-	}
 	headers := c.mobileLoginHeaders(state.Mobile)
 	headers.Set("x-fb-friendly-name", "IgApi: attestation/create_android_keystore/")
 	form := url.Values{"app_scoped_device_id": {state.Mobile.DeviceID}, "key_hash": {""}}
@@ -333,6 +327,14 @@ func (c *Client) prepareInstagramCAAPreflight(ctx context.Context, state *instag
 		return errors.New("instagram CAA preflight did not return an attestation nonce")
 	}
 	state.AttestationNonce = attestation.ChallengeNonce
+	process, err := c.makeInstagramBloksRequest(ctx, &bloks.BloksActionDocInstagram,
+		instagramCAALoginEntrypoint, instagramCAAProcessParams(state), "", "")
+	if err != nil {
+		return err
+	}
+	if state.AAC = instagramCAAValue(process, ""); state.AAC == "" {
+		return errors.New("instagram CAA preflight did not return account access context")
+	}
 	_, err = c.makeInstagramBloksRequest(ctx, &bloks.BloksActionDocInstagram, instagramCAAOAuthEntrypoint,
 		bloks.BloksParamsInner{
 			"client_input_params": map[string]any{
@@ -589,15 +591,18 @@ func (c *Client) makeInstagramBloksRequest(
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal Instagram Bloks parameters: %w", err)
 	}
-	clientContext, err := json.Marshal(map[string]string{
+	clientContext, err := json.Marshal(map[string]any{
 		"bloks_version": bloks.BloksVersionInstagramAndroid,
 		"styles_id":     "instagram",
+		"theme_params": []map[string]any{{
+			"value":              []string{"three_neutral_gray"},
+			"design_system_name": "XMDS",
+		}},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal Instagram Bloks client context: %w", err)
 	}
 	form := url.Values{
-		"_uuid":               {c.mobileLogin.DeviceID},
 		"bk_client_context":   {string(clientContext)},
 		"bloks_versioning_id": {bloks.BloksVersionInstagramAndroid},
 		"params":              {string(params)},
