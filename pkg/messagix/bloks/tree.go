@@ -37,7 +37,17 @@ func (bb *BloksBundle) Action() *BloksScriptNode {
 }
 
 func (bb *BloksBundle) SetupInterpreter(ctx context.Context, br *InterpBridge, prev *Interpreter, clearLocals bool) error {
-	interp, err := NewInterpreter(ctx, bb, br, prev, clearLocals)
+	return bb.setupInterpreterWithProps(ctx, br, prev, clearLocals, nil)
+}
+
+func (bb *BloksBundle) setupInterpreterWithProps(
+	ctx context.Context,
+	br *InterpBridge,
+	prev *Interpreter,
+	clearLocals bool,
+	props map[string]*BloksScriptLiteral,
+) error {
+	interp, err := newInterpreter(ctx, bb, br, prev, clearLocals, props)
 	if err != nil {
 		return err
 	}
