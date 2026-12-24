@@ -39,6 +39,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -883,6 +884,26 @@ func (ic *IGClient) HandleRoomTag(ctx context.Context, msg *bridgev2.MatrixRoomT
 	return err
 }
 
+const errCodeBlockTargetUnavailable = 4630001
+
+func isBlockTargetUnavailable(err error) bool {
+	if err == nil || errors.Is(err, httpclient.ErrRateLimited) {
+		return false
+	}
+	if unwrapper, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, sub := range unwrapper.Unwrap() {
+			if isBlockTargetUnavailable(sub) {
+				return true
+			}
+		}
+		return false
+	}
+	var gqlErr *types.GraphQLError
+	return errors.As(err, &gqlErr) &&
+		gqlErr.Code == errCodeBlockTargetUnavailable &&
+		gqlErr.Description == "blocked is None"
+}
+
 func (ic *IGClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {
 	if ic.Client == nil {
 		return bridgev2.ErrNotLoggedIn
@@ -904,5 +925,12 @@ func (ic *IGClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.Mat
 	if ic.Client.HasNativeSession() {
 		return wrapInstagramError(ic.Client.SetNativeUserBlocked(ctx, igid, msg.Content.Block))
 	}
-	return wrapInstagramError(ic.Client.SetUserBlocked(ctx, igid, msg.Content.Block))
+	err = ic.Client.SetUserBlocked(ctx, igid, msg.Content.Block)
+	if msg.Content.Block && isBlockTargetUnavailable(err) {
+		return bridgev2.WrapErrorInStatus(err).
+			WithMessage("user is unavailable on Instagram").
+			WithIsCertain(true).
+			WithSendNotice(true)
+	}
+	return wrapInstagramError(err)
 }
