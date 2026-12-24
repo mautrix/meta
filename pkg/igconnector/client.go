@@ -56,23 +56,24 @@ type IGClient struct {
 	missingThreads         *exsync.Set[string]
 	nativeUsersWithoutFBID *exsync.Map[int64, *directtypes.User]
 
-	stopConnectAttempt    atomic.Pointer[context.CancelFunc]
-	vettedDeviceNonceLock sync.Mutex
-	stopChatBackfill      atomic.Pointer[context.CancelFunc]
-	chatBackfillLock      sync.Mutex
-	newLogin              bool
-	resyncChatsSince      atomic.Pointer[time.Time]
-	pushRegistrationLock  sync.Mutex
-	resetReconnecting     atomic.Bool
-	waitMailboxProcessed  atomic.Pointer[chan struct{}]
-	permanentErrored      atomic.Bool
-	rejectedResnapshot    atomic.Bool
-	webPushStaleReported  atomic.Bool
-	webPushChecking       atomic.Bool
-	webPushCandidates     *exsync.Set[networkid.PortalID]
-	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
-	accountStateRechecks  atomic.Int32
-	lastFullReconnect     time.Time
+	stopConnectAttempt           atomic.Pointer[context.CancelFunc]
+	vettedDeviceNonceLock        sync.Mutex
+	nextVettedDeviceNonceRefresh time.Time
+	stopChatBackfill             atomic.Pointer[context.CancelFunc]
+	chatBackfillLock             sync.Mutex
+	newLogin                     bool
+	resyncChatsSince             atomic.Pointer[time.Time]
+	pushRegistrationLock         sync.Mutex
+	resetReconnecting            atomic.Bool
+	waitMailboxProcessed         atomic.Pointer[chan struct{}]
+	permanentErrored             atomic.Bool
+	rejectedResnapshot           atomic.Bool
+	webPushStaleReported         atomic.Bool
+	webPushChecking              atomic.Bool
+	webPushCandidates            *exsync.Set[networkid.PortalID]
+	stopPeriodicReconnect        atomic.Pointer[context.CancelFunc]
+	accountStateRechecks         atomic.Int32
+	lastFullReconnect            time.Time
 
 	stickerLock          sync.Mutex
 	stickerTray          []*slidetypes.StickerTraySection
@@ -434,6 +435,9 @@ func (ic *IGClient) LogoutRemote(ctx context.Context) {
 func (ic *IGClient) refreshVettedDeviceNonces(ctx context.Context, force bool) {
 	ic.vettedDeviceNonceLock.Lock()
 	defer ic.vettedDeviceNonceLock.Unlock()
+	if !force && time.Now().Before(ic.nextVettedDeviceNonceRefresh) {
+		return
+	}
 	cli := ic.Client
 	session := ic.LoginMeta.InstagramNativeSession
 	if cli == nil || session == nil || session.UserID == "" {
@@ -456,12 +460,17 @@ func (ic *IGClient) refreshVettedDeviceNonces(ctx context.Context, force bool) {
 	defer cancel()
 	nonces, err := cli.FetchInstagramVettedDeviceNonces(fetchCtx, current)
 	if err != nil {
+		if ctx.Err() == nil {
+			ic.nextVettedDeviceNonceRefresh = time.Now().Add(vettedDeviceNonceRetryInterval)
+		}
 		log.Warn().Err(err).Msg("Failed to fetch Instagram vetted device nonces")
 		return
 	} else if nonces == nil {
+		ic.nextVettedDeviceNonceRefresh = time.Now().Add(vettedDeviceNonceRefreshInterval)
 		log.Debug().Msg("Instagram returned no vetted device nonces")
 		return
 	}
+	ic.nextVettedDeviceNonceRefresh = time.Now().Add(vettedDeviceNonceRefreshInterval)
 	if err = ic.Main.DB.PutInstagramVettedDeviceNonces(ctx, ic.UserLogin.UserMXID, session.UserID, *nonces); err != nil {
 		log.Err(err).Msg("Failed to save Instagram vetted device nonces")
 	}
@@ -474,6 +483,30 @@ func (ic *IGClient) cancelPeriodicReconnect() {
 }
 
 func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context) {
+	cli := ic.Client
+	if cli == nil {
+		return
+	}
+	if cli.HasNativeSession() {
+		ctx, cancel := context.WithCancel(ctx)
+		if oldCancel := ic.stopPeriodicReconnect.Swap(&cancel); oldCancel != nil {
+			(*oldCancel)()
+		}
+		go func() {
+			defer cancel()
+			ticker := time.NewTicker(vettedDeviceNonceCheckInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					ic.refreshVettedDeviceNonces(ctx, false)
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return
+	}
 	if ic.Main.Config.ForceRefreshIntervalSeconds <= 0 {
 		return
 	}
@@ -496,7 +529,11 @@ func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context) {
 }
 
 const accountStateRecheckBaseDelay = 5 * time.Minute
-const vettedDeviceNonceRefreshInterval = 24 * time.Hour
+const (
+	vettedDeviceNonceRefreshInterval = 24 * time.Hour
+	vettedDeviceNonceRetryInterval   = 6 * time.Hour
+	vettedDeviceNonceCheckInterval   = time.Hour
+)
 
 func (ic *IGClient) scheduleAccountStateRecheck() {
 	attempt := ic.accountStateRechecks.Add(1) - 1
