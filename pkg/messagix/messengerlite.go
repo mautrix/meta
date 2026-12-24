@@ -155,7 +155,7 @@ func (c *Client) getMessengerLiteApp() (*messengerLiteApp, error) {
 		return &messengerLiteApp{
 			AppID:       useragent.MessengerLiteIOSAppID,
 			AccessToken: useragent.MessengerLiteIOSAccessToken,
-			UserAgent:   useragent.MessengerLiteIOSUserAgent,
+			UserAgent:   c.MessengerLite.GetNativeSession().MessengerLiteIOSUserAgent(),
 		}, nil
 	case types.MessengerLiteAndroid:
 		return &messengerLiteApp{
@@ -437,6 +437,7 @@ func (m *MessengerLiteMethods) ExchangeTransientToken(ctx context.Context, acces
 			DeviceID:       m.deviceID,
 			FamilyDeviceID: m.familyDeviceID,
 			MachineID:      m.machineID,
+			UserAgent:      useragent.MessengerLiteIOSUserAgent,
 		})
 	} else if m.client.Platform == types.MessengerLiteAndroid {
 		uid, err := resp.UID.Int64()
@@ -572,13 +573,17 @@ func (m *MessengerLiteMethods) DoLoginSteps(ctx context.Context, userInput map[s
 		if err != nil {
 			return nil, nil, err
 		}
-		m.SetNativeSession(&types.NativeSession{
+		session := &types.NativeSession{
 			AccessToken:    loginRespPayload.AccessToken,
 			AppID:          app.AppID,
 			DeviceID:       m.deviceID,
 			FamilyDeviceID: m.familyDeviceID,
 			MachineID:      m.machineID,
-		})
+		}
+		if m.client.Platform == types.MessengerLiteIOS {
+			session.UserAgent = useragent.MessengerLiteIOSUserAgent
+		}
+		m.SetNativeSession(session)
 	}
 	return nil, newCookies, nil
 }
