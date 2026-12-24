@@ -1297,9 +1297,15 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			return b.openScreen(ctx, name, tag, page, props, onDismiss)
 		},
 		CloseScreen: func(ctx context.Context) error {
+			if b.State == StateDialog {
+				return nil
+			}
 			onDismiss := b.currentScreenOnDismiss
 			b.currentScreenOnDismiss = nil
-			if b.State != StateSuccess && b.State != StateDialog && len(b.screenStack) > 0 {
+			if b.State == StateSuccess {
+				return nil
+			}
+			if len(b.screenStack) > 0 {
 				prev := b.previousScreen()
 				if prev.page != nil && prev.state != StateUnknown {
 					leftMFAPicker := b.State == StateChooseMFAPage || b.mfaPickerTransition != nil
@@ -1313,7 +1319,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 					b.pendingIncorrectPassword = false
 				}
 			}
-			if onDismiss != nil && b.State != StateSuccess {
+			if onDismiss != nil {
 				return onDismiss(ctx)
 			}
 			return nil
@@ -1420,8 +1426,13 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Str("style", style).
 				Str("new_state", string(prev.state)).
 				Msg("Popping native Bloks screen")
+			onDismiss := b.currentScreenOnDismiss
+			b.currentScreenOnDismiss = nil
 			b.popScreen(prev.state)
 			b.pendingIncorrectPassword = false
+			if onDismiss != nil && b.State != StateSuccess {
+				return onDismiss(ctx)
+			}
 			return nil
 		},
 		UnwindToScreen: func(ctx context.Context, tag string) error {
@@ -1454,10 +1465,28 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Str("tag", tag).
 				Str("new_state", string(target.state)).
 				Msg("Unwinding to native Bloks screen")
+			var dismissCallbacks []func(context.Context) error
+			if b.currentScreenOnDismiss != nil {
+				dismissCallbacks = append(dismissCallbacks, b.currentScreenOnDismiss)
+				b.currentScreenOnDismiss = nil
+			}
+			for i := len(b.screenStack) - 1; i > idx; i-- {
+				if b.screenStack[i].onDismiss != nil {
+					dismissCallbacks = append(dismissCallbacks, b.screenStack[i].onDismiss)
+				}
+			}
 			clear(b.screenStack[idx:])
 			b.screenStack = b.screenStack[:idx]
 			b.setScreen(target)
 			b.pendingIncorrectPassword = false
+			for _, cb := range dismissCallbacks {
+				if b.State == StateSuccess {
+					break
+				}
+				if err := cb(ctx); err != nil {
+					return err
+				}
+			}
 			return nil
 		},
 		HandleVariableChange: func(ctx context.Context, name string, value *BloksScriptLiteral) error {
