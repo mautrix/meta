@@ -17,16 +17,40 @@
 package slidetypes
 
 import (
+	"encoding/json"
+	"strings"
+
 	"go.mau.fi/util/jsontime"
 )
 
+type StreamControllerEvent struct {
+	Event string    `json:"event"` // usually "patch"
+	Data  []PatchOp `json:"data"`
+}
+
 type StreamControllerPayload struct {
-	Data struct {
-		XDTDirectRealtimeEvent struct {
-			Event string    `json:"event"` // usually "patch"
-			Data  []PatchOp `json:"data"`
-		} `json:"xdt_direct_realtime_event"`
-	} `json:"data"`
+	Data map[string]json.RawMessage `json:"data"`
+}
+
+func (p *StreamControllerPayload) RealtimeEvent() (StreamControllerEvent, bool, error) {
+	raw, ok := p.Data["xdt_direct_realtime_event"]
+	if !ok {
+		for key, val := range p.Data {
+			if strings.Contains(key, "xdt_direct_realtime_event") {
+				raw = val
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return StreamControllerEvent{}, false, nil
+	}
+	var evt StreamControllerEvent
+	if err := json.Unmarshal(raw, &evt); err != nil {
+		return StreamControllerEvent{}, false, err
+	}
+	return evt, true, nil
 }
 
 type TypingNotification struct {

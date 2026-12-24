@@ -15,6 +15,8 @@ type GraphQLDoc struct {
 const IGDSlideDeltaProcessorQuery = "27931342966497053"
 const IGDirectRealtimeDeltasQuery = "282349697915770536482741491576"
 const IGDTypingIndicatorClientSubscription = "27563068933278040"
+const IGDirectTypingIndicatorSubscribe = "24463995974556872105831133069"
+const IGMiRealtimeMessagingPayloads = "17006828081053601001634055534"
 
 var GraphQLDocs = map[string]GraphQLDoc{
 	"EBAddDeviceGraphQLEBFetchVirtualDeviceInfoQuery": {
