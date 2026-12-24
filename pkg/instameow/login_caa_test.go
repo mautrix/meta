@@ -136,16 +136,17 @@ func TestInstagramCAABloksRequestUsesCurrentNativeContract(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to parse CAA request: %v", err)
 		}
-		if form.Get("_uuid") != "qe-device-id" ||
+		if form.Has("_uuid") ||
 			form.Get("bloks_versioning_id") != bloks.BloksVersionInstagramAndroid {
-			t.Fatalf("CAA request did not retain the login-scoped device/version: %v", form)
+			t.Fatalf("unexpected CAA request form: %v", form)
 		}
-		var clientContext map[string]string
+		var clientContext map[string]any
 		if err = json.Unmarshal([]byte(form.Get("bk_client_context")), &clientContext); err != nil {
 			t.Fatalf("invalid CAA client context: %v", err)
 		}
 		if clientContext["bloks_version"] != bloks.BloksVersionInstagramAndroid ||
-			clientContext["styles_id"] != "instagram" {
+			clientContext["styles_id"] != "instagram" ||
+			clientContext["theme_params"] == nil {
 			t.Fatalf("unexpected CAA client context: %+v", clientContext)
 		}
 		var params map[string]any
