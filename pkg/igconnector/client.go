@@ -57,7 +57,8 @@ type IGClient struct {
 	nativeUsersWithoutFBID *exsync.Map[int64, *directtypes.User]
 
 	stopConnectAttempt    atomic.Pointer[context.CancelFunc]
-	vettedDeviceNonceLock sync.Mutex
+	vettedDeviceNonceLock        sync.Mutex
+	lastVettedDeviceNonceRefresh time.Time
 	stopChatBackfill      atomic.Pointer[context.CancelFunc]
 	chatBackfillLock      sync.Mutex
 	newLogin              bool
@@ -434,6 +435,9 @@ func (ic *IGClient) LogoutRemote(ctx context.Context) {
 func (ic *IGClient) refreshVettedDeviceNonces(ctx context.Context, force bool) {
 	ic.vettedDeviceNonceLock.Lock()
 	defer ic.vettedDeviceNonceLock.Unlock()
+	if !force && !ic.lastVettedDeviceNonceRefresh.IsZero() && time.Since(ic.lastVettedDeviceNonceRefresh) < vettedDeviceNonceRefreshInterval {
+		return
+	}
 	cli := ic.Client
 	session := ic.LoginMeta.InstagramNativeSession
 	if cli == nil || session == nil || session.UserID == "" {
@@ -452,6 +456,7 @@ func (ic *IGClient) refreshVettedDeviceNonces(ctx context.Context, force bool) {
 		}
 		current = &nonces
 	}
+	ic.lastVettedDeviceNonceRefresh = time.Now()
 	fetchCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	nonces, err := cli.FetchInstagramVettedDeviceNonces(fetchCtx, current)
