@@ -485,7 +485,7 @@ func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context) {
 		}
 		go func() {
 			defer cancel()
-			ticker := time.NewTicker(vettedDeviceNonceRefreshInterval)
+			ticker := time.NewTicker(vettedDeviceNonceCheckInterval)
 			defer ticker.Stop()
 			for {
 				select {
@@ -520,7 +520,10 @@ func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context) {
 }
 
 const accountStateRecheckBaseDelay = 5 * time.Minute
-const vettedDeviceNonceRefreshInterval = 24 * time.Hour
+const (
+	vettedDeviceNonceRefreshInterval = 24 * time.Hour
+	vettedDeviceNonceCheckInterval   = time.Hour
+)
 
 func (ic *IGClient) scheduleAccountStateRecheck() {
 	attempt := ic.accountStateRechecks.Add(1) - 1
