@@ -50,6 +50,8 @@ type InterpBridge struct {
 	DoPageRPC              func(ctx context.Context, name string, params map[string]string) (*BloksBundle, error)
 	DoActionRPC            func(ctx context.Context, name string, params map[string]string) (*BloksScriptNode, error)
 	DisplayNewScreen       func(ctx context.Context, name, tag string, page *BloksBundle) error
+	OpenScreen             func(ctx context.Context, name, tag string, page *BloksBundle, props map[string]*BloksScriptLiteral, onDismiss func(context.Context) error) error
+	CloseScreen            func(ctx context.Context) error
 	HandleLoginResponse    func(ctx context.Context, data string) error
 	StartTimer             func(name string, interval time.Duration, callback func(context.Context) error) error
 	CancelTimer            func(name string) error
@@ -85,7 +87,11 @@ type Interpreter struct {
 	SessionStore map[string]*BloksScriptLiteral
 }
 
-func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *Interpreter, clearLocals bool) (res *Interpreter, err error) {
+func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *Interpreter, clearLocals bool) (*Interpreter, error) {
+	return newInterpreter(ctx, b, br, old, clearLocals, nil)
+}
+
+func newInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *Interpreter, clearLocals bool, props map[string]*BloksScriptLiteral) (res *Interpreter, err error) {
 	p := b.Layout.Payload
 	scripts := map[BloksScriptID]*BloksLambda{}
 	payloads := map[BloksPayloadID]*BloksBundleRef{}
@@ -154,6 +160,11 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 			locals[id] = BloksLiteralFromJavaScript(item.Info.Initial)
 		default:
 			return nil, fmt.Errorf("unexpected var type %s", item.Type)
+		}
+	}
+	for _, prop := range p.Props {
+		if val, ok := props[prop.Name]; ok && val != nil {
+			locals[BloksVariableID(prop.ID)] = val
 		}
 	}
 	interp := Interpreter{
@@ -227,6 +238,16 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 			return fmt.Errorf("unhandled new screen %s", name)
 		}
 	}
+	if br.OpenScreen == nil {
+		br.OpenScreen = func(ctx context.Context, name, tag string, bb *BloksBundle, _ map[string]*BloksScriptLiteral, _ func(context.Context) error) error {
+			return br.DisplayNewScreen(ctx, name, tag, bb)
+		}
+	}
+	if br.CloseScreen == nil {
+		br.CloseScreen = func(context.Context) error {
+			return fmt.Errorf("unhandled screen close")
+		}
+	}
 	if br.HandleLoginResponse == nil {
 		br.HandleLoginResponse = func(ctx context.Context, data string) error {
 			return fmt.Errorf("unhandled login response")
@@ -269,6 +290,7 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 	}
 	if old != nil {
 		origDisplay := br.DisplayNewScreen
+		origOpen := br.OpenScreen
 		br.DisplayNewScreen = func(ctx context.Context, name, tag string, bb *BloksBundle) error {
 			err := origDisplay(ctx, name, tag, bb)
 			if err == nil {
@@ -276,8 +298,16 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 			}
 			return err
 		}
+		br.OpenScreen = func(ctx context.Context, name, tag string, bb *BloksBundle, props map[string]*BloksScriptLiteral, onDismiss func(context.Context) error) error {
+			err := origOpen(ctx, name, tag, bb, props, onDismiss)
+			if err == nil {
+				navigated = true
+			}
+			return err
+		}
 		defer func() {
 			br.DisplayNewScreen = origDisplay
+			br.OpenScreen = origOpen
 		}()
 	}
 	for _, item := range p.Variables {
@@ -329,6 +359,7 @@ func (interp *Interpreter) MergeActionBundle(ctx context.Context, b *BloksBundle
 type BloksLambda struct {
 	Body      *BloksScriptNode
 	BoundArgs []*BloksScriptLiteral
+	owner     *Interpreter
 }
 
 type BloksElemRef struct {
@@ -491,6 +522,117 @@ func evalScreenTag(ctx context.Context, i *Interpreter, form *BloksScriptNode) s
 	}
 	tag, _ := value.Value().(string)
 	return tag
+}
+
+func evalFlatStringParams(ctx context.Context, i *Interpreter, form *BloksScriptNode, where string) (map[string]string, error) {
+	val, err := i.Evaluate(ctx, form)
+	if err != nil {
+		return nil, err
+	}
+	if val == nil || val.Value() == nil {
+		return map[string]string{}, nil
+	}
+	params, ok := val.Value().(map[string]*BloksScriptLiteral)
+	if !ok {
+		return nil, fmt.Errorf("expected map in %s, got %T", where, val.Value())
+	}
+	flatParams := make(map[string]string, len(params))
+	for key, val := range params {
+		str, ok := val.Value().(string)
+		if !ok {
+			return nil, fmt.Errorf("non-string param %T for %s", val.Value(), where)
+		}
+		flatParams[key] = str
+	}
+	return flatParams, nil
+}
+
+func evalCdsOpenScreenConfig(
+	ctx context.Context,
+	i *Interpreter,
+	form *BloksScriptNode,
+) (props map[string]*BloksScriptLiteral, onDismiss func(context.Context) error, err error) {
+	makeCall, ok := form.Content.(*BloksScriptFuncall)
+	if !ok || makeCall.Function != "bk.action.tree.Make" || len(makeCall.Args) < 1 || len(makeCall.Args)%2 != 1 {
+		return nil, nil, nil
+	}
+	treeID, err := evalAs[int64](ctx, i, &makeCall.Args[0], "openscreen")
+	if err != nil {
+		return nil, nil, err
+	}
+	var dismissAttr, propsAttr int64
+	switch treeID {
+	case 14059:
+		dismissAttr = 42
+	case 16085:
+		dismissAttr = 40
+		propsAttr = 44
+	case 16542:
+		propsAttr = 44
+	default:
+		return nil, nil, nil
+	}
+	if dismissAttr != 0 {
+		node, err := findTreePropNode(ctx, i, form, dismissAttr, "openscreen")
+		if err != nil {
+			return nil, nil, err
+		}
+		if node != nil {
+			val, err := i.Evaluate(ctx, node)
+			if err != nil {
+				return nil, nil, err
+			}
+			if cb, ok := val.Value().(*BloksLambda); ok && cb != nil {
+				onDismiss = func(ctx context.Context) error {
+					_, err := i.Evaluate(ctx, &BloksScriptNode{
+						Content: &BloksScriptFuncall{
+							Function: "bk.action.core.Apply",
+							Args:     []BloksScriptNode{{Content: BloksLiteralOf(cb)}},
+						},
+					})
+					return err
+				}
+			}
+		}
+	}
+	if propsAttr != 0 {
+		propsNode, err := findTreePropNode(ctx, i, form, propsAttr, "openscreen")
+		if err != nil {
+			return nil, nil, err
+		}
+		if propsNode != nil {
+			val, err := i.Evaluate(ctx, propsNode)
+			if err != nil {
+				return nil, nil, err
+			}
+			if thunk, ok := val.Value().(*BloksLambda); ok && thunk != nil {
+				val, err = i.Evaluate(ctx, &BloksScriptNode{
+					Content: &BloksScriptFuncall{
+						Function: "bk.action.core.Apply",
+						Args:     []BloksScriptNode{{Content: BloksLiteralOf(thunk)}},
+					},
+				})
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			if rawProps, ok := val.Value().(map[string]*BloksScriptLiteral); ok && len(rawProps) > 0 {
+				props = make(map[string]*BloksScriptLiteral, len(rawProps))
+				for k, v := range rawProps {
+					if v != nil {
+						if fn, ok := v.Value().(*BloksLambda); ok && fn != nil {
+							bound := *fn
+							bound.owner = i
+							props[k] = BloksLiteralOf(&bound)
+							continue
+						}
+					}
+					props[k] = v
+				}
+			}
+		}
+	}
+	return props, onDismiss, nil
 }
 
 func evalOptionalTreeStringProp(
@@ -885,9 +1027,13 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			newArgs[len(fn.BoundArgs)+idx] = result
 		}
 		ctx := context.WithValue(ctx, interpCtxArgs, newArgs)
-		return i.Evaluate(ctx, fn.Body)
+		target := i
+		if fn.owner != nil {
+			target = fn.owner
+		}
+		return target.Evaluate(ctx, fn.Body)
 	case "bk.action.core.FuncConst":
-		return BloksLiteralOf(&BloksLambda{&call.Args[0], nil}), nil
+		return BloksLiteralOf(&BloksLambda{Body: &call.Args[0]}), nil
 	case "bk.action.core.GetArg":
 		idx, err := evalAs[int64](ctx, i, &call.Args[0], "getarg")
 		if err != nil {
@@ -1836,17 +1982,9 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			return nil, err
 		}
 		tag := evalScreenTag(ctx, i, &call.Args[0])
-		params, err := evalAs[map[string]*BloksScriptLiteral](ctx, i, &call.Args[2], "pushscreen")
+		flatParams, err := evalFlatStringParams(ctx, i, &call.Args[2], "pushscreen")
 		if err != nil {
 			return nil, err
-		}
-		flatParams := map[string]string{}
-		for key, val := range params {
-			str, ok := val.Value().(string)
-			if !ok {
-				return nil, fmt.Errorf("non-string param %T for asyncaction", val.Value())
-			}
-			flatParams[key] = str
 		}
 		page, err := i.Bridge.DoPageRPC(ctx, name, flatParams)
 		if err != nil {
@@ -1854,6 +1992,31 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		}
 		err = i.Bridge.DisplayNewScreen(ctx, name, tag, page)
 		if err != nil {
+			return nil, err
+		}
+		return BloksNothing, nil
+	case "bk.action.cds.OpenScreen":
+		if len(call.Args) < 3 {
+			return nil, fmt.Errorf("open screen needs at least 3 arguments")
+		}
+		name, err := evalTreeProp35(ctx, i, &call.Args[0], "openscreen")
+		if err != nil {
+			return nil, err
+		}
+		tag := evalScreenTag(ctx, i, &call.Args[0])
+		props, onDismiss, err := evalCdsOpenScreenConfig(ctx, i, &call.Args[1])
+		if err != nil {
+			return nil, err
+		}
+		flatParams, err := evalFlatStringParams(ctx, i, &call.Args[2], "openscreen")
+		if err != nil {
+			return nil, err
+		}
+		page, err := i.Bridge.DoPageRPC(ctx, name, flatParams)
+		if err != nil {
+			return nil, err
+		}
+		if err = i.Bridge.OpenScreen(ctx, name, tag, page, props, onDismiss); err != nil {
 			return nil, err
 		}
 		return BloksNothing, nil
@@ -1967,6 +2130,42 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			return nil, err
 		}
 		if err = i.Bridge.OpenDialog(ctx, dialog); err != nil {
+			return nil, err
+		}
+		return BloksNothing, nil
+	case "bk.action.cds.CloseScreen":
+		var onComplete *BloksLambda
+		if len(call.Args) >= 1 {
+			if makeCall, ok := call.Args[0].Content.(*BloksScriptFuncall); ok && makeCall.Function == "bk.action.tree.Make" {
+				node, err := findTreePropNode(ctx, i, &call.Args[0], 35, "close screen")
+				if err != nil {
+					return nil, err
+				}
+				if node != nil {
+					val, err := i.Evaluate(ctx, node)
+					if err != nil {
+						return nil, err
+					}
+					onComplete, _ = val.Value().(*BloksLambda)
+				}
+			}
+		}
+		if err := i.Bridge.CloseScreen(ctx); err != nil {
+			return nil, err
+		}
+		if onComplete != nil {
+			if _, err := i.Evaluate(ctx, &BloksScriptNode{
+				Content: &BloksScriptFuncall{
+					Function: "bk.action.core.Apply",
+					Args:     []BloksScriptNode{{Content: BloksLiteralOf(onComplete)}},
+				},
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return BloksNothing, nil
+	case "bk.action.cds.DismissCdsBottomSheet":
+		if err := i.Bridge.CloseScreen(ctx); err != nil {
 			return nil, err
 		}
 		return BloksNothing, nil
