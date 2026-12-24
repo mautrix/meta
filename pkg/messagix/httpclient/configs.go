@@ -28,6 +28,7 @@ type Configs struct {
 	MessengerOpenIgnitionStart     bool
 	MessengerOpenIgnition          bool
 	MessengerOpenIgnitionMaxStarts int64
+	MessengerOpenMailboxSeqID      int64 `json:"-"`
 }
 
 func NewConfigs(client Client) *Configs {

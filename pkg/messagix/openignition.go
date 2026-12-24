@@ -91,6 +91,21 @@ func (st *openIgnitionState) reset(seqID int64) {
 	st.snapshotAt = time.Now()
 }
 
+func (st *openIgnitionState) advanceSeqID(seqID int64) {
+	if seqID <= 0 {
+		return
+	}
+	for {
+		current := st.seqID.Load()
+		if seqID <= current {
+			return
+		}
+		if st.seqID.CompareAndSwap(current, seqID) {
+			return
+		}
+	}
+}
+
 func (c *Client) openIgnitionEnabled() bool {
 	if c.configs == nil || (c.Platform != types.Messenger && c.Platform != types.Facebook) {
 		return false
@@ -131,12 +146,20 @@ func (c *Client) runOpenIgnition(ctx context.Context) {
 	defer stopDisconnect()
 	maxStarts := cmp.Or(c.configs.MessengerOpenIgnitionMaxStarts, openIgnitionDefaultMaxStarts)
 
-	seqID, err := c.fetchOpenMailboxSeqID(ctx)
-	if err != nil {
-		log.Err(err).Msg("Failed to fetch open mailbox sequence ID, not starting open ignition")
-		return
-	}
 	mailboxSeqID := c.syncManager.currentSeqID(1)
+	seqID := c.configs.MessengerOpenMailboxSeqID
+	c.configs.MessengerOpenMailboxSeqID = 0
+	if seqID <= 0 {
+		seqID = mailboxSeqID
+	}
+	if seqID <= 0 {
+		var err error
+		seqID, err = c.fetchOpenMailboxSeqID(ctx)
+		if err != nil {
+			log.Err(err).Msg("Failed to fetch open mailbox sequence ID, not starting open ignition")
+			return
+		}
+	}
 	if mailboxSeqID > 0 && mailboxSeqID < seqID {
 		seqID = mailboxSeqID
 	}
@@ -151,14 +174,18 @@ func (c *Client) runOpenIgnition(ctx context.Context) {
 
 	var failures int64
 	for {
-		err = s.Connect(ctx)
+		err := s.Connect(ctx)
 		if ctx.Err() != nil {
 			return
 		} else if dgw.IsUnauthorized(err) || errors.Is(err, dgw.ErrDeauthFrame) {
 			log.Warn().Err(err).Msg("Open ignition socket was deauthorized, not reconnecting")
 			return
 		}
-		subscribed := c.openIgnition.live()
+		c.openIgnition.lock.Lock()
+		subscribed := c.openIgnition.subscribed
+		c.openIgnition.subscribed = false
+		c.openIgnition.fatalError = nil
+		c.openIgnition.lock.Unlock()
 		if errors.Is(err, errOpenIgnitionStreamClosed) || errors.Is(err, dgw.ErrDial) {
 			c.openIgnition.lock.Lock()
 			c.openIgnition.requests = 0
@@ -388,7 +415,7 @@ func (c *Client) handleOpenIgnitionOperation(ctx context.Context, rawOp *mdCoreS
 		if len(tbl.NonNilFields()) > 0 {
 			c.HandleEvent(ctx, tbl)
 		}
-		c.openIgnition.seqID.Store(seqID)
+		c.openIgnition.advanceSeqID(seqID)
 	case *mdCoreSync.Operation_Resnapshot:
 		log.Warn().
 			Int32("error_type", op.Resnapshot.GetErrorType()).

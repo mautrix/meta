@@ -114,6 +114,8 @@ func (rpsc *RelayPrefetchedStreamCache) UnmarshalJSON(data []byte) error {
 func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 	if strings.HasPrefix(data.Name, "CometPlatformRootClient@") {
 		data.Name = "CometPlatformRootClient"
+	} else if strings.HasPrefix(data.Name, "RelayPrefetchedStreamCache@") {
+		data.Name = "RelayPrefetchedStreamCache"
 	}
 	switch data.Name {
 	case "CometPlatformRootClient":
@@ -182,11 +184,19 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 		}
 		var rpsc RelayPrefetchedStreamCache
 		if err := json.Unmarshal(data.Data[2], &rpsc); err != nil {
-			return err
+			m.log.Debug().Err(err).Msg("Ignoring unparseable RelayPrefetchedStreamCache entry")
+			return nil
 		} else if rpsc.BBox == nil || rpsc.BBox.BBox == nil || len(rpsc.BBox.BBox.Result) == 0 {
 			return nil
 		}
-		return m.handleLightSpeedQLRequest(rpsc.BBox.BBox.Result, m.parseGraphMethodName(rpsc.PreloadID))
+		methodName := m.parseGraphMethodName(rpsc.PreloadID)
+		if methodName == "FBMessengerOpenMailboxQuery" {
+			if seqID := gjson.GetBytes(rpsc.BBox.BBox.Result, "data.get_fb_mailbox_for_iris_subscription.iris_inactive_subscription_uq_seq_id").Int(); seqID > 0 {
+				m.configs.MessengerOpenMailboxSeqID = seqID
+			}
+			return nil
+		}
+		return m.handleLightSpeedQLRequest(rpsc.BBox.BBox.Result, methodName)
 	}
 	return nil
 }

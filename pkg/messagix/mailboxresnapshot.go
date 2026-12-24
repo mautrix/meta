@@ -25,18 +25,20 @@ const (
 
 type mailboxResnapshotState struct {
 	sync.Mutex
-	session      uint64
-	sessionCtx   context.Context
-	pending      bool
-	running      bool
-	timer        *time.Timer
-	timerGen     uint64
-	cancelRun    context.CancelFunc
-	last         time.Time
-	backoff      time.Duration
-	lastActivity map[int64]int64
-	echoCursor   string
-	echoUntil    time.Time
+	session       uint64
+	sessionCtx    context.Context
+	pending       bool
+	pendingForced bool
+	pendingSeq    int64
+	running       bool
+	timer         *time.Timer
+	timerGen      uint64
+	cancelRun     context.CancelFunc
+	last          time.Time
+	backoff       time.Duration
+	lastActivity  map[int64]int64
+	echoCursor    string
+	echoUntil     time.Time
 }
 
 func (st *mailboxResnapshotState) clearLocked() {
@@ -50,6 +52,8 @@ func (st *mailboxResnapshotState) clearLocked() {
 		st.cancelRun = nil
 	}
 	st.pending = false
+	st.pendingForced = false
+	st.pendingSeq = 0
 }
 
 func (st *mailboxResnapshotState) stopLocked() {
@@ -224,7 +228,7 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 					Int64("sequence_id", seq).
 					Bool("received", received).
 					Msg("Native mailbox didn't cover sequence bump")
-				c.scheduleMailboxResnapshotSession(ctx, session)
+				c.scheduleMailboxResnapshotForSeq(ctx, session, seq)
 			}
 		})
 	} else if c.openIgnition.active() {
@@ -236,7 +240,7 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 					Int64("sequence_id", seq).
 					Int64("open_ignition_seq_id", current).
 					Msg("Open ignition didn't cover sequence bump")
-				c.scheduleMailboxResnapshotSession(ctx, session)
+				c.scheduleMailboxResnapshotForSeq(ctx, session, seq)
 			}
 		})
 	} else if c.configs.MessengerOpenWrite {
@@ -247,21 +251,26 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 	c.mailboxResnapshot.Lock()
 	defer c.mailboxResnapshot.Unlock()
-	c.scheduleMailboxResnapshotLocked(ctx)
+	c.scheduleMailboxResnapshotLocked(ctx, true, 0)
 }
 
-func (c *Client) scheduleMailboxResnapshotSession(ctx context.Context, session uint64) {
+func (c *Client) scheduleMailboxResnapshotForSeq(ctx context.Context, session uint64, seq int64) {
 	c.mailboxResnapshot.Lock()
 	defer c.mailboxResnapshot.Unlock()
 	if session == 0 || c.mailboxResnapshot.session != session {
 		return
 	}
-	c.scheduleMailboxResnapshotLocked(ctx)
+	c.scheduleMailboxResnapshotLocked(ctx, false, seq)
 }
 
-func (c *Client) scheduleMailboxResnapshotLocked(ctx context.Context) {
+func (c *Client) scheduleMailboxResnapshotLocked(ctx context.Context, forced bool, seq int64) {
 	if c.mailboxResnapshot.sessionCtx == nil || c.mailboxResnapshot.sessionCtx.Err() != nil || ctx.Err() != nil {
 		return
+	}
+	if forced {
+		c.mailboxResnapshot.pendingForced = true
+	} else if seq > c.mailboxResnapshot.pendingSeq {
+		c.mailboxResnapshot.pendingSeq = seq
 	}
 	if c.mailboxResnapshot.pending {
 		return
@@ -295,6 +304,8 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	ctx := c.mailboxResnapshot.sessionCtx
 	c.mailboxResnapshot.timer = nil
 	c.mailboxResnapshot.pending = false
+	c.mailboxResnapshot.pendingForced = false
+	c.mailboxResnapshot.pendingSeq = 0
 	if ctx == nil || ctx.Err() != nil {
 		c.mailboxResnapshot.Unlock()
 		return
@@ -305,8 +316,15 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.cancelRun = cancelRun
 	c.mailboxResnapshot.Unlock()
 
-	var snapshotOK bool
+	var snapshotOK, hadChanges bool
+	var snapshotSeqID int64
 	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) error {
+		for _, block := range tbl.GetLSExecuteFirstBlockForSyncTransactionV4() {
+			if block.DatabaseID == 1 {
+				snapshotSeqID = block.CurrentSeqID
+				break
+			}
+		}
 		changed := c.mailboxResnapshot.changedActivity(tbl.LSDeleteThenInsertThread)
 		changedKeys := make([]int64, 0, len(changed))
 		for key := range changed {
@@ -317,6 +335,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 			Ints64("changed_threads", changedKeys).
 			Msg("Resnapshotted mailbox")
 		if len(changed) > 0 {
+			hadChanges = true
 			filterTableThreads(tbl, changed)
 			tbl.LSExecuteFirstBlockForSyncTransactionV4 = nil
 			tbl.LSExecuteFirstBlockForSyncTransaction = nil
@@ -351,10 +370,15 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.last = time.Now()
 	if snapshotOK {
 		c.mailboxResnapshot.backoff = 0
+		if sameSession && !c.mailboxResnapshot.pendingForced && c.mailboxResnapshot.pending && c.mailboxResnapshot.pendingSeq > 0 && snapshotSeqID >= c.mailboxResnapshot.pendingSeq {
+			c.mailboxResnapshot.pending = false
+			c.mailboxResnapshot.pendingSeq = 0
+		}
 	} else if rateLimited {
 		c.mailboxResnapshot.backoff = min(max(c.mailboxResnapshot.backoff*2, mailboxResnapshotInitialBackoff), mailboxResnapshotMaxBackoff)
 		if sameSession {
 			c.mailboxResnapshot.pending = true
+			c.mailboxResnapshot.pendingForced = true
 		}
 	}
 	backoff := c.mailboxResnapshot.backoff
@@ -364,7 +388,15 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.Unlock()
 
 	if snapshotOK && sameSession {
-		c.realignOpenIgnition(c.syncManager.currentSeqID(1))
+		realignSeqID := snapshotSeqID
+		if realignSeqID <= 0 {
+			realignSeqID = c.syncManager.currentSeqID(1)
+		}
+		if hadChanges || !c.openIgnition.live() {
+			c.realignOpenIgnition(realignSeqID)
+		} else {
+			c.openIgnition.advanceSeqID(realignSeqID)
+		}
 	}
 	if err != nil && (sameSession || (rateLimited && ctx.Err() == nil)) {
 		logEvt := zerolog.Ctx(ctx).Err(err)
