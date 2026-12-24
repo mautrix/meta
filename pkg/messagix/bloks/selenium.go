@@ -1394,6 +1394,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 					return screen.state == StateChooseMFAPage
 				})
 			b.saveMFAPickerTransition()
+			b.runAFADDisappear(ctx)
 			target := b.screenStack[idx]
 			target.state = b.resolveRestoredLandingState(target, leftMFAPicker)
 			zerolog.Ctx(ctx).Debug().
@@ -1401,7 +1402,6 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Str("tag", tag).
 				Str("new_state", string(target.state)).
 				Msg("Unwinding to native Bloks screen")
-			b.runAFADDisappear(ctx)
 			clear(b.screenStack[idx:])
 			b.screenStack = b.screenStack[:idx]
 			b.setScreen(target)
