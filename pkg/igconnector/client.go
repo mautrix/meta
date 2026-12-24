@@ -474,6 +474,30 @@ func (ic *IGClient) cancelPeriodicReconnect() {
 }
 
 func (ic *IGClient) schedulePeriodicReconnect(ctx context.Context) {
+	cli := ic.Client
+	if cli == nil {
+		return
+	}
+	if cli.HasNativeSession() {
+		ctx, cancel := context.WithCancel(ctx)
+		if oldCancel := ic.stopPeriodicReconnect.Swap(&cancel); oldCancel != nil {
+			(*oldCancel)()
+		}
+		go func() {
+			defer cancel()
+			ticker := time.NewTicker(vettedDeviceNonceRefreshInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					ic.refreshVettedDeviceNonces(ctx, false)
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return
+	}
 	if ic.Main.Config.ForceRefreshIntervalSeconds <= 0 {
 		return
 	}
