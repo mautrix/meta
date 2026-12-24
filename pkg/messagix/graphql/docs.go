@@ -164,6 +164,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		ClientDocID:  "52232106014967282544118369806",
 		FriendlyName: "IGRealtimeRegionHintQuery",
 	},
+	"IGFamilyUSDIDRegistrationMutation": {
+		ClientDocID:  "35882970877475797300129583592",
+		FriendlyName: "IGFamilyUSDIDRegistrationMutation",
+	},
 	"IGStickerConsolidatedQuery": {
 		ClientDocID:  "33864784116382645727617285904",
 		FriendlyName: "IGStickerConsolidatedQuery",

@@ -19,6 +19,7 @@ package instameow
 import (
 	"cmp"
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +59,12 @@ type Client struct {
 	mobileSession         atomic.Pointer[instagramMobileSession]
 	regionHintFetched     atomic.Bool
 	nativeSessionLock     sync.Mutex
+	usdidLock             sync.Mutex
+	usdidID               string
+	usdidPrivateKey       string
+	usdidKey              *ecdsa.PrivateKey
+	usdidHeader           string
+	usdidExpiry           time.Time
 	saveMobileLoginDevice func(context.Context, types.InstagramLoginDevice) error
 	saveNativeSession     func(context.Context, *types.InstagramNativeSession) error
 	pigeonSessionID       string
@@ -153,7 +160,7 @@ func NewClient(params ClientParams) *Client {
 
 		saveMobileLoginDevice: params.SaveMobileLoginDevice,
 		saveNativeSession:     params.SaveNativeSession,
-		pigeonSessionID:       "UFS-" + uuid.NewString() + "-1",
+		pigeonSessionID:       "UFS-" + uuid.NewString() + "-0",
 
 		vettedDeviceNonces:       maps.Clone(params.VettedDeviceNonces),
 		saveVettedDeviceNonces:   params.SaveVettedDeviceNonces,

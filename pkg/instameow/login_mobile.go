@@ -35,7 +35,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.mau.fi/util/random"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
@@ -114,16 +113,39 @@ func newMobileLoginDevice() types.InstagramLoginDevice {
 	}
 }
 
-func initializeUSDID(device *types.InstagramLoginDevice) (*ecdsa.PrivateKey, error) {
-	if device.USDID != "" && device.USDIDKeyID != "" && device.USDIDPrivateKey != "" {
-		der, err := base64.StdEncoding.DecodeString(device.USDIDPrivateKey)
-		if err == nil {
-			key, parseErr := x509.ParseECPrivateKey(der)
-			if parseErr == nil && key.Curve == elliptic.P256() {
-				return key, nil
-			}
-		}
+func makeUSDIDKeyID(publicKey *ecdsa.PublicKey) (string, error) {
+	encoded, err := x509.MarshalPKIXPublicKey(publicKey)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256([]byte(base64.StdEncoding.EncodeToString(encoded)))
+	return base64.RawURLEncoding.EncodeToString(digest[:]), nil
+}
+
+func parseUSDIDPrivateKey(encoded string) (*ecdsa.PrivateKey, error) {
+	der, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, err
+	}
+	key, err := x509.ParseECPrivateKey(der)
+	if err != nil || key.Curve != elliptic.P256() {
 		return nil, errors.New("stored Instagram USDID signing key is invalid")
+	}
+	return key, nil
+}
+
+func initializeUSDID(device *types.InstagramLoginDevice) (*ecdsa.PrivateKey, error) {
+	if device.USDID != "" && device.USDIDPrivateKey != "" {
+		key, err := parseUSDIDPrivateKey(device.USDIDPrivateKey)
+		if err != nil {
+			return nil, err
+		}
+		keyID, err := makeUSDIDKeyID(&key.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		device.USDIDKeyID = keyID
+		return key, nil
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -133,8 +155,12 @@ func initializeUSDID(device *types.InstagramLoginDevice) (*ecdsa.PrivateKey, err
 	if err != nil {
 		return nil, fmt.Errorf("marshal Instagram USDID signing key: %w", err)
 	}
+	keyID, err := makeUSDIDKeyID(&key.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("compute Instagram USDID key ID: %w", err)
+	}
 	device.USDID = uuid.NewString()
-	device.USDIDKeyID = base64.RawURLEncoding.EncodeToString(random.Bytes(32))
+	device.USDIDKeyID = keyID
 	device.USDIDPrivateKey = base64.StdEncoding.EncodeToString(der)
 	return key, nil
 }
@@ -145,10 +171,51 @@ func signUSDID(key *ecdsa.PrivateKey, value string) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(signature), err
 }
 
-func makeUSDIDHeader(device types.InstagramLoginDevice, key *ecdsa.PrivateKey) (string, error) {
-	signed := device.USDID + "." + strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+func makeUSDIDHeaderWithExpiry(device types.InstagramLoginDevice, key *ecdsa.PrivateKey) (string, time.Time, error) {
+	publicKey, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	expiry := time.Now().Add(time.Hour)
+	signed := device.USDID + "." + strconv.FormatInt(expiry.Unix(), 10) + "." + base64.RawURLEncoding.EncodeToString(publicKey)
 	signature, err := signUSDID(key, signed)
-	return signed + "." + signature, err
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return signed + "." + signature, expiry, nil
+}
+
+func makeUSDIDHeader(device types.InstagramLoginDevice, key *ecdsa.PrivateKey) (string, error) {
+	header, _, err := makeUSDIDHeaderWithExpiry(device, key)
+	return header, err
+}
+
+func (c *Client) nativeUSDIDHeader(device types.InstagramLoginDevice) string {
+	if device.USDID == "" || device.USDIDPrivateKey == "" {
+		return ""
+	}
+	c.usdidLock.Lock()
+	defer c.usdidLock.Unlock()
+	now := time.Now()
+	if c.usdidID == device.USDID && c.usdidPrivateKey == device.USDIDPrivateKey && c.usdidHeader != "" && now.Add(5*time.Minute).Before(c.usdidExpiry) {
+		return c.usdidHeader
+	}
+	if c.usdidID != device.USDID || c.usdidPrivateKey != device.USDIDPrivateKey || c.usdidKey == nil {
+		key, err := parseUSDIDPrivateKey(device.USDIDPrivateKey)
+		if err != nil {
+			return ""
+		}
+		c.usdidID = device.USDID
+		c.usdidPrivateKey = device.USDIDPrivateKey
+		c.usdidKey = key
+	}
+	header, expiry, err := makeUSDIDHeaderWithExpiry(device, c.usdidKey)
+	if err != nil {
+		return ""
+	}
+	c.usdidHeader = header
+	c.usdidExpiry = expiry
+	return header
 }
 
 func validMobileLoginDevice(device *types.InstagramLoginDevice) bool {
@@ -336,6 +403,9 @@ func (c *Client) nativeHeaders(device types.InstagramLoginDevice) http.Header {
 	headers.Set("x-ig-timezone-offset", strconv.Itoa(timezoneOffset))
 	headers.Set("x-ig-connection-type", "WIFI")
 	headers.Set("x-fb-connection-type", "WIFI")
+	headers.Set("x-fb-network-properties", "Wifi;Validated;")
+	headers.Set("x-ig-is-adaptive-ui", "false")
+	headers.Set("x-ig-is-foldable", "false")
 	headers.Set("x-ig-capabilities", useragent.IGAndroidCapabilities)
 	headers.Set("x-ig-app-id", useragent.IGAndroidAppID)
 	headers.Set("x-fb-http-engine", "Tigon/MNS/TCP")
