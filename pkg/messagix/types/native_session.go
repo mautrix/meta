@@ -1,6 +1,12 @@
 package types
 
-import "github.com/google/uuid"
+import (
+	"cmp"
+
+	"github.com/google/uuid"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
+)
 
 type NativeSession struct {
 	AccessToken    string    `json:"access_token"`
@@ -8,6 +14,14 @@ type NativeSession struct {
 	DeviceID       uuid.UUID `json:"device_id"`
 	FamilyDeviceID uuid.UUID `json:"family_device_id"`
 	MachineID      string    `json:"machine_id,omitempty"`
+	UserAgent      string    `json:"user_agent,omitempty"`
+}
+
+func (s *NativeSession) MessengerLiteIOSUserAgent() string {
+	if s == nil {
+		return useragent.MessengerLiteIOSUserAgent
+	}
+	return cmp.Or(s.UserAgent, useragent.MessengerLiteIOSLegacyUserAgent)
 }
 
 type MessengerLoginDevice struct {

@@ -59,7 +59,7 @@ func (c *HTTPClient) SendRUploadRequest(ctx context.Context, session *types.Nati
 	h.Set("authorization", "OAuth "+session.AccessToken)
 	switch session.AppID {
 	case useragent.MessengerLiteIOSAppID:
-		h.Set("user-agent", useragent.MessengerLiteIOSUserAgent)
+		h.Set("user-agent", session.MessengerLiteIOSUserAgent())
 		h.Set("x-fb-http-engine", "Tigon/MNS/TCP")
 		h.Set("x-fb-device-id", strings.ToUpper(session.DeviceID.String()))
 		h.Set("x-fb-family-device-id", strings.ToUpper(session.FamilyDeviceID.String()))

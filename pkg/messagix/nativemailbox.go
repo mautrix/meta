@@ -247,6 +247,7 @@ func (c *Client) nativeMailboxConn() *nativeMailboxConn {
 		identity = nativeMailboxAndroid
 	case types.MessengerLiteIOS:
 		identity = nativeMailboxIOS
+		identity.UserAgent = c.MessengerLite.GetNativeSession().MessengerLiteIOSUserAgent()
 	default:
 		return nil
 	}
