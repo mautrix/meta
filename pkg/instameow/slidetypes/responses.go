@@ -16,15 +16,18 @@
 
 package slidetypes
 
+import "cmp"
+
 type MailboxResponse struct {
-	Mailbox *Mailbox `json:"get_slide_mailbox_for_iris_subscription"`
+	Mailbox   *Mailbox `json:"get_slide_mailbox_for_iris_subscription"`
+	FBMailbox *Mailbox `json:"get_fb_mailbox_for_iris_subscription"`
 }
 
 func (r *MailboxResponse) GetMailbox() *Mailbox {
 	if r == nil {
 		return nil
 	}
-	return r.Mailbox
+	return cmp.Or(r.Mailbox, r.FBMailbox)
 }
 
 type PaginateMailboxResponse struct {

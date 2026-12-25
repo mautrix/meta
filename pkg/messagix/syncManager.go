@@ -436,6 +436,18 @@ func (sm *SyncManager) getSyncParams(dbID int64, ch socket.SyncChannel) *string 
 	}
 }
 
+func (sm *SyncManager) hasDatabase(db int64) bool {
+	_, ok := sm.store[db]
+	return ok
+}
+
+func (sm *SyncManager) currentSeqID(db int64) int64 {
+	if database, ok := sm.store[db]; ok {
+		return database.CurrentSeqID
+	}
+	return 0
+}
+
 func (sm *SyncManager) GetCursor(db int64) string {
 	database, ok := sm.store[db]
 	if !ok || database.LastAppliedCursor == nil {

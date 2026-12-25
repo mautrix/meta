@@ -70,7 +70,7 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 
 	if reconnect {
 		c.HandleEvent(ctx, &ReconnectedEvent{})
-		if c.configs.MessengerOpenWrite {
+		if c.configs.MessengerOpenWrite && !c.openIgnition.live() {
 			c.scheduleMailboxResnapshot(ctx)
 		}
 	} else {
@@ -79,6 +79,7 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 	c.socketWasSynced.Store(true)
 	c.socketWasConnected.Store(true)
 	go c.runNativeMailbox(ctx)
+	go c.runOpenIgnition(ctx)
 
 	return nil
 }
@@ -166,6 +167,9 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to parse table")
 	} else {
 		c.HandleEvent(ctx, tbl)
+		if ctx.Err() == nil && c.Platform.IsMessengerWeb() {
+			c.mailboxResnapshot.updateActivityFromTable(tbl)
+		}
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
 		if isSequenceOnlyMailboxTransaction(tbl) {
 			c.handleMailboxSequenceBump(ctx, tbl)

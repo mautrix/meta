@@ -44,6 +44,7 @@ type Message struct {
 	IGDIsForwarded              bool                      `json:"igd_is_forwarded"`
 	IGDSnippet                  string                    `json:"igd_snippet"`
 	RepliedToMessageID          string                    `json:"replied_to_message_id"`
+	ReplySnippet                string                    `json:"reply_snippet"`
 	RepliedToMessage            *Message                  `json:"replied_to_message"`
 	Sender                      *MessageSender            `json:"sender"`
 	SlideEditHistory            []MessageEditHistoryEntry `json:"slide_edit_history"`
@@ -52,6 +53,7 @@ type Message struct {
 	IGDWearablesAttributionType any                       `json:"igd_wearables_attribution_type"`
 	ExpirationTimestampMS       jsontime.UnixMilliString  `json:"expiration_timestamp_ms"`
 	ViewExpirationTimestampMS   jsontime.UnixMilliString  `json:"view_expiration_timestamp_ms"`
+	MessageRenderingType        string                    `json:"message_rendering_type"`
 	Typename                    string                    `json:"__typename"`
 
 	IGItemID   string `json:"-"`
@@ -75,6 +77,7 @@ type Reaction struct {
 	Reaction            string                   `json:"reaction,omitzero"`
 	ReactionTimestampMS jsontime.UnixMilliString `json:"reaction_timestamp_ms,omitzero"`
 	SenderFBID          int64                    `json:"sender_fbid,string,omitzero"`
+	AttachmentFBID      string                   `json:"attachment_fbid,omitzero"`
 }
 
 type MentionList []*Mention

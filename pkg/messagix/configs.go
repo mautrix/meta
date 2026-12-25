@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -13,6 +14,9 @@ func (c *Client) updateSocketIDs() {
 	c.socket.AppID = c.configs.BrowserConfigTable.DGWWebConfig.AppID
 	c.socket.UserID = cmp.Or(c.configs.BrowserConfigTable.PolarisViewer.ID, c.configs.BrowserConfigTable.CurrentUserInitialData.UserID)
 	c.socket.DeviceID = cmp.Or(c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID, c.configs.BrowserConfigTable.MqttWebDeviceID.ClientID)
+	if c.Platform.IsMessengerWeb() {
+		c.socket.RegionHint = cmp.Or(c.configs.BrowserConfigTable.WmiMessagingRegion.Region, c.configs.BrowserConfigTable.MessengerWebRegion.Region)
+	}
 }
 
 func (c *Client) setupConfigs(ctx context.Context, ls *table.LSTable) (*table.LSTable, error) {
@@ -33,7 +37,17 @@ func (c *Client) setupConfigs(ctx context.Context, ls *table.LSTable) (*table.LS
 				return ls, fmt.Errorf("failed to update thread ranges from js module data: %w", err)
 			}
 		}
-		err := c.syncManager.SyncTransactions(ls.GetLSExecuteFirstBlockForSyncTransactionV4())
+		txns := ls.GetLSExecuteFirstBlockForSyncTransactionV4()
+		if c.Platform.IsMessengerWeb() {
+			knownTxns := make([]*table.LSExecuteFirstBlockForSyncTransactionV4, 0, len(txns))
+			for _, txn := range txns {
+				if c.syncManager.hasDatabase(txn.DatabaseID) {
+					knownTxns = append(knownTxns, txn)
+				}
+			}
+			txns = knownTxns
+		}
+		err := c.syncManager.SyncTransactions(txns)
 		if err != nil {
 			return ls, fmt.Errorf("failed to sync transactions from js module data with syncManager: %w", err)
 		}
@@ -60,12 +74,15 @@ func (c *Client) setupConfigs(ctx context.Context, ls *table.LSTable) (*table.LS
 	var ptks []int64
 	for _, ptk := range ls.LSThreadsRangesQuery {
 		c.Logger.Trace().Any("data", ptk).Msg("Found parent thread key")
-		ptks = append(ptks, ptk.ParentThreadKey)
+		if !c.Platform.IsMessengerWeb() || !slices.Contains(ptks, ptk.ParentThreadKey) {
+			ptks = append(ptks, ptk.ParentThreadKey)
+		}
 	}
 	c.configs.ParentThreadKeys = ptks
 	c.Logger.Debug().
 		Ints64("ptks", ptks).
 		Bool("messenger_open_write", c.configs.MessengerOpenWrite).
+		Bool("messenger_open_ignition", c.openIgnitionEnabled()).
 		Msg("Configs successfully setup!")
 
 	return ls, nil

@@ -385,13 +385,15 @@ func (c *HTTPClient) NewHTTPQuery() *HTTPQuery {
 		SpinB:    siteConfig.SpinB,
 		SpinT:    strconv.Itoa(siteConfig.SpinT),
 	}
-	/*if c.configs.BrowserConfigTable.CurrentUserInitialData.UserID != "0" {
-		query.Av = c.configs.BrowserConfigTable.CurrentUserInitialData.UserID
-	}*/
 	if c.parent.GetPlatform() == types.Instagram {
 		query.D = "www"
 		query.Jssesw = "1"
 	} else {
+		if c.parent.GetPlatform().IsMessengerWeb() {
+			if uid := c.configs.BrowserConfigTable.CurrentUserInitialData.UserID; uid != "" && uid != "0" {
+				query.Av = uid
+			}
+		}
 		query.Aaid = "0"
 	}
 	return query
