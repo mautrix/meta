@@ -38,6 +38,7 @@ type mailboxResnapshotState struct {
 	echoCursor   string
 	echoSeq      int64
 	echoUntil    time.Time
+	echoQuiet    bool
 }
 
 func (st *mailboxResnapshotState) clearLocked() {
@@ -173,9 +174,10 @@ func mailboxSeqID(tbl *table.LSTable, block *table.LSExecuteFirstBlockForSyncTra
 	return seq
 }
 
-func (st *mailboxResnapshotState) expectEcho(cursor string, seq int64) {
+func (st *mailboxResnapshotState) expectEcho(cursor string, seq int64, quiet bool) {
 	st.Lock()
 	defer st.Unlock()
+	st.echoQuiet = quiet
 	st.echoCursor = cursor
 	if cursor == "" {
 		st.echoSeq = 0
@@ -222,6 +224,9 @@ func (st *mailboxResnapshotState) isEcho(tbl *table.LSTable) bool {
 	st.echoCursor = ""
 	st.echoSeq = 0
 	st.echoUntil = time.Time{}
+	if st.echoQuiet {
+		return true
+	}
 	if block.NextCursor != block.CurrentCursor {
 		return false
 	}
@@ -376,7 +381,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 		}
 		c.mailboxResnapshot.commitActivity(changed)
 		if runCtx.Err() == nil {
-			c.mailboxResnapshot.expectEcho(cursor, seq)
+			c.mailboxResnapshot.expectEcho(cursor, seq, len(changed) == 0)
 		}
 		snapshotOK = true
 		return nil
