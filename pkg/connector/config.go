@@ -34,6 +34,7 @@ type Config struct {
 	LogRedactedLoginResponses bool `yaml:"log_redacted_login_responses"`
 	E2EEBackfill              bool `yaml:"e2ee_backfill"`
 	NativeMailbox             bool `yaml:"native_mailbox"`
+	ConvertLiteToFacebook     bool `yaml:"convert_lite_to_facebook"`
 
 	ThreadBackfill ThreadBackfillConfig `yaml:"thread_backfill"`
 }
@@ -78,6 +79,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "log_redacted_login_responses")
 	helper.Copy(up.Bool, "e2ee_backfill")
 	helper.Copy(up.Bool, "native_mailbox")
+	helper.Copy(up.Bool, "convert_lite_to_facebook")
 	helper.Copy(up.Int, "thread_backfill", "batch_count")
 	helper.Copy(up.Str|up.Int, "thread_backfill", "batch_delay")
 }

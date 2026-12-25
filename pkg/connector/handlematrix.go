@@ -788,7 +788,7 @@ func (m *MetaClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.Matri
 
 func (t *MetaClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.MatrixDeleteChat) error {
 	portalMeta := chat.Portal.Metadata.(*metaid.PortalMetadata)
-	platform := t.LoginMeta.Platform
+	platform := t.effectivePlatform()
 	threadID := metaid.ParseFBPortalID(chat.Portal.ID)
 
 	zerolog.Ctx(ctx).Info().
@@ -832,7 +832,7 @@ func (t *MetaClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.
 
 func (m *MetaClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *bridgev2.MatrixAcceptMessageRequest) error {
 	threadID := metaid.ParseFBPortalID(msg.Portal.ID)
-	platform := m.LoginMeta.Platform
+	platform := m.effectivePlatform()
 
 	// Hybrid (E2EE) threads must be accepted in sync group 95 using their original Facebook thread
 	// key rather than the WhatsApp thread JID the portal is keyed by.

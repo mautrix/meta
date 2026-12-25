@@ -141,6 +141,7 @@ func (c *Client) GetSecureHistoryClient() *securehistory.Client {
 }
 
 type dumpedState struct {
+	Platform    types.Platform `json:",omitempty"`
 	Configs     *httpclient.Configs
 	SyncStore   map[int64]*socket.QueryMetadata
 	PacketsSent uint16
@@ -150,11 +151,19 @@ type dumpedState struct {
 	MailboxActivity map[int64]int64 `json:",omitempty"`
 }
 
+func HasCachedStatePlatform(state json.RawMessage, platform types.Platform) bool {
+	var dumped struct {
+		Platform types.Platform `json:",omitempty"`
+	}
+	return json.Unmarshal(state, &dumped) == nil && dumped.Platform == platform
+}
+
 func (c *Client) DumpState() (json.RawMessage, error) {
 	if c == nil || c.configs == nil || c.syncManager == nil || c.socket == nil || !c.socketWasSynced.Load() {
 		return nil, nil
 	}
 	return json.Marshal(&dumpedState{
+		Platform:    c.Platform,
 		Configs:     c.configs,
 		SyncStore:   c.syncManager.store,
 		PacketsSent: uint16(c.packetsSent.Load()),
@@ -169,6 +178,7 @@ const MaxCachedStateAgeWithoutOpenWrite = 2 * time.Hour
 
 var ErrCachedStateTooOld = errors.New("cached state is too old")
 var ErrCachedStateWithoutOpenWrite = errors.New("cached state has messenger open write disabled")
+var ErrCachedStatePlatformMismatch = errors.New("cached state platform mismatch")
 
 func (c *Client) LoadState(state json.RawMessage) error {
 	if c == nil {
@@ -177,6 +187,8 @@ func (c *Client) LoadState(state json.RawMessage) error {
 	var dumped dumpedState
 	if err := json.Unmarshal(state, &dumped); err != nil {
 		return err
+	} else if dumped.Platform != types.Unset && dumped.Platform != c.Platform {
+		return fmt.Errorf("%w (saved %s, current %s)", ErrCachedStatePlatformMismatch, dumped.Platform, c.Platform)
 	} else if time.Since(dumped.Timestamp) > MaxCachedStateAge {
 		return fmt.Errorf("%w (created at %s)", ErrCachedStateTooOld, dumped.Timestamp)
 	} else if c.Platform.IsMessenger() && dumped.Configs != nil && !dumped.Configs.MessengerOpenWrite &&

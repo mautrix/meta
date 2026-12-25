@@ -156,17 +156,30 @@ var (
 	_ status.BridgeStateFiller = (*MetaClient)(nil)
 )
 
+func (m *MetaClient) isConvertedLite() bool {
+	return m.Main.Config.ConvertLiteToFacebook && m.LoginMeta.Platform.IsMessengerLite()
+}
+
+func (m *MetaClient) effectivePlatform() types.Platform {
+	if m.isConvertedLite() {
+		return types.Facebook
+	}
+	return m.LoginMeta.Platform
+}
+
 func (m *MetaClient) ensureMessagixClient() {
 	if m.LoginMeta.Cookies != nil && m.Client == nil {
-		m.LoginMeta.Cookies.Platform = m.LoginMeta.Platform
+		m.LoginMeta.Cookies.Platform = m.effectivePlatform()
 		m.Client = messagix.NewClient(
 			m.LoginMeta.Cookies,
 			m.UserLogin.Log.With().Str("component", "messagix").Logger(),
 			m.Main.getMessagixConfig(),
 		)
 		m.Client.SetEventHandler(m.handleMetaEvent)
-		m.Client.MessengerLite.SetNativeSession(m.LoginMeta.NativeSession)
-		m.Client.SetNativeMailboxCursor(m.LoginMeta.NativeMailboxCursor, m.LoginMeta.NativeMailboxSentinel)
+		if !m.isConvertedLite() {
+			m.Client.MessengerLite.SetNativeSession(m.LoginMeta.NativeSession)
+			m.Client.SetNativeMailboxCursor(m.LoginMeta.NativeMailboxCursor, m.LoginMeta.NativeMailboxSentinel)
+		}
 		if m.Main.Config.ProxyOther && m.Main.Bridge.Config.Proxy.IsConfigured() {
 			m.Client.GetHTTP().GetNewProxy = m.Main.Bridge.GetProxy
 		}
@@ -246,7 +259,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 		})
 		return
 	}
-	if m.LoginMeta.Cookies != nil && m.LoginMeta.Platform.IsMessengerLite() && m.LoginMeta.NativeSession == nil {
+	if m.LoginMeta.Cookies != nil && m.effectivePlatform().IsMessengerLite() && m.LoginMeta.NativeSession == nil {
 		m.permanentErrored.Store(true)
 		m.UserLogin.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateBadCredentials,
@@ -280,6 +293,13 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 	} else if state != nil {
 		if !m.Main.Config.CacheConnectionState {
 			zerolog.Ctx(ctx).Debug().Msg("Not using saved reconnection state as it's disabled in the config")
+		} else if m.isConvertedLite() && !messagix.HasCachedStatePlatform(state, types.Facebook) {
+			zerolog.Ctx(ctx).Info().
+				Str("source_platform", m.LoginMeta.Platform.String()).
+				Msg("Clearing cached reconnection state for Lite-to-Facebook conversion")
+			if delErr := m.Main.DB.DeleteReconnectionState(ctx, m.UserLogin.ID); delErr != nil {
+				zerolog.Ctx(ctx).Err(delErr).Msg("Failed to delete cached reconnection state")
+			}
 		} else if err = cli.LoadState(state); errors.Is(err, messagix.ErrCachedStateWithoutOpenWrite) {
 			zerolog.Ctx(ctx).Debug().
 				Time("last_used", lastUsed).
@@ -331,13 +351,20 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				state.Error = MetaUserIDIsZero
 			}
 			m.UserLogin.BridgeState.Send(state)
-			m.cookieLock.Lock()
-			m.Client = nil
-			m.LoginMeta.Cookies = nil
-			err = m.UserLogin.Save(ctx)
-			m.cookieLock.Unlock()
-			if err != nil {
-				zerolog.Ctx(ctx).Err(err).Msg("Failed to save user login after clearing cookies")
+			if m.isConvertedLite() {
+				m.permanentErrored.Store(true)
+				m.cookieLock.Lock()
+				m.Client = nil
+				m.cookieLock.Unlock()
+			} else {
+				m.cookieLock.Lock()
+				m.Client = nil
+				m.LoginMeta.Cookies = nil
+				err = m.UserLogin.Save(ctx)
+				m.cookieLock.Unlock()
+				if err != nil {
+					zerolog.Ctx(ctx).Err(err).Msg("Failed to save user login after clearing cookies")
+				}
 			}
 		} else if state, ok := metaAccountErrorState(err); ok {
 			m.permanentErrored.Store(true)
@@ -387,7 +414,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 			if stateEvt == status.StateTransientDisconnect {
 				m.connectWithRetry(retryCtx, ctx, attempts+1)
 			}
-		} else if m.LoginMeta.Platform.IsMessengerLite() && errors.Is(err, httpclient.ErrPageInternalServerError) && attempts < MaxInboxServerErrorRetries {
+		} else if m.effectivePlatform().IsMessengerLite() && errors.Is(err, httpclient.ErrPageInternalServerError) && attempts < MaxInboxServerErrorRetries {
 			m.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      MetaConnectError,
@@ -399,7 +426,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				Error:      MetaConnectError,
 			})
 			m.connectWithRetry(retryCtx, ctx, attempts+1)
-		} else if m.LoginMeta.Platform.IsMessengerLite() && errors.Is(err, httpclient.ErrPageInternalServerError) {
+		} else if m.effectivePlatform().IsMessengerLite() && errors.Is(err, httpclient.ErrPageInternalServerError) {
 			m.permanentErrored.Store(true)
 			m.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateBadCredentials,
@@ -824,8 +851,10 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 					zerolog.Ctx(ctx).Err(err).Msg("Failed to unregister native push")
 				}
 			}
-			if err := cli.MessengerLite.Logout(ctx); err != nil {
-				zerolog.Ctx(ctx).Err(err).Msg("Failed to log out of Messenger app session")
+			if cli.MessengerLite != nil {
+				if err := cli.MessengerLite.Logout(ctx); err != nil {
+					zerolog.Ctx(ctx).Err(err).Msg("Failed to log out of Messenger app session")
+				}
 			}
 		case m.LoginMeta.Platform == types.Messenger:
 			if err := cli.Facebook.Logout(ctx); err != nil {
@@ -929,7 +958,10 @@ func (m *MetaClient) FillBridgeState(state status.BridgeState) status.BridgeStat
 	if state.Info == nil {
 		state.Info = make(map[string]any)
 	}
-	state.Info["mode"] = m.LoginMeta.Platform.String()
+	state.Info["mode"] = m.effectivePlatform().String()
+	if m.isConvertedLite() {
+		state.Info["converted_from"] = m.LoginMeta.Platform.String()
+	}
 	if history := m.encryptedHistoryState(); history != "" {
 		state.Info["encrypted_history"] = history
 	}

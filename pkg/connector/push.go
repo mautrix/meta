@@ -51,7 +51,7 @@ var nativePushCfg = &bridgev2.PushConfig{
 }
 
 func (m *MetaClient) GetPushConfigs() *bridgev2.PushConfig {
-	if session := m.LoginMeta.NativeSession; session != nil && session.AccessToken != "" && session.AppID == useragent.MessengerLiteAndroidAppID {
+	if session := m.LoginMeta.NativeSession; !m.isConvertedLite() && session != nil && session.AccessToken != "" && session.AppID == useragent.MessengerLiteAndroidAppID {
 		return nativePushCfg
 	}
 	return pushCfg
@@ -96,7 +96,7 @@ func (m *MetaClient) RegisterPushNotifications(ctx context.Context, pushType bri
 }
 
 func (m *MetaClient) registerNativePush(ctx context.Context, token string) error {
-	if m.Client == nil || m.LoginMeta.NativeSession == nil {
+	if m.Client == nil || m.LoginMeta.NativeSession == nil || m.isConvertedLite() {
 		return bridgev2.ErrNotLoggedIn
 	}
 	if err := m.e2eeConnectWaiter.WaitTimeoutCtx(ctx, ConnectWaitTimeout); err != nil {

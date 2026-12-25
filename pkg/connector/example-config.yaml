@@ -38,6 +38,7 @@ e2ee_backfill: false
 # Meta's open chat experiment hides new messages from the web stream, which only gets a sequence bump for them.
 # The native stream only starts for logins in that experiment.
 native_mailbox: false
+convert_lite_to_facebook: false
 
 # Thread backfill settings for syncing older conversations
 thread_backfill:
