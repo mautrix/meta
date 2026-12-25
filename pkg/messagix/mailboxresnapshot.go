@@ -3,8 +3,11 @@ package messagix
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +38,7 @@ type mailboxResnapshotState struct {
 	last         time.Time
 	backoff      time.Duration
 	lastActivity map[int64]int64
+	messageState map[string]string
 	echoCursor   string
 	echoSeq      int64
 	echoUntil    time.Time
@@ -151,6 +155,47 @@ func (st *mailboxResnapshotState) commitActivity(changed map[int64]int64) {
 			st.lastActivity[threadKey] = ts
 		}
 	}
+}
+
+type MailboxSnapshotEvent struct {
+	Messages  []*table.LSUpsertMessage
+	Reactions []*table.LSUpsertReaction
+}
+
+func (st *mailboxResnapshotState) changedMessages(tbl *table.LSTable) (*MailboxSnapshotEvent, map[string]string) {
+	reactions := make(map[string][]*table.LSUpsertReaction, len(tbl.LSUpsertReaction))
+	for _, reaction := range tbl.LSUpsertReaction {
+		if reaction.Reaction != "" {
+			reactions[reaction.MessageId] = append(reactions[reaction.MessageId], reaction)
+		}
+	}
+	st.Lock()
+	defer st.Unlock()
+	evt := &MailboxSnapshotEvent{}
+	next := make(map[string]string, len(tbl.LSUpsertMessage))
+	for _, msg := range tbl.LSUpsertMessage {
+		if _, ok := next[msg.MessageId]; ok {
+			continue
+		}
+		parts := make([]string, 0, len(reactions[msg.MessageId]))
+		for _, reaction := range reactions[msg.MessageId] {
+			parts = append(parts, fmt.Sprintf("%d:%s", reaction.ActorId, reaction.Reaction))
+		}
+		slices.Sort(parts)
+		state := fmt.Sprintf("%d|%t|%s", msg.EditCount, msg.IsUnsent, strings.Join(parts, ","))
+		next[msg.MessageId] = state
+		if st.messageState[msg.MessageId] != state {
+			evt.Messages = append(evt.Messages, msg)
+			evt.Reactions = append(evt.Reactions, reactions[msg.MessageId]...)
+		}
+	}
+	return evt, next
+}
+
+func (st *mailboxResnapshotState) commitMessages(next map[string]string) {
+	st.Lock()
+	defer st.Unlock()
+	st.messageState = next
 }
 
 func (st *mailboxResnapshotState) dumpActivity() map[int64]int64 {
@@ -360,6 +405,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	var snapshotOK bool
 	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string, seq int64) error {
 		changed := c.mailboxResnapshot.changedActivity(tbl.LSDeleteThenInsertThread)
+		snapshotMessages, messageState := c.mailboxResnapshot.changedMessages(tbl)
 		changedKeys := make([]int64, 0, len(changed))
 		for key := range changed {
 			changedKeys = append(changedKeys, key)
@@ -376,10 +422,14 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 			tbl.LSUpsertSyncGroupThreadsRange = nil
 			c.HandleEvent(ctx, tbl)
 		}
+		if len(snapshotMessages.Messages) > 0 {
+			c.HandleEvent(ctx, snapshotMessages)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		c.mailboxResnapshot.commitActivity(changed)
+		c.mailboxResnapshot.commitMessages(messageState)
 		if runCtx.Err() == nil {
 			c.mailboxResnapshot.expectEcho(cursor, seq, len(changed) == 0)
 		}

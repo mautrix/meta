@@ -262,6 +262,7 @@ func (mc *MessageConverter) ToMatrix(
 			part.DBMetadata = &metaid.MessageMetadata{}
 		}
 		part.DBMetadata.(*metaid.MessageMetadata).FBThreadKey = msg.ThreadKey
+		part.DBMetadata.(*metaid.MessageMetadata).EditCount = msg.EditCount
 		// If part ID is already assigned, use the one that is given, as some code paths
 		// above generate message fragments with specific part IDs so that media can refer
 		// to those part IDs. Otherwise, assign a sequential integer. It is okay to my
