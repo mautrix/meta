@@ -107,6 +107,19 @@ func (st *mailboxResnapshotState) currentSession() uint64 {
 	return st.session
 }
 
+func (st *mailboxResnapshotState) updateActivity(threads []*table.LSDeleteThenInsertThread) {
+	st.Lock()
+	defer st.Unlock()
+	if st.lastActivity == nil {
+		st.lastActivity = make(map[int64]int64, len(threads))
+	}
+	for _, thread := range threads {
+		if thread.LastActivityTimestampMs > st.lastActivity[thread.ThreadKey] {
+			st.lastActivity[thread.ThreadKey] = thread.LastActivityTimestampMs
+		}
+	}
+}
+
 func (st *mailboxResnapshotState) updateActivityFromTable(tbl *table.LSTable) {
 	if tbl == nil || (len(tbl.LSDeleteThenInsertThread) == 0 && len(tbl.LSInsertMessage) == 0 && len(tbl.LSUpsertMessage) == 0) {
 		return
@@ -241,7 +254,7 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 					Int64("sequence_id", seq).
 					Bool("received", received).
 					Msg("Native mailbox didn't cover sequence bump")
-				c.scheduleMailboxResnapshotForSeq(ctx, session, seq)
+				c.scheduleMailboxResnapshotSession(ctx, session)
 			}
 		})
 	} else if c.openIgnition.active() {
@@ -264,6 +277,15 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 	c.mailboxResnapshot.Lock()
 	defer c.mailboxResnapshot.Unlock()
+	c.scheduleMailboxResnapshotLocked(ctx, true, 0)
+}
+
+func (c *Client) scheduleMailboxResnapshotSession(ctx context.Context, session uint64) {
+	c.mailboxResnapshot.Lock()
+	defer c.mailboxResnapshot.Unlock()
+	if session == 0 || c.mailboxResnapshot.session != session {
+		return
+	}
 	c.scheduleMailboxResnapshotLocked(ctx, true, 0)
 }
 
@@ -399,7 +421,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	}
 	c.mailboxResnapshot.Unlock()
 
-	if snapshotOK && sameSession && !c.openIgnition.live() {
+	if snapshotOK && sameSession && c.openIgnitionEnabled() && !c.openIgnition.live() {
 		realignSeqID := snapshotSeqID
 		if realignSeqID <= 0 {
 			realignSeqID = c.syncManager.currentSeqID(1)

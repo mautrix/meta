@@ -47,7 +47,7 @@ func (m *ModuleParser) handleConfigData(configData *ModuleEntry, reflectedMs ref
 	if len(configData.Data) < 3 {
 		return nil
 	}
-	if strings.HasPrefix(configData.Name, "cr:") {
+	if m.client.GetPlatform().IsMessengerWeb() && strings.HasPrefix(configData.Name, "cr:") {
 		switch gjson.GetBytes(configData.Data[1], "__rc.0").Str {
 		case "WmiMessengerOpenIgnitionStart":
 			m.configs.MessengerOpenIgnitionStart = true
@@ -67,6 +67,12 @@ func (m *ModuleParser) handleConfigData(configData *ModuleEntry, reflectedMs ref
 	}
 
 	m.configs.Bitmap.BMap = append(m.configs.Bitmap.BMap, configID)
+	if !m.client.GetPlatform().IsMessengerWeb() {
+		switch configData.Name {
+		case "WmiIgnitionDeviceID", "ServerAppID", "WmiMessagingRegion":
+			return nil
+		}
+	}
 	field := reflectedMs.FieldByName(configData.Name)
 	if !field.IsValid() || !field.CanSet() {
 		return nil
@@ -114,7 +120,7 @@ func (rpsc *RelayPrefetchedStreamCache) UnmarshalJSON(data []byte) error {
 func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 	if strings.HasPrefix(data.Name, "CometPlatformRootClient@") {
 		data.Name = "CometPlatformRootClient"
-	} else if strings.HasPrefix(data.Name, "RelayPrefetchedStreamCache@") {
+	} else if m.client.GetPlatform().IsMessengerWeb() && strings.HasPrefix(data.Name, "RelayPrefetchedStreamCache@") {
 		data.Name = "RelayPrefetchedStreamCache"
 	}
 	switch data.Name {
@@ -184,13 +190,16 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 		}
 		var rpsc RelayPrefetchedStreamCache
 		if err := json.Unmarshal(data.Data[2], &rpsc); err != nil {
-			m.log.Debug().Err(err).Msg("Ignoring unparseable RelayPrefetchedStreamCache entry")
-			return nil
+			if m.client.GetPlatform().IsMessengerWeb() {
+				m.log.Debug().Err(err).Msg("Ignoring unparseable RelayPrefetchedStreamCache entry")
+				return nil
+			}
+			return err
 		} else if rpsc.BBox == nil || rpsc.BBox.BBox == nil || len(rpsc.BBox.BBox.Result) == 0 {
 			return nil
 		}
 		methodName := m.parseGraphMethodName(rpsc.PreloadID)
-		if methodName == "FBMessengerOpenMailboxQuery" {
+		if m.client.GetPlatform().IsMessengerWeb() && methodName == "FBMessengerOpenMailboxQuery" {
 			if seqID := gjson.GetBytes(rpsc.BBox.BBox.Result, "data.get_fb_mailbox_for_iris_subscription.iris_inactive_subscription_uq_seq_id").Int(); seqID > 0 {
 				m.configs.MessengerOpenMailboxSeqID = seqID
 			}
@@ -201,7 +210,8 @@ func (m *ModuleParser) handleRequire(data *ModuleEntry) error {
 	return nil
 }
 
-var messengerOpenWritePaths = []string{"#.gkxData.9575.result", "#.gkxData.30559.result", "#.gkxData.30561.result", "#.qexData.2933.r", "#.qexData.2960.r", "#.qexData.848.r"}
+var messengerOpenWritePaths = []string{"#.gkxData.9575.result", "#.qexData.2933.r", "#.qexData.2960.r", "#.qexData.848.r"}
+var messengerWebOpenWritePaths = []string{"#.gkxData.30559.result", "#.gkxData.30561.result"}
 
 func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
 	for _, path := range messengerOpenWritePaths {
@@ -212,8 +222,18 @@ func (m *ModuleParser) handleHasteSupportData(data json.RawMessage) {
 			}
 		}
 	}
-	for _, res := range gjson.GetBytes(data, "#.justknobxData.4794.r").Array() {
-		m.configs.MessengerOpenIgnitionMaxStarts = res.Int()
+	if m.client.GetPlatform().IsMessengerWeb() {
+		for _, path := range messengerWebOpenWritePaths {
+			for _, res := range gjson.GetBytes(data, path).Array() {
+				if res.Type == gjson.True {
+					m.log.Debug().Str("path", path).Msg("Messenger open write is enabled")
+					m.configs.MessengerOpenWrite = true
+				}
+			}
+		}
+		for _, res := range gjson.GetBytes(data, "#.justknobxData.4794.r").Array() {
+			m.configs.MessengerOpenIgnitionMaxStarts = res.Int()
+		}
 	}
 }
 

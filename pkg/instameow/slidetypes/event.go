@@ -87,10 +87,10 @@ type CreateReactionEvent struct {
 }
 
 type DeleteReactionEvent struct {
-	MessageID      string            `json:"message_id"`
-	Reaction       Reaction          `json:"reaction"`
-	ActorFBID      types.StringOrInt `json:"actor_fbid"`
-	AttachmentFBID string            `json:"attachment_fbid"`
+	MessageID      string          `json:"message_id"`
+	Reaction       Reaction        `json:"reaction"`
+	ActorFBID      json.RawMessage `json:"actor_fbid"`
+	AttachmentFBID string          `json:"attachment_fbid"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -237,12 +237,12 @@ type DeltaWrapper struct {
 }
 
 type Delta struct {
-	TypeName   string            `json:"__typename"`
-	UQSeqID    int64             `json:"uq_seq_id,string"`
-	ThreadIGID string            `json:"thread_fbid"`
-	ThreadKey  types.StringOrInt `json:"thread_key"`
-	Data       DeltaEvent        `json:"-"`
-	Raw        json.RawMessage   `json:"-"`
+	TypeName   string          `json:"__typename"`
+	UQSeqID    int64           `json:"uq_seq_id,string"`
+	ThreadIGID string          `json:"thread_fbid"`
+	ThreadKey  json.RawMessage `json:"thread_key"`
+	Data       DeltaEvent      `json:"-"`
+	Raw        json.RawMessage `json:"-"`
 
 	IrisDeltaType string `json:"iris_delta_type"`
 	ParseErr      error  `json:"-"`

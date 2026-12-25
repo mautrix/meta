@@ -112,6 +112,7 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 		Log:       logger.With().Str("socket", "main").Logger(),
 		Facebook:  true,
 		LoggingID: true,
+		WebParity: cli.Platform.IsMessengerWeb(),
 	})
 
 	return cli
@@ -218,7 +219,11 @@ func (c *Client) LoadMessagesPage(ctx context.Context) (types.UserInfo, *table.L
 	}
 	c.lastReload = time.Now()
 	if ls != nil {
-		c.mailboxResnapshot.updateActivityFromTable(ls)
+		if c.Platform.IsMessengerWeb() {
+			c.mailboxResnapshot.updateActivityFromTable(ls)
+		} else {
+			c.mailboxResnapshot.updateActivity(ls.LSDeleteThenInsertThread)
+		}
 	}
 	currentUser := &c.configs.BrowserConfigTable.CurrentUserInitialData
 	return currentUser, ls, nil

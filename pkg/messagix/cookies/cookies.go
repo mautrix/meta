@@ -100,6 +100,13 @@ func (c *Cookies) String() string {
 	if len(c.values) == 0 {
 		return ""
 	}
+	if !c.Platform.IsMessengerWeb() {
+		out := make([]string, 0, len(c.values))
+		for k, v := range c.values {
+			out = append(out, fmt.Sprintf("%s=%s", k, v))
+		}
+		return strings.Join(out, "; ")
+	}
 	keys := make([]MetaCookieName, 0, len(c.values))
 	for k := range c.values {
 		keys = append(keys, k)

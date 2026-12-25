@@ -97,6 +97,10 @@ func (p Platform) IsMessenger() bool {
 	return p.IsViaFacebook() || p.IsViaMessenger()
 }
 
+func (p Platform) IsMessengerWeb() bool {
+	return p == Facebook || p == Messenger
+}
+
 func (p Platform) IsMessengerLite() bool {
 	return p == MessengerLiteIOS || p == MessengerLiteAndroid
 }

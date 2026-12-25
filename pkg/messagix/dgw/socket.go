@@ -53,6 +53,7 @@ type SocketOptions struct {
 	UserID         string
 	DeviceID       string
 	RegionHint     string
+	WebParity      bool
 }
 
 type Socket struct {
@@ -521,21 +522,52 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 func (s *Socket) getConnHeaders() http.Header {
 	h := http.Header{}
 
-	h.Set("accept-encoding", "gzip, deflate, br, zstd")
-	h.Set("accept-language", "en-US,en;q=0.9")
-	h.Set("cache-control", "no-cache")
+	if s.WebParity {
+		h.Set("accept-encoding", "gzip, deflate, br, zstd")
+		h.Set("accept-language", "en-US,en;q=0.9")
+		h.Set("cache-control", "no-cache")
+		h.Set("cookie", s.GetCookies())
+		h.Set("origin", s.Origin)
+		h.Set("pragma", "no-cache")
+		h.Set("sec-fetch-dest", "empty")
+		h.Set("sec-fetch-mode", "websocket")
+		h.Set("sec-fetch-site", "same-site")
+		h.Set("user-agent", useragent.UserAgent)
+		return h
+	}
+
 	h.Set("cookie", s.GetCookies())
+	h.Set("user-agent", useragent.UserAgent)
 	h.Set("origin", s.Origin)
-	h.Set("pragma", "no-cache")
 	h.Set("sec-fetch-dest", "empty")
 	h.Set("sec-fetch-mode", "websocket")
 	h.Set("sec-fetch-site", "same-site")
-	h.Set("user-agent", useragent.UserAgent)
 
 	return h
 }
 
 func (s *Socket) getConnURL() string {
+	if !s.WebParity {
+		query := &url.Values{}
+		query.Add("x-dgw-appid", s.AppID)
+		query.Add("x-dgw-appversion", "0")
+		if s.Facebook {
+			query.Add("x-dgw-authtype", "1:0")
+		} else {
+			query.Add("x-dgw-authtype", "6:0")
+		}
+		query.Add("x-dgw-version", "5")
+		query.Add("x-dgw-uuid", s.UserID)
+		query.Add("x-dgw-tier", "prod")
+		if s.LoggingID {
+			query.Add("x-dgw-loggingid", uuid.NewString())
+		}
+		query.Add("x-dgw-deviceid", s.DeviceID)
+		if s.AppStreamGroup != "" {
+			query.Add("x-dgw-app-stream-group", s.AppStreamGroup)
+		}
+		return s.WSURL + "?" + query.Encode()
+	}
 	authType := "6:0"
 	if s.Facebook {
 		authType = "1:0"

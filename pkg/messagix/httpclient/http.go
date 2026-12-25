@@ -389,8 +389,10 @@ func (c *HTTPClient) NewHTTPQuery() *HTTPQuery {
 		query.D = "www"
 		query.Jssesw = "1"
 	} else {
-		if uid := c.configs.BrowserConfigTable.CurrentUserInitialData.UserID; uid != "" && uid != "0" {
-			query.Av = uid
+		if c.parent.GetPlatform().IsMessengerWeb() {
+			if uid := c.configs.BrowserConfigTable.CurrentUserInitialData.UserID; uid != "" && uid != "0" {
+				query.Av = uid
+			}
 		}
 		query.Aaid = "0"
 	}

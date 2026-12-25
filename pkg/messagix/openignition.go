@@ -20,7 +20,6 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
-	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
 const (
@@ -107,7 +106,7 @@ func (st *openIgnitionState) advanceSeqID(seqID int64) {
 }
 
 func (c *Client) openIgnitionEnabled() bool {
-	if c.configs == nil || (c.Platform != types.Messenger && c.Platform != types.Facebook) {
+	if c.configs == nil || !c.Platform.IsMessengerWeb() {
 		return false
 	}
 	bct := c.configs.BrowserConfigTable
@@ -141,6 +140,7 @@ func (c *Client) runOpenIgnition(ctx context.Context) {
 		UserID:     c.socket.UserID,
 		DeviceID:   bct.WmiIgnitionDeviceID.OpenDeviceID,
 		RegionHint: bct.WmiMessagingRegion.Region,
+		WebParity:  true,
 	})
 	stopDisconnect := context.AfterFunc(ctx, s.Disconnect)
 	defer stopDisconnect()

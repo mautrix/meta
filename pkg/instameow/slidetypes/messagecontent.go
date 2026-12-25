@@ -129,12 +129,12 @@ type Attachment struct {
 
 	IGFallbackURL string `json:"-"`
 
-	AttachmentCDNURLExpiration types.StringOrInt `json:"attachment_cdn_url_expiration_timestamp_seconds"`
-	PreviewCDNURLExpiration    types.StringOrInt `json:"preview_cdn_url_expiration_timestamp_seconds"`
-	Filename                   string            `json:"filename"`
-	Filesize                   types.StringOrInt `json:"filesize"`
-	MimeType                   string            `json:"mime_type"`
-	PlayableDurationMS         types.StringOrInt `json:"playable_duration_ms"`
+	AttachmentCDNURLExpiration json.RawMessage `json:"attachment_cdn_url_expiration_timestamp_seconds"`
+	PreviewCDNURLExpiration    json.RawMessage `json:"preview_cdn_url_expiration_timestamp_seconds"`
+	Filename                   string          `json:"filename"`
+	Filesize                   json.RawMessage `json:"filesize"`
+	MimeType                   string          `json:"mime_type"`
+	PlayableDurationMS         json.RawMessage `json:"playable_duration_ms"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -292,11 +292,11 @@ type XMAContent struct {
 }
 
 type CTAButton struct {
-	ActionURL string            `json:"action_url"`
-	CTAType   string            `json:"cta_type"`
-	Title     string            `json:"title"`
-	NativeURL string            `json:"native_url"`
-	TargetID  types.StringOrInt `json:"target_id"`
+	ActionURL string          `json:"action_url"`
+	CTAType   string          `json:"cta_type"`
+	Title     string          `json:"title"`
+	NativeURL string          `json:"native_url"`
+	TargetID  json.RawMessage `json:"target_id"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }

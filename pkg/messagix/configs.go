@@ -14,7 +14,9 @@ func (c *Client) updateSocketIDs() {
 	c.socket.AppID = c.configs.BrowserConfigTable.DGWWebConfig.AppID
 	c.socket.UserID = cmp.Or(c.configs.BrowserConfigTable.PolarisViewer.ID, c.configs.BrowserConfigTable.CurrentUserInitialData.UserID)
 	c.socket.DeviceID = cmp.Or(c.configs.BrowserConfigTable.IGDMqttWebDeviceID.ClientID, c.configs.BrowserConfigTable.MqttWebDeviceID.ClientID)
-	c.socket.RegionHint = cmp.Or(c.configs.BrowserConfigTable.WmiMessagingRegion.Region, c.configs.BrowserConfigTable.MessengerWebRegion.Region)
+	if c.Platform.IsMessengerWeb() {
+		c.socket.RegionHint = cmp.Or(c.configs.BrowserConfigTable.WmiMessagingRegion.Region, c.configs.BrowserConfigTable.MessengerWebRegion.Region)
+	}
 }
 
 func (c *Client) setupConfigs(ctx context.Context, ls *table.LSTable) (*table.LSTable, error) {
@@ -36,13 +38,16 @@ func (c *Client) setupConfigs(ctx context.Context, ls *table.LSTable) (*table.LS
 			}
 		}
 		txns := ls.GetLSExecuteFirstBlockForSyncTransactionV4()
-		knownTxns := make([]*table.LSExecuteFirstBlockForSyncTransactionV4, 0, len(txns))
-		for _, txn := range txns {
-			if c.syncManager.hasDatabase(txn.DatabaseID) {
-				knownTxns = append(knownTxns, txn)
+		if c.Platform.IsMessengerWeb() {
+			knownTxns := make([]*table.LSExecuteFirstBlockForSyncTransactionV4, 0, len(txns))
+			for _, txn := range txns {
+				if c.syncManager.hasDatabase(txn.DatabaseID) {
+					knownTxns = append(knownTxns, txn)
+				}
 			}
+			txns = knownTxns
 		}
-		err := c.syncManager.SyncTransactions(knownTxns)
+		err := c.syncManager.SyncTransactions(txns)
 		if err != nil {
 			return ls, fmt.Errorf("failed to sync transactions from js module data with syncManager: %w", err)
 		}
@@ -69,7 +74,7 @@ func (c *Client) setupConfigs(ctx context.Context, ls *table.LSTable) (*table.LS
 	var ptks []int64
 	for _, ptk := range ls.LSThreadsRangesQuery {
 		c.Logger.Trace().Any("data", ptk).Msg("Found parent thread key")
-		if !slices.Contains(ptks, ptk.ParentThreadKey) {
+		if !c.Platform.IsMessengerWeb() || !slices.Contains(ptks, ptk.ParentThreadKey) {
 			ptks = append(ptks, ptk.ParentThreadKey)
 		}
 	}

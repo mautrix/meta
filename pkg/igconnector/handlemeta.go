@@ -352,7 +352,7 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 	switch evt := d.Data.(type) {
 	case *slidetypes.NativePatchEvent:
 		return ic.handleNativeDelta(ctx, evt)
-	case *slidetypes.DeleteThreadEvent, *slidetypes.DeleteMessageEvent, *slidetypes.FBDeleteMessageEvent, *slidetypes.DeleteReactionEvent,
+	case *slidetypes.DeleteThreadEvent, *slidetypes.DeleteMessageEvent, *slidetypes.DeleteReactionEvent,
 		*slidetypes.ParticipantLeaveEvent, *slidetypes.MarkReadEvent, *slidetypes.MarkUnreadEvent,
 		*slidetypes.ReadReceiptEvent:
 		allowCreate = false
@@ -408,14 +408,6 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 		res = ic.handleReactionDelete(ctx, portalKey, evt)
 	case *slidetypes.DeleteMessageEvent:
 		res = ic.handleMessageDelete(portalKey, evt.MessageID)
-	case *slidetypes.FBDeleteMessageEvent:
-		res = ic.handleMessageDelete(portalKey, evt.MessageID)
-	case *slidetypes.ReplaceMessageEvent:
-		if evt.Message != nil {
-			res = ic.handleMessage(portalKey, evt.Message)
-		} else {
-			return nil
-		}
 	case *slidetypes.DeleteThreadEvent:
 		res = ic.handleThreadDelete(portalKey)
 	case *slidetypes.PinThreadEvent:

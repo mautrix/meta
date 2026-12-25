@@ -45,8 +45,23 @@ func parseOpenIgnitionDelta(ctx context.Context, data []byte) (int64, *table.LST
 	return seqID, tbl, nil
 }
 
+func parseOpenInt(raw json.RawMessage) int64 {
+	s := strings.TrimSpace(string(raw))
+	if len(s) == 0 || s == "null" {
+		return 0
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
 func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
-	threadKey := int64(delta.ThreadKey)
+	threadKey := parseOpenInt(delta.ThreadKey)
 	switch evt := delta.Data.(type) {
 	case *slidetypes.NewMessageEvent:
 		return true, addOpenNewMessage(tbl, delta, evt)
@@ -101,7 +116,7 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 			Reaction:    evt.Reaction.Reaction,
 		})
 	case *slidetypes.DeleteReactionEvent:
-		actorID := cmp.Or(int64(evt.ActorFBID), evt.Reaction.SenderFBID)
+		actorID := cmp.Or(parseOpenInt(evt.ActorFBID), evt.Reaction.SenderFBID)
 		if evt.MessageID == "" || evt.AttachmentFBID != "" || actorID == 0 {
 			return false, nil
 		}
@@ -205,7 +220,7 @@ func addOpenNewMessage(tbl *table.LSTable, delta *slidetypes.Delta, evt *slidety
 	if msg == nil || msg.MessageID == "" {
 		return fmt.Errorf("new message payload has no message")
 	}
-	threadKey := int64(delta.ThreadKey)
+	threadKey := parseOpenInt(delta.ThreadKey)
 	vte := &table.LSVerifyThreadExists{
 		ThreadKey:  threadKey,
 		ThreadType: table.ONE_TO_ONE,
@@ -500,19 +515,19 @@ func addOpenBlobs(tbl *table.LSTable, msg *table.LSInsertMessage, atts []*slidet
 func openBlobRow(msg *table.LSInsertMessage, att *slidetypes.Attachment, attType table.AttachmentType, index int) *table.LSInsertBlobAttachment {
 	return &table.LSInsertBlobAttachment{
 		Filename:                         att.Filename,
-		Filesize:                         int64(att.Filesize),
+		Filesize:                         parseOpenInt(att.Filesize),
 		HasMedia:                         attType != table.AttachmentTypeFile,
 		PlayableUrl:                      att.AttachmentCDNURL,
 		PlayableUrlFallback:              att.AttachmentCDNFallbackURL,
-		PlayableUrlExpirationTimestampMs: int64(att.AttachmentCDNURLExpiration) * 1000,
+		PlayableUrlExpirationTimestampMs: parseOpenInt(att.AttachmentCDNURLExpiration) * 1000,
 		PlayableUrlMimeType:              att.MimeType,
 		DashManifest:                     att.DashManifest,
 		PreviewUrl:                       att.PreviewCDNURL,
 		PreviewUrlFallback:               att.PreviewCDNFallbackURL,
-		PreviewUrlExpirationTimestampMs:  int64(att.PreviewCDNURLExpiration) * 1000,
+		PreviewUrlExpirationTimestampMs:  parseOpenInt(att.PreviewCDNURLExpiration) * 1000,
 		PreviewWidth:                     int64(att.PreviewWidth),
 		PreviewHeight:                    int64(att.PreviewHeight),
-		PlayableDurationMs:               int64(att.PlayableDurationMS),
+		PlayableDurationMs:               parseOpenInt(att.PlayableDurationMS),
 		AttachmentIndex:                  int64(index),
 		ThreadKey:                        msg.ThreadKey,
 		AttachmentType:                   attType,
@@ -631,7 +646,7 @@ func addOpenStandardXMAWithFBID(tbl *table.LSTable, msg *table.LSInsertMessage, 
 			Type_:          cmp.Or(cta.CTAType, "fallback"),
 			ActionUrl:      cta.ActionURL,
 			NativeUrl:      cta.NativeURL,
-			TargetId:       int64(cta.TargetID),
+			TargetId:       parseOpenInt(cta.TargetID),
 		})
 	}
 }
