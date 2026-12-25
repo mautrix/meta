@@ -638,30 +638,25 @@ func (m *MetaNativeLogin) completeWebCookieLogin(ctx context.Context, strCookies
 	if missing := webCookies.GetMissingCookieNames(); len(missing) > 0 {
 		return nil, loginerrors.MissingCookies.AppendMessage(": %v", missing)
 	}
+	if m.Mode != types.MessengerLiteAndroid {
+		step, err := m.submitWebCookies(ctx, m.Main, m.User, types.Facebook, strCookies)
+		if err != nil {
+			return m.handleLoginError(ctx, err, webCookies)
+		}
+		m.phoneCookieFallback = false
+		m.checkpointCookieFallback = false
+		return step, nil
+	}
 
 	log := zerolog.Ctx(ctx).With().Str("component", "messagix").Logger()
-	device := &types.MessengerLoginDevice{}
-	if m.Mode == types.MessengerLiteAndroid {
-		*device = m.SavedClient.MessengerLite.GetLoginDevice()
-	} else if knownDevice, err := m.loadLoginDevice(ctx, useragent.MessengerLiteAndroidAppID, nil); err != nil {
-		return nil, fmt.Errorf("failed to load Messenger login device: %w", err)
-	} else if knownDevice != nil {
-		device = knownDevice
-	}
-	knownDevice := *device
+	device := m.SavedClient.MessengerLite.GetLoginDevice()
 	log.Debug().
-		Bool("known_device", knownDevice.DeviceID != uuid.Nil).
-		Bool("has_machine_id", knownDevice.MachineID != "").
+		Bool("known_device", device.DeviceID != uuid.Nil).
+		Bool("has_machine_id", device.MachineID != "").
 		Msg("Exchanging browser-login cookies for native session")
-	nativeCookies, nativeSession, err := m.SavedClient.MessengerLite.ExchangeCookiesForNativeSession(ctx, webCookies, device)
-	if m.Mode == types.MessengerLiteAndroid {
-		m.SavedClient.MessengerLite.SetLoginDevice(device)
-		m.saveLoginDevice(ctx)
-	} else if m.Main.DB != nil && *device != knownDevice {
-		if dbErr := m.Main.DB.PutMessengerLoginDevice(ctx, m.User.MXID, useragent.MessengerLiteAndroidAppID, *device); dbErr != nil {
-			log.Err(dbErr).Msg("Failed to save Messenger login device")
-		}
-	}
+	nativeCookies, nativeSession, err := m.SavedClient.MessengerLite.ExchangeCookiesForNativeSession(ctx, webCookies, &device)
+	m.SavedClient.MessengerLite.SetLoginDevice(&device)
+	m.saveLoginDevice(ctx)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to exchange browser-login cookies for native session")
 		var respErr bridgev2.RespError
