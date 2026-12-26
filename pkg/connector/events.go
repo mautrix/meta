@@ -789,7 +789,8 @@ func (r *FBChatResync) CheckNeedsBackfill(ctx context.Context, lastMessage *data
 		if _, isWA := metaid.ParseMessageID(lastMessage.ID).(metaid.ParsedWAMessageID); isWA && lastMessageTS > 0 && lastMessageTS%1000 == 0 {
 			lastMessageTS += 999
 		}
-		if lastActivity > lastMessageTS {
+		threadID := metaid.ParseFBPortalID(r.PortalKey.ID)
+		if lastActivity > lastMessageTS && lastActivity > r.m.getBackfilledActivity(threadID) {
 			zerolog.Ctx(ctx).Debug().
 				Int64("last_message_ts", lastMessage.Timestamp.UnixMilli()).
 				Int64("thread_last_activity_ts", lastActivity).
@@ -817,7 +818,13 @@ func (r *FBChatResync) CheckNeedsBackfill(ctx context.Context, lastMessage *data
 }
 
 func (r *FBChatResync) GetBundledBackfillData() any {
-	return r.Backfill
+	if r.Backfill != nil {
+		return r.Backfill
+	}
+	if lastActivity := r.getLastActivityTimestampMs(); lastActivity != 0 {
+		return activityBackfillTarget(lastActivity)
+	}
+	return nil
 }
 
 func (r *FBChatResync) getLastActivityTimestampMs() int64 {

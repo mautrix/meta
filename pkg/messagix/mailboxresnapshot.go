@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -293,8 +294,9 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.cancelRun = cancelRun
 	c.mailboxResnapshot.Unlock()
 
-	var snapshotOK bool
-	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) error {
+	var snapshotOK, hasChanged bool
+	var delivered atomic.Bool
+	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) (func(), error) {
 		changed := c.mailboxResnapshot.changedActivity(tbl.LSDeleteThenInsertThread)
 		changedKeys := make([]int64, 0, len(changed))
 		for key := range changed {
@@ -304,27 +306,30 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 			Int("thread_count", len(tbl.LSDeleteThenInsertThread)).
 			Ints64("changed_threads", changedKeys).
 			Msg("Resnapshotted mailbox")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		snapshotOK = true
 		if len(changed) > 0 {
+			hasChanged = true
 			filterTableThreads(tbl, changed)
 			tbl.LSExecuteFirstBlockForSyncTransactionV4 = nil
 			tbl.LSExecuteFirstBlockForSyncTransaction = nil
 			tbl.LSExecuteFinallyBlockForSyncTransaction = nil
 			tbl.LSUpsertSyncGroupThreadsRange = nil
-			c.HandleEvent(ctx, tbl)
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			c.mailboxResnapshot.commitActivity(changed)
-		} else {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if runCtx.Err() == nil {
-				c.mailboxResnapshot.expectEcho(cursor)
-			}
+			return func() {
+				if ctx.Err() != nil {
+					return
+				}
+				c.HandleEvent(ctx, tbl)
+				c.mailboxResnapshot.commitActivity(changed)
+				delivered.Store(true)
+			}, nil
 		}
-		snapshotOK = true
-		return nil
+		if runCtx.Err() == nil {
+			c.mailboxResnapshot.expectEcho(cursor)
+		}
+		return nil, nil
 	})
 
 	rateLimited := !snapshotOK && errors.Is(err, httpclient.ErrRateLimited)
@@ -339,6 +344,9 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.last = time.Now()
 	if snapshotOK {
 		c.mailboxResnapshot.backoff = 0
+		if hasChanged && !delivered.Load() && sameSession {
+			c.mailboxResnapshot.pending = true
+		}
 	} else if rateLimited {
 		c.mailboxResnapshot.backoff = min(max(c.mailboxResnapshot.backoff*2, mailboxResnapshotInitialBackoff), mailboxResnapshotMaxBackoff)
 		if sameSession {

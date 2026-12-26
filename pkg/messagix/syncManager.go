@@ -25,7 +25,8 @@ const SyncResponseTimeout = 30 * time.Second
 type SyncManager struct {
 	client *Client
 	// for syncing / cursors
-	store map[int64]*socket.QueryMetadata
+	storeLock sync.RWMutex
+	store     map[int64]*socket.QueryMetadata
 	// for thread/message fetching
 	keyStore   map[int64]*socket.KeyStoreData
 	syncParams *types.LSPlatformMessengerSyncParams
@@ -90,13 +91,13 @@ func (sm *SyncManager) ensureSyncedSocket(ctx context.Context, databases []int64
 
 func (sm *SyncManager) syncSocketData(ctx context.Context, db int64, cb func(), outErr *error, s *dgw.Socket) {
 	defer cb()
-	database, ok := sm.store[db]
+	database, ok := sm.getStoreCopy(db)
 	if !ok {
 		sm.client.Logger.Error().Int64("database_id", db).Msg("Could not find sync store for database")
 		return
 	}
 
-	err := sm.recursivelySyncSocketData(ctx, ctx, db, database, nil, s)
+	err := sm.recursivelySyncSocketData(ctx, ctx, db, database, nil, s, nil)
 	if err != nil {
 		sm.client.Logger.Err(err).
 			Int64("database_id", db).
@@ -113,14 +114,19 @@ func (sm *SyncManager) syncSocketData(ctx context.Context, db int64, cb func(), 
 	}
 }
 
+type socketSyncWaiter struct {
+	ch         chan *PublishResponseData
+	onResponse func()
+}
+
 func (c *Client) clearSocketSyncWaiters() {
-	for _, ch := range c.socketSyncWaiters.SwapData(nil) {
-		close(ch)
+	for _, waiter := range c.socketSyncWaiters.SwapData(nil) {
+		close(waiter.ch)
 	}
 }
 
 func (sm *SyncManager) recursivelySyncSocketData(
-	ctx, sessionCtx context.Context, databaseID int64, db *socket.QueryMetadata, stream *dgw.PersistentStream, s *dgw.Socket,
+	ctx, sessionCtx context.Context, databaseID int64, db *socket.QueryMetadata, stream *dgw.PersistentStream, s *dgw.Socket, onResubscribed func(),
 ) error {
 	var t int
 	payload := &socket.DatabaseQuery{
@@ -149,9 +155,9 @@ func (sm *SyncManager) recursivelySyncSocketData(
 	if err != nil {
 		return fmt.Errorf("failed to encode lightspeed request: %w", err)
 	}
-	ch := make(chan *PublishResponseData)
-	if oldCh, swapped := sm.client.socketSyncWaiters.Swap(packetID, ch); swapped {
-		close(oldCh)
+	ch := make(chan *PublishResponseData, 1)
+	if oldWaiter, swapped := sm.client.socketSyncWaiters.Swap(packetID, socketSyncWaiter{ch: ch, onResponse: onResubscribed}); swapped {
+		close(oldWaiter.ch)
 	}
 
 	sm.client.Logger.Trace().
@@ -160,6 +166,7 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		Msg("Syncing database via socket")
 	if stream == nil {
 		if s != sm.client.socket {
+			sm.client.socketSyncWaiters.Delete(packetID)
 			return fmt.Errorf("socket changed during sync, expected %p, got %p", sm.client.socket, s)
 		}
 		stream, err = s.EstablishStream(ctx, dgw.StreamInit{
@@ -168,12 +175,14 @@ func (sm *SyncManager) recursivelySyncSocketData(
 			FrameHandler: sm.client.handleFrame,
 		})
 		if err != nil {
+			sm.client.socketSyncWaiters.Delete(packetID)
 			return fmt.Errorf("failed to establish stream: %w", err)
 		}
 		sm.streams.Set(databaseID, stream)
 	} else {
 		err = stream.SendData(ctx, req)
 		if err != nil {
+			sm.client.socketSyncWaiters.Delete(packetID)
 			return fmt.Errorf("failed to send recursive query: %w", err)
 		}
 	}
@@ -184,6 +193,7 @@ func (sm *SyncManager) recursivelySyncSocketData(
 			return fmt.Errorf("publish response data not received")
 		}
 	case <-ctx.Done():
+		sm.client.socketSyncWaiters.Delete(packetID)
 		return ctx.Err()
 	case <-time.After(SyncResponseTimeout):
 		sm.client.socketSyncWaiters.Delete(packetID)
@@ -240,7 +250,7 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		return err
 	}
 
-	return sm.recursivelySyncSocketData(ctx, sessionCtx, databaseID, db, stream, s)
+	return sm.recursivelySyncSocketData(ctx, sessionCtx, databaseID, db, stream, s, nil)
 }
 
 func (sm *SyncManager) handleLiveSyncResets(ctx context.Context, tbl *table.LSTable) {
@@ -258,7 +268,7 @@ func (sm *SyncManager) handleLiveSyncResets(ctx context.Context, tbl *table.LSTa
 			SyncChannel:       socket.SyncChannel(block.SyncChannel),
 		}
 		go func() {
-			err := sm.recursivelySyncSocketData(ctx, ctx, block.DatabaseID, db, stream, sm.client.socket)
+			err := sm.recursivelySyncSocketData(ctx, ctx, block.DatabaseID, db, stream, sm.client.socket, nil)
 			if err != nil {
 				sm.client.Logger.Err(err).
 					Int64("database_id", block.DatabaseID).
@@ -272,7 +282,7 @@ func (sm *SyncManager) SyncDataGraphQL(ctx context.Context, dbs []int64) (*table
 	var tableData *table.LSTable
 	var cutoverLinks []*table.LSCreateOpenToE2EEThreadLink
 	for _, db := range dbs {
-		database, ok := sm.store[db]
+		database, ok := sm.getStoreCopy(db)
 		if !ok {
 			return nil, fmt.Errorf("could not find sync store for database: %d", db)
 		}
@@ -314,7 +324,7 @@ func (sm *SyncManager) graphQLSyncVariables(dbID int64, db *socket.QueryMetadata
 
 // Taking a GraphQL snapshot mid-session makes Meta stop pushing the database on the socket until it's resubscribed.
 func (sm *SyncManager) ResyncDatabase(
-	fetchCtx, eventCtx context.Context, dbID int64, syncChannel socket.SyncChannel, beforeResubscribe func(snapshot *table.LSTable, cursor string) error,
+	fetchCtx, eventCtx context.Context, dbID int64, syncChannel socket.SyncChannel, beforeResubscribe func(snapshot *table.LSTable, cursor string) (func(), error),
 ) error {
 	initialStream, hadInitialStream := sm.streams.Get(dbID)
 	snapshot, err := sm.client.http.MakeLSRequest(fetchCtx, sm.graphQLSyncVariables(dbID, &socket.QueryMetadata{
@@ -340,7 +350,8 @@ func (sm *SyncManager) ResyncDatabase(
 	} else if fetchCtx.Err() == nil {
 		cursor = sm.GetCursor(dbID)
 	}
-	if err = beforeResubscribe(snapshot, cursor); err != nil {
+	afterResubscribe, err := beforeResubscribe(snapshot, cursor)
+	if err != nil {
 		return err
 	}
 	if fetchCtx.Err() != nil {
@@ -355,21 +366,25 @@ func (sm *SyncManager) ResyncDatabase(
 	} else if fetchCtx.Err() != nil {
 		return fetchCtx.Err()
 	}
+	dbCopy, ok := sm.getStoreCopy(dbID)
+	if !ok {
+		return fmt.Errorf("could not find sync store for database: %d", dbID)
+	}
+	var preResyncCursor string
+	if dbCopy.LastAppliedCursor != nil {
+		preResyncCursor = *dbCopy.LastAppliedCursor
+	}
 	if hasCursor {
-		err = sm.SyncTransactions([]*table.LSExecuteFirstBlockForSyncTransactionV4{block})
-		if err != nil {
-			return err
-		}
+		nextCursor := block.NextCursor
+		dbCopy.LastAppliedCursor = &nextCursor
+		dbCopy.SendSyncParams = block.SendSyncParams
+		dbCopy.SyncChannel = socket.SyncChannel(block.SyncChannel)
+		dbCopy.CurrentSeqID = block.CurrentSeqID
 	} else {
 		zerolog.Ctx(eventCtx).Warn().
 			Int64("database_id", dbID).
 			Msg("Database snapshot didn't include a cursor, resubscribing from the last known one")
 	}
-	database, ok := sm.store[dbID]
-	if !ok {
-		return fmt.Errorf("could not find sync store for database: %d", dbID)
-	}
-	dbCopy := *database
 	if dbCopy.LastAppliedCursor == nil || *dbCopy.LastAppliedCursor == "" {
 		return fmt.Errorf("no cursor to resubscribe database %d from", dbID)
 	}
@@ -377,10 +392,77 @@ func (sm *SyncManager) ResyncDatabase(
 		Int64("database_id", dbID).
 		Str("cursor", *dbCopy.LastAppliedCursor).
 		Msg("Resubscribing to database after snapshot")
-	return sm.recursivelySyncSocketData(eventCtx, fetchCtx, dbID, &dbCopy, stream, sm.client.socket)
+	return sm.recursivelySyncSocketData(eventCtx, fetchCtx, dbID, dbCopy, stream, sm.client.socket, func() {
+		if hasCursor {
+			if err := sm.syncTransactionIfUnchanged(block, preResyncCursor); err != nil {
+				zerolog.Ctx(eventCtx).Err(err).Int64("database_id", dbID).Msg("Failed to update database cursor after resubscribe")
+			}
+		}
+		if afterResubscribe != nil {
+			afterResubscribe()
+		}
+	})
+}
+
+func (sm *SyncManager) getStoreCopy(db int64) (*socket.QueryMetadata, bool) {
+	sm.storeLock.RLock()
+	defer sm.storeLock.RUnlock()
+	database, ok := sm.store[db]
+	if !ok {
+		return nil, false
+	}
+	dbCopy := *database
+	return &dbCopy, true
+}
+
+func (sm *SyncManager) dumpStore() map[int64]*socket.QueryMetadata {
+	sm.storeLock.RLock()
+	defer sm.storeLock.RUnlock()
+	out := make(map[int64]*socket.QueryMetadata, len(sm.store))
+	for id, db := range sm.store {
+		if db != nil {
+			dbCopy := *db
+			out[id] = &dbCopy
+		}
+	}
+	return out
+}
+
+func (sm *SyncManager) syncTransactionIfUnchanged(transaction *table.LSExecuteFirstBlockForSyncTransactionV4, expectedPrevCursor string) error {
+	sm.storeLock.Lock()
+	defer sm.storeLock.Unlock()
+	database, ok := sm.store[transaction.DatabaseID]
+	if !ok {
+		return fmt.Errorf("failed to update database %d by block transaction", transaction.DatabaseID)
+	}
+	var currentCursor string
+	if database.LastAppliedCursor != nil {
+		currentCursor = *database.LastAppliedCursor
+	}
+	if currentCursor != expectedPrevCursor {
+		return nil
+	}
+	nextCursor := transaction.NextCursor
+	database.LastAppliedCursor = &nextCursor
+	database.SendSyncParams = transaction.SendSyncParams
+	database.SyncChannel = socket.SyncChannel(transaction.SyncChannel)
+	database.CurrentSeqID = transaction.CurrentSeqID
+	sm.client.Logger.Debug().
+		Str("prev_cursor", currentCursor).
+		Str("new_cursor", nextCursor).
+		Str("txn_prev_cursor", transaction.CurrentCursor).
+		Str("txn_next_cursor", transaction.NextCursor).
+		Any("sync_channel", database.SyncChannel).
+		Any("send_sync_params", database.SendSyncParams).
+		Int64("current_seq_id", database.CurrentSeqID).
+		Int64("database_id", transaction.DatabaseID).
+		Msg("Updated database by transaction")
+	return nil
 }
 
 func (sm *SyncManager) SyncTransactions(transactions []*table.LSExecuteFirstBlockForSyncTransactionV4) error {
+	sm.storeLock.Lock()
+	defer sm.storeLock.Unlock()
 	for _, transaction := range transactions {
 		database, ok := sm.store[transaction.DatabaseID]
 		if !ok {
@@ -388,7 +470,8 @@ func (sm *SyncManager) SyncTransactions(transactions []*table.LSExecuteFirstBloc
 		}
 
 		prevCursor := database.LastAppliedCursor
-		database.LastAppliedCursor = &transaction.NextCursor
+		nextCursor := transaction.NextCursor
+		database.LastAppliedCursor = &nextCursor
 		database.SendSyncParams = transaction.SendSyncParams
 		database.SyncChannel = socket.SyncChannel(transaction.SyncChannel)
 		database.CurrentSeqID = transaction.CurrentSeqID
@@ -408,6 +491,8 @@ func (sm *SyncManager) SyncTransactions(transactions []*table.LSExecuteFirstBloc
 }
 
 func (sm *SyncManager) UpdateDatabaseSyncParams(dbs []*socket.QueryMetadata) error {
+	sm.storeLock.Lock()
+	defer sm.storeLock.Unlock()
 	for _, db := range dbs {
 		database, ok := sm.store[db.DatabaseID]
 		if !ok {
@@ -437,6 +522,8 @@ func (sm *SyncManager) getSyncParams(dbID int64, ch socket.SyncChannel) *string 
 }
 
 func (sm *SyncManager) GetCursor(db int64) string {
+	sm.storeLock.RLock()
+	defer sm.storeLock.RUnlock()
 	database, ok := sm.store[db]
 	if !ok || database.LastAppliedCursor == nil {
 		return ""

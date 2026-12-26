@@ -48,7 +48,7 @@ type Client struct {
 	socketWasSynced    atomic.Bool
 	socketWasConnected atomic.Bool
 	packetsSent        atomic.Uint32
-	socketSyncWaiters  *exsync.Map[int64, chan *PublishResponseData]
+	socketSyncWaiters  *exsync.Map[int64, socketSyncWaiter]
 
 	eventHandler EventHandler
 	configs      *httpclient.Configs
@@ -87,7 +87,7 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 		Platform:              cookies.Platform,
 		connectionLoopStopped: exsync.NewEvent(),
 		canSendMessages:       exsync.NewEvent(),
-		socketSyncWaiters:     exsync.NewMap[int64, chan *PublishResponseData](),
+		socketSyncWaiters:     exsync.NewMap[int64, socketSyncWaiter](),
 		nativeMailboxEnabled:  cfg.NativeMailbox,
 	}
 	cli.configs = httpclient.NewConfigs(cli)
@@ -154,7 +154,7 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 	}
 	return json.Marshal(&dumpedState{
 		Configs:     c.configs,
-		SyncStore:   c.syncManager.store,
+		SyncStore:   c.syncManager.dumpStore(),
 		PacketsSent: uint16(c.packetsSent.Load()),
 		Timestamp:   c.lastReload,
 
