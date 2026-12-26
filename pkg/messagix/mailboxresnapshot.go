@@ -346,8 +346,10 @@ func (c *Client) armMailboxResnapshotLocked() {
 		c.mailboxResnapshot.pending = false
 		return
 	}
-	quietDelay := min(mailboxResnapshotMinInterval<<min(c.mailboxResnapshot.quietStreak, 4), mailboxResnapshotMaxQuietDelay)
-	interval := max(quietDelay, c.mailboxResnapshot.backoff)
+	interval := max(mailboxResnapshotMinInterval, c.mailboxResnapshot.backoff)
+	if streak := c.mailboxResnapshot.quietStreak; streak >= 3 {
+		interval = max(interval, min(mailboxResnapshotMinInterval<<min(streak-1, 4), mailboxResnapshotMaxQuietDelay))
+	}
 	delay := max(mailboxResnapshotDelay, interval-time.Since(c.mailboxResnapshot.last))
 	c.mailboxResnapshot.timerGen++
 	gen := c.mailboxResnapshot.timerGen
