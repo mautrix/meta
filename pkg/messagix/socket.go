@@ -169,6 +169,8 @@ func (c *Client) handleFrame(ctx context.Context, frame []byte) error {
 		c.syncManager.handleLiveSyncResets(ctx, tbl)
 		if isSequenceOnlyMailboxTransaction(tbl) {
 			c.handleMailboxSequenceBump(ctx, tbl)
+		} else if isMailboxTransaction(tbl) {
+			c.mailboxResnapshot.resetQuietStreak()
 		}
 	}
 	return nil

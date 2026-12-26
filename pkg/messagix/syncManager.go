@@ -149,7 +149,7 @@ func (sm *SyncManager) recursivelySyncSocketData(
 	if err != nil {
 		return fmt.Errorf("failed to encode lightspeed request: %w", err)
 	}
-	ch := make(chan *PublishResponseData)
+	ch := make(chan *PublishResponseData, 1)
 	if oldCh, swapped := sm.client.socketSyncWaiters.Swap(packetID, ch); swapped {
 		close(oldCh)
 	}
@@ -158,8 +158,9 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		RawJSON("payload", jsonPayload).
 		Int64("database_id", databaseID).
 		Msg("Syncing database via socket")
-	if stream == nil {
-		if s != sm.client.socket {
+	if stream.IsClosed() {
+		if s == nil || s != sm.client.socket {
+			sm.client.socketSyncWaiters.Delete(packetID)
 			return fmt.Errorf("socket changed during sync, expected %p, got %p", sm.client.socket, s)
 		}
 		stream, err = s.EstablishStream(ctx, dgw.StreamInit{
@@ -168,12 +169,17 @@ func (sm *SyncManager) recursivelySyncSocketData(
 			FrameHandler: sm.client.handleFrame,
 		})
 		if err != nil {
+			sm.client.socketSyncWaiters.Delete(packetID)
 			return fmt.Errorf("failed to establish stream: %w", err)
 		}
 		sm.streams.Set(databaseID, stream)
 	} else {
 		err = stream.SendData(ctx, req)
 		if err != nil {
+			sm.client.socketSyncWaiters.Delete(packetID)
+			if (errors.Is(err, dgw.ErrAlreadyClosed) || errors.Is(err, dgw.ErrClosedBeforeTimeout)) && ctx.Err() == nil && sessionCtx.Err() == nil {
+				return sm.recursivelySyncSocketData(ctx, sessionCtx, databaseID, db, nil, s)
+			}
 			return fmt.Errorf("failed to send recursive query: %w", err)
 		}
 	}
@@ -184,7 +190,11 @@ func (sm *SyncManager) recursivelySyncSocketData(
 			return fmt.Errorf("publish response data not received")
 		}
 	case <-ctx.Done():
+		sm.client.socketSyncWaiters.Delete(packetID)
 		return ctx.Err()
+	case <-sessionCtx.Done():
+		sm.client.socketSyncWaiters.Delete(packetID)
+		return sessionCtx.Err()
 	case <-time.After(SyncResponseTimeout):
 		sm.client.socketSyncWaiters.Delete(packetID)
 		return fmt.Errorf("timeout waiting for database sync response")
@@ -222,6 +232,9 @@ func (sm *SyncManager) recursivelySyncSocketData(
 		Msg("Synced database")
 	// TODO remove this after confirming there's nothing useful
 	sm.client.HandleEvent(ctx, tbl)
+	if databaseID == 1 {
+		sm.client.mailboxResnapshot.advanceEchoCursor(prevCursor, nextCursor, mailboxSeqID(tbl, block))
+	}
 	if nextCursor == currentCursor || nextCursor == prevCursor || nextCursor == "dummy_cursor" || nextCursor == "" || !shouldRecurseDatabase[databaseID] {
 		return nil
 	}
@@ -314,7 +327,7 @@ func (sm *SyncManager) graphQLSyncVariables(dbID int64, db *socket.QueryMetadata
 
 // Taking a GraphQL snapshot mid-session makes Meta stop pushing the database on the socket until it's resubscribed.
 func (sm *SyncManager) ResyncDatabase(
-	fetchCtx, eventCtx context.Context, dbID int64, syncChannel socket.SyncChannel, beforeResubscribe func(snapshot *table.LSTable, cursor string) error,
+	fetchCtx, eventCtx context.Context, dbID int64, syncChannel socket.SyncChannel, beforeResubscribe func(snapshot *table.LSTable, cursor string, seq int64) error,
 ) error {
 	initialStream, hadInitialStream := sm.streams.Get(dbID)
 	snapshot, err := sm.client.http.MakeLSRequest(fetchCtx, sm.graphQLSyncVariables(dbID, &socket.QueryMetadata{
@@ -335,12 +348,15 @@ func (sm *SyncManager) ResyncDatabase(
 	}
 	hasCursor := block != nil && block.NextCursor != ""
 	var cursor string
+	var seq int64
 	if hasCursor {
 		cursor = block.NextCursor
+		seq = mailboxSeqID(snapshot, block)
 	} else if fetchCtx.Err() == nil {
 		cursor = sm.GetCursor(dbID)
+		seq = sm.getSeqID(dbID)
 	}
-	if err = beforeResubscribe(snapshot, cursor); err != nil {
+	if err = beforeResubscribe(snapshot, cursor, seq); err != nil {
 		return err
 	}
 	if fetchCtx.Err() != nil {
@@ -352,8 +368,13 @@ func (sm *SyncManager) ResyncDatabase(
 		return fmt.Errorf("stream for database %d isn't open", dbID)
 	} else if hadInitialStream && stream != initialStream {
 		return fmt.Errorf("stream for database %d changed during resync", dbID)
+	} else if !sm.client.socket.IsConnected() {
+		return dgw.ErrSocketNotOpen
 	} else if fetchCtx.Err() != nil {
 		return fetchCtx.Err()
+	}
+	if stream.IsClosed() {
+		stream = nil
 	}
 	if hasCursor {
 		err = sm.SyncTransactions([]*table.LSExecuteFirstBlockForSyncTransactionV4{block})
@@ -442,6 +463,14 @@ func (sm *SyncManager) GetCursor(db int64) string {
 		return ""
 	}
 	return *database.LastAppliedCursor
+}
+
+func (sm *SyncManager) getSeqID(db int64) int64 {
+	database, ok := sm.store[db]
+	if !ok {
+		return 0
+	}
+	return database.CurrentSeqID
 }
 
 func (c *Client) GetCursor(db int64) string {
