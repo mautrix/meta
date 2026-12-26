@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -293,7 +294,8 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.cancelRun = cancelRun
 	c.mailboxResnapshot.Unlock()
 
-	var snapshotOK, hasChanged, delivered bool
+	var snapshotOK, hasChanged bool
+	var delivered atomic.Bool
 	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string) (func(), error) {
 		changed := c.mailboxResnapshot.changedActivity(tbl.LSDeleteThenInsertThread)
 		changedKeys := make([]int64, 0, len(changed))
@@ -321,7 +323,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 				}
 				c.HandleEvent(ctx, tbl)
 				c.mailboxResnapshot.commitActivity(changed)
-				delivered = true
+				delivered.Store(true)
 			}, nil
 		}
 		if runCtx.Err() == nil {
@@ -342,7 +344,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.last = time.Now()
 	if snapshotOK {
 		c.mailboxResnapshot.backoff = 0
-		if hasChanged && !delivered && sameSession {
+		if hasChanged && !delivered.Load() && sameSession {
 			c.mailboxResnapshot.pending = true
 		}
 	} else if rateLimited {
