@@ -598,11 +598,32 @@ func (m *MetaNativeLogin) SubmitUserInput(ctx context.Context, input map[string]
 	return m.proceed(ctx, input)
 }
 
+func isTokenInvalidatedError(err error) bool {
+	var respErr bridgev2.RespError
+	return errors.Is(err, httpclient.ErrTokenInvalidated) || (errors.As(err, &respErr) && respErr.ErrCode == loginerrors.TokenInvalidated.ErrCode)
+}
+
+func (m *MetaNativeLogin) restartAfterCheckpoint(ctx context.Context, err error) (*bridgev2.LoginStep, error) {
+	zerolog.Ctx(ctx).Warn().Err(err).Msg("Post-checkpoint cookies were invalidated, returning to credentials step")
+	m.phoneCookieFallback = false
+	m.checkpointCookieFallback = false
+	m.inboxCookieFallback = false
+	m.SavedClient = nil
+	step := bloks.CredentialsStep(m.Mode)
+	step.Instructions = msgStepCheckpointReloginInstructions.Message()
+	return step, nil
+}
+
 func (m *MetaNativeLogin) SubmitCookies(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
 	if m.inboxCookieFallback {
 		return m.submitWebCookies(ctx, m.Main, m.User, types.Messenger, input)
 	} else if m.phoneCookieFallback || m.checkpointCookieFallback {
-		return m.completeWebCookieLogin(ctx, input)
+		wasCheckpoint := m.checkpointCookieFallback
+		step, err := m.completeWebCookieLogin(ctx, input)
+		if wasCheckpoint && isTokenInvalidatedError(err) {
+			return m.restartAfterCheckpoint(ctx, err)
+		}
+		return step, err
 	}
 	return m.proceed(ctx, input)
 }

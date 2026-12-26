@@ -21,6 +21,7 @@ var (
 	msgStepCookiesInstructions           = L.Define("login.step.cookies.instructions", "Enter a JSON object with your cookies, or a cURL command copied from browser devtools.")
 	msgStepPhoneCookiesInstructions      = L.Define("login.step.phone_cookies.instructions", "Sign in to Facebook in the browser to continue with your phone number.")
 	msgStepCheckpointCookiesInstructions = L.Define("login.step.checkpoint_cookies.instructions", "Facebook needs you to complete a security check in the browser to continue signing in.")
+	msgStepCheckpointReloginInstructions = L.Define("login.step.checkpoint_relogin.instructions", "Facebook ended the browser session. Enter your Facebook email or username and password to finish signing in.")
 	msgStepInboxCookiesInstructions      = L.Define("login.step.inbox_cookies.instructions", "Facebook couldn't load your messages. Sign in to Messenger in the browser to continue.")
 	msgStepCompleteInstructions          = L.Define(
 		"login.step.complete.instructions", "Logged in as {name} ({id})",
