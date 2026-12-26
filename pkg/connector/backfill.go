@@ -30,12 +30,15 @@ var BackfillTimeout = 30 * time.Second
 var BackfillForwardTimeout = 15 * time.Second
 var BackfillBackgroundTimeout = 8 * time.Second
 
+type activityBackfillTarget int64
+
 type BackfillCollector struct {
 	*table.UpsertMessages
 	MaxMessages int
 	Forward     bool
 	Anchor      *database.Message
 	Done        func()
+	Progress    chan struct{}
 }
 
 var globalUpsertCounter atomic.Int64
@@ -73,14 +76,22 @@ func (m *MetaClient) handleUpsertMessages(tk handlerParams, upsert *table.Upsert
 		collector.UpsertMessages = collector.UpsertMessages.Join(upsert)
 		messageLimitReached := collector.MaxMessages == 0
 		endOfChatReached := !upsert.Range.HasMoreBefore
+		noNextCursor := collector.Range.MinMessageId == ""
 		existingMessagesReached := collector.Forward && collector.Anchor != nil && collector.Range.MinTimestampMs <= collector.Anchor.Timestamp.UnixMilli()
 		logEvt := log.Debug().
 			Bool("message_limit_reached", messageLimitReached).
 			Bool("end_of_chat_reached", endOfChatReached).
 			Bool("existing_messages_reached", existingMessagesReached)
-		if !messageLimitReached && !endOfChatReached && !existingMessagesReached {
+		if !messageLimitReached && !endOfChatReached && !noNextCursor && !existingMessagesReached {
 			logEvt.Msg("Requesting more history as collector still has room")
-			go m.requestMoreHistory(ctx, upsert.GetThreadKey(), upsert.Range.MinTimestampMs, upsert.Range.MinMessageId)
+			if collector.Progress != nil {
+				select {
+				case collector.Progress <- struct{}{}:
+				default:
+				}
+			} else {
+				go m.requestMoreHistory(ctx, upsert.GetThreadKey(), collector.Range.MinTimestampMs, collector.Range.MinMessageId)
+			}
 			return nil
 		}
 		logEvt.Msg("Processing collected history now")
@@ -192,6 +203,29 @@ func (m *MetaClient) removeBackfillCollector(threadID int64, collector *Backfill
 	}
 }
 
+func (m *MetaClient) getBackfilledActivity(threadID int64) int64 {
+	if m == nil || threadID == 0 {
+		return 0
+	}
+	m.backfillLock.Lock()
+	defer m.backfillLock.Unlock()
+	return m.backfilledActivity[threadID]
+}
+
+func (m *MetaClient) markBackfilledActivity(threadID, ts int64) {
+	if m == nil || threadID == 0 || ts == 0 {
+		return
+	}
+	m.backfillLock.Lock()
+	defer m.backfillLock.Unlock()
+	if m.backfilledActivity == nil {
+		m.backfilledActivity = make(map[int64]int64)
+	}
+	if ts > m.backfilledActivity[threadID] {
+		m.backfilledActivity[threadID] = ts
+	}
+}
+
 func (m *MetaClient) FetchMessages(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
 	if m.Client == nil {
 		return nil, bridgev2.ErrNotLoggedIn
@@ -207,78 +241,91 @@ func (m *MetaClient) fetchFacebookHistory(ctx context.Context, params bridgev2.F
 	if threadID == 0 {
 		return nil, fmt.Errorf("invalid thread ID")
 	}
-	if params.Forward && params.BundledData == nil {
-		zerolog.Ctx(ctx).Debug().Msg("Ignoring forward backfill without bundled data")
+	if params.ThreadRoot != "" {
 		return nil, nil
 	}
 	upsert, _ := params.BundledData.(*table.UpsertMessages)
-	if upsert == nil || len(upsert.Messages) < params.Count {
-		// Shortcut: bundled data min TS <= anchor TS, meaning we have everything
-		if params.Forward && params.BundledData != nil && params.AnchorMessage != nil {
-			anchorTS := params.AnchorMessage.Timestamp.UnixMilli()
-			if upsert != nil && upsert.Range.MinTimestampMs <= anchorTS {
-				zerolog.Ctx(ctx).Debug().
-					Int64("bundled_min_ts", upsert.Range.MinTimestampMs).
-					Int64("anchor_ts", anchorTS).
-					Msg("Forward backfill has all messages already")
-				return m.wrapBackfillEvents(ctx, params.Portal, upsert, params.AnchorMessage, params.Forward)
-			}
+	activityTarget, hasActivityTarget := params.BundledData.(activityBackfillTarget)
+	if params.Forward && upsert == nil && (!hasActivityTarget || params.AnchorMessage == nil) {
+		zerolog.Ctx(ctx).Debug().Msg("Ignoring forward backfill without bundled data")
+		return nil, nil
+	}
+	needsFetch := true
+	if upsert != nil {
+		if !upsert.Range.HasMoreBefore || len(upsert.Messages) >= params.Count {
+			needsFetch = false
+		} else if params.Forward && params.AnchorMessage != nil && upsert.Range.MinTimestampMs <= params.AnchorMessage.Timestamp.UnixMilli() {
+			// Shortcut: bundled data min TS <= anchor TS, meaning we have everything
+			zerolog.Ctx(ctx).Debug().
+				Int64("bundled_min_ts", upsert.Range.MinTimestampMs).
+				Int64("anchor_ts", params.AnchorMessage.Timestamp.UnixMilli()).
+				Msg("Forward backfill has all messages already")
+			needsFetch = false
 		}
-		var oldestMessageID string
-		var oldestMessageTS int64
+	}
+	if needsFetch {
+		var reqID string
+		var reqTS int64
 		var anchorID metaid.ParsedFBMessageID
 		var anchorIsFB bool
 		if params.AnchorMessage != nil {
 			anchorID, anchorIsFB = metaid.ParseMessageID(params.AnchorMessage.ID).(metaid.ParsedFBMessageID)
 		}
 		if upsert != nil {
-			oldestMessageID = upsert.Range.MinMessageId
-			oldestMessageTS = upsert.Range.MinTimestampMs
-		} else if cursor != nil && cursor.MessageID != "" {
-			oldestMessageID = cursor.MessageID
-			oldestMessageTS = cursor.Timestamp
-		} else if anchorIsFB {
-			oldestMessageID = anchorID.ID
-			oldestMessageTS = params.AnchorMessage.Timestamp.UnixMilli()
-		} else if cursor != nil {
-			oldestMessageTS = cursor.Timestamp
-		} else if params.AnchorMessage != nil {
-			zerolog.Ctx(ctx).Warn().Msg("Can't backfill with non-FB message ID")
-			return nil, nil
-		} else {
-			zerolog.Ctx(ctx).Warn().Msg("Can't backfill chat with no messages")
-			return nil, nil
+			reqID = upsert.Range.MinMessageId
+			reqTS = upsert.Range.MinTimestampMs
+		} else if !params.Forward || !hasActivityTarget {
+			if cursor != nil && cursor.MessageID != "" {
+				reqID = cursor.MessageID
+				reqTS = cursor.Timestamp
+			} else if anchorIsFB {
+				reqID = anchorID.ID
+				reqTS = params.AnchorMessage.Timestamp.UnixMilli()
+			} else if cursor != nil {
+				reqTS = cursor.Timestamp
+			} else if params.AnchorMessage != nil {
+				zerolog.Ctx(ctx).Warn().Msg("Can't backfill with non-FB message ID")
+				return nil, nil
+			} else {
+				zerolog.Ctx(ctx).Warn().Msg("Can't backfill chat with no messages")
+				return nil, nil
+			}
 		}
-		if upsert == nil && oldestMessageID != "" {
+		if upsert == nil && reqID != "" {
 			upsert = &table.UpsertMessages{
 				Range: &table.LSInsertNewMessageRange{
 					ThreadKey:              threadID,
-					MinTimestampMsTemplate: oldestMessageTS,
-					MaxTimestampMsTemplate: oldestMessageTS,
-					MinMessageId:           oldestMessageID,
-					MaxMessageId:           oldestMessageID,
-					MinTimestampMs:         oldestMessageTS,
-					MaxTimestampMs:         oldestMessageTS,
+					MinTimestampMsTemplate: reqTS,
+					MaxTimestampMsTemplate: reqTS,
+					MinMessageId:           reqID,
+					MaxMessageId:           reqID,
+					MinTimestampMs:         reqTS,
+					MaxTimestampMs:         reqTS,
 					HasMoreBefore:          true,
 					HasMoreAfter:           true,
 				},
 			}
 		}
+		remaining := params.Count
+		if upsert != nil && remaining > 0 {
+			remaining = max(remaining-len(upsert.Messages), 0)
+		}
 		doneCh := make(chan struct{})
+		progressCh := make(chan struct{}, 1)
 		collector := &BackfillCollector{
 			UpsertMessages: upsert,
-			MaxMessages:    params.Count,
+			MaxMessages:    remaining,
 			Forward:        params.Forward,
 			Anchor:         params.AnchorMessage,
 			Done: sync.OnceFunc(func() {
 				close(doneCh)
 			}),
+			Progress: progressCh,
 		}
 		if !m.addBackfillCollector(threadID, collector) {
 			return nil, fmt.Errorf("backfill collector already exists for thread %d", threadID)
 		}
 		defer m.removeBackfillCollector(threadID, collector)
-		start := time.Now()
 		timeout := BackfillTimeout
 		if params.Forward && m.Main.Bridge.Config.PortalEventBuffer == 0 {
 			timeout = BackfillForwardTimeout
@@ -286,10 +333,12 @@ func (m *MetaClient) fetchFacebookHistory(ctx context.Context, params bridgev2.F
 		if m.Main.Bridge.Background {
 			timeout = BackfillBackgroundTimeout
 		}
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
+		deadline := time.NewTimer(timeout)
+		defer deadline.Stop()
+		retryTimer := time.NewTimer(5 * time.Second)
+		defer retryTimer.Stop()
 		// Finally kick off history request, we'll keep retrying this if we timeout
-		if !m.requestMoreHistory(ctx, threadID, oldestMessageTS, oldestMessageID) {
+		if !m.requestMoreHistory(ctx, threadID, reqTS, reqID) {
 			return nil, fmt.Errorf("failed to request more history for thread %d", threadID)
 		}
 		timeouts := 0
@@ -297,32 +346,67 @@ func (m *MetaClient) fetchFacebookHistory(ctx context.Context, params bridgev2.F
 		for {
 			select {
 			case <-doneCh:
-				upsert = collector.UpsertMessages
 				break Loop
-			case <-ticker.C:
-				if params.Forward && collector.UpsertMessages != nil && collector.UpsertMessages.Range.MinTimestampMs >= oldestMessageTS {
-					zerolog.Ctx(ctx).Warn().Msg("Backfill collector did not call done, but has all messages")
-					break Loop
-				} else if time.Since(start) > timeout {
-					zerolog.Ctx(ctx).Error().
-						Int64("thread_type", int64(params.Portal.Metadata.(*metaid.PortalMetadata).ThreadType)).
-						Int64("reference_timestamp_ms", oldestMessageTS).
-						Int("re_requests", min(timeouts, MaxBackfillReRequests)).
-						Msg("Waiting for backfill collector timed out")
-					if ErrorOnBackfillTimeout {
-						return nil, fmt.Errorf("failed to backfill history")
-					}
+			case <-progressCh:
+				m.backfillLock.Lock()
+				stillCollecting := m.backfillCollectors[threadID] == collector
+				var nextTS int64
+				var nextID string
+				hasRange := collector.UpsertMessages != nil
+				if hasRange {
+					nextTS = collector.Range.MinTimestampMs
+					nextID = collector.Range.MinMessageId
+				}
+				m.backfillLock.Unlock()
+				if !stillCollecting {
 					break Loop
 				}
-				// No response? Let's re-request that history again
-				if timeouts < MaxBackfillReRequests && !m.requestMoreHistory(ctx, threadID, oldestMessageTS, oldestMessageID) {
+				if !hasRange || (nextTS == reqTS && nextID == reqID) {
+					continue
+				}
+				reqTS, reqID = nextTS, nextID
+				timeouts = 0
+				if !retryTimer.Stop() {
+					select {
+					case <-retryTimer.C:
+					default:
+					}
+				}
+				retryTimer.Reset(5 * time.Second)
+				if !m.requestMoreHistory(ctx, threadID, reqTS, reqID) {
 					return nil, fmt.Errorf("failed to request more history for thread %d", threadID)
 				}
-				timeouts++
+			case <-deadline.C:
+				zerolog.Ctx(ctx).Error().
+					Int64("thread_type", int64(params.Portal.Metadata.(*metaid.PortalMetadata).ThreadType)).
+					Int64("reference_timestamp_ms", reqTS).
+					Int("re_requests", min(timeouts, MaxBackfillReRequests)).
+					Msg("Waiting for backfill collector timed out")
+				if ErrorOnBackfillTimeout {
+					return nil, fmt.Errorf("failed to backfill history")
+				}
+				break Loop
+			case <-retryTimer.C:
+				// No response? Let's re-request that history again
+				if timeouts < MaxBackfillReRequests {
+					if !m.requestMoreHistory(ctx, threadID, reqTS, reqID) {
+						return nil, fmt.Errorf("failed to request more history for thread %d", threadID)
+					}
+					timeouts++
+					if timeouts < MaxBackfillReRequests {
+						retryTimer.Reset(5 * time.Second)
+					}
+				}
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 		}
+		m.backfillLock.Lock()
+		if existing, ok := m.backfillCollectors[threadID]; ok && existing == collector {
+			delete(m.backfillCollectors, threadID)
+		}
+		upsert = collector.UpsertMessages
+		m.backfillLock.Unlock()
 	}
 	if upsert == nil {
 		return nil, fmt.Errorf("missing history range for thread %d", threadID)
@@ -336,6 +420,15 @@ func (m *MetaClient) fetchFacebookHistory(ctx context.Context, params bridgev2.F
 	response, err := m.wrapBackfillEvents(ctx, params.Portal, upsert, params.AnchorMessage, params.Forward)
 	if err != nil {
 		return nil, err
+	}
+	if hasActivityTarget {
+		origCallback := response.CompleteCallback
+		response.CompleteCallback = func() {
+			m.markBackfilledActivity(threadID, int64(activityTarget))
+			if origCallback != nil {
+				origCallback()
+			}
+		}
 	}
 	if cursor != nil {
 		cursor.Timestamp = upsert.Range.MinTimestampMs

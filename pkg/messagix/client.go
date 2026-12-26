@@ -154,7 +154,7 @@ func (c *Client) DumpState() (json.RawMessage, error) {
 	}
 	return json.Marshal(&dumpedState{
 		Configs:     c.configs,
-		SyncStore:   c.syncManager.store,
+		SyncStore:   c.syncManager.dumpStore(),
 		PacketsSent: uint16(c.packetsSent.Load()),
 		Timestamp:   c.lastReload,
 
