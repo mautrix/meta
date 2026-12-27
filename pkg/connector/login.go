@@ -16,6 +16,7 @@ import (
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/matrix"
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/util/l10n"
@@ -255,7 +256,7 @@ const cookieLoginJS = `(messenger => {
 			if (location.href === location.origin + "/checkpoint/?next=" + encodeURIComponent(location.origin + "/")) {
 				clearInterval(redirect)
 				location.href = location.origin + "/checkpoint/?next=https%3A%2F%2Fwww.messenger.com%2F"
-			} else if (+window.require?.("CurrentUserInitialData")?.USER_ID) {
+			} else if ((location.pathname === "/" || location.pathname === "/home.php") && +window.require?.("CurrentUserInitialData")?.USER_ID) {
 				clearInterval(redirect)
 				location.href = "https://www.messenger.com/?no_redirect=true"
 			}
@@ -368,7 +369,7 @@ func loginWithCookies(
 		return nil, fmt.Errorf("logged-in account does not match cookies")
 	}
 	var loginUA string
-	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
+	if req, ok := ctx.Value(matrix.ProvisioningKeyRequest).(*http.Request); ok && req != nil {
 		loginUA = req.Header.Get("User-Agent")
 	}
 	ul, err := bridgeUser.NewLogin(ctx, &database.UserLogin{
