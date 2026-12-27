@@ -256,7 +256,7 @@ const cookieLoginJS = `(messenger => {
 			if (location.href === location.origin + "/checkpoint/?next=" + encodeURIComponent(location.origin + "/")) {
 				clearInterval(redirect)
 				location.href = location.origin + "/checkpoint/?next=https%3A%2F%2Fwww.messenger.com%2F"
-			} else if ((location.pathname === "/" || location.pathname === "/home.php") && +window.require?.("CurrentUserInitialData")?.USER_ID) {
+			} else if (!/^\/(checkpoint|two_step_verification|two_factor|auth_platform|afad|challengepicker)(\/|$)/.test(location.pathname) && +window.require?.("CurrentUserInitialData")?.USER_ID) {
 				clearInterval(redirect)
 				location.href = "https://www.messenger.com/?no_redirect=true"
 			}
