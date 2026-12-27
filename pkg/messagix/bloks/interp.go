@@ -58,8 +58,6 @@ type InterpBridge struct {
 	PopScreen              func(context.Context, string) error
 	UnwindToScreen         func(ctx context.Context, tag string) error
 	HandleVariableChange   func(ctx context.Context, name string, value *BloksScriptLiteral) error
-
-	ShowLoggedInResetPassword func(ctx context.Context) error
 }
 
 type BloksDialogButton struct {
@@ -1931,13 +1929,6 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			return nil, err
 		}
 		return BloksNothing, nil
-	case "bk.action.caa.ShowLoggedInResetPassword", "bk.action.caa.ShowLoggedInResetPasswordV2":
-		if i.Bridge.ShowLoggedInResetPassword != nil {
-			if err := i.Bridge.ShowLoggedInResetPassword(ctx); err != nil {
-				return nil, err
-			}
-		}
-		return BloksNothing, nil
 	case "bk.action.caa.PresentCheckpointsFlow":
 		flowB, err := evalAs[string](ctx, i, &call.Args[0], "presentcheckpointsflow")
 		if err != nil {
@@ -2156,7 +2147,9 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		"bk.action.textinput.SetTextV2",
 		"bk.action.caa.reg.SaveMachineID",
 		"bk.action.caa.reg.ClearWACode",
-		"bk.action.caa.PerformAttestation":
+		"bk.action.caa.PerformAttestation",
+		"bk.action.caa.ShowLoggedInResetPassword",
+		"bk.action.caa.ShowLoggedInResetPasswordV2":
 		return BloksNothing, nil
 	}
 	return nil, fmt.Errorf("unimplemented function %s (%d args)", call.Function, len(call.Args))
