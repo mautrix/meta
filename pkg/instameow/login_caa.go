@@ -283,28 +283,45 @@ func instagramCAAValue(bundle *bloks.BloksBundle, replacement string) string {
 	if bundle == nil {
 		return ""
 	}
+	matched := false
+	var fallback, pushed string
 	for _, variable := range bundle.Layout.Payload.Variables {
 		if variable.Info.Name != "CAA_ACCOUNT_ACCESS_CONTEXT:aac" {
 			continue
 		}
+		matched = true
 		if replacement != "" {
 			variable.Info.Initial, variable.Info.InitialScript = replacement, nil
-			return replacement
+			continue
 		}
+		var result string
 		if value, ok := variable.Info.Initial.(string); ok && value != "" {
-			return value
-		}
-		if script := variable.Info.InitialScript; script != nil {
+			result = value
+		} else if script := variable.Info.InitialScript; script != nil {
 			if call, ok := script.AST.Content.(*bloks.BloksScriptFuncall); ok && len(call.Args) > 0 {
 				if value, ok := call.Args[0].Content.(*bloks.BloksScriptLiteral); ok {
-					if result, ok := value.Value().(string); ok && result != "" {
-						return result
+					if s, ok := value.Value().(string); ok && s != "" {
+						result = s
 					}
 				}
 			}
 		}
+		if result == "" {
+			continue
+		}
+		if variable.Info.Mode == "p" {
+			pushed = result
+		} else if fallback == "" {
+			fallback = result
+		}
 	}
-	return ""
+	if replacement != "" && matched {
+		return replacement
+	}
+	if pushed != "" {
+		return pushed
+	}
+	return fallback
 }
 
 func (c *Client) prepareInstagramCAAPreflight(ctx context.Context, state *instagramCAALoginState, username string) error {

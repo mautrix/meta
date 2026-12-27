@@ -140,8 +140,13 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 		}
 		id := BloksVariableID(item.ID)
 		switch item.Type {
-		case "gs", "bloks_android_system_insets", "bloks_ios_view_insets", "bloks_viewport_dimensions":
+		case "gs":
 			// Check if global var was already set
+			if globals[id] != nil && item.Info.Mode != "p" {
+				break
+			}
+			globals[id] = BloksLiteralFromJavaScript(item.Info.Initial)
+		case "bloks_android_system_insets", "bloks_ios_view_insets", "bloks_viewport_dimensions":
 			if globals[id] != nil {
 				break
 			}
@@ -294,7 +299,12 @@ func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 		}
 		id := BloksVariableID(item.ID)
 		switch item.Type {
-		case "gs", "bloks_android_system_insets", "bloks_ios_view_insets", "bloks_viewport_dimensions":
+		case "gs":
+			if globals[id] != nil && item.Info.Mode != "p" {
+				break
+			}
+			globals[id] = value
+		case "bloks_android_system_insets", "bloks_ios_view_insets", "bloks_viewport_dimensions":
 			if globals[id] != nil {
 				break
 			}
