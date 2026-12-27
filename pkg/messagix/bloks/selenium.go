@@ -575,6 +575,14 @@ func isInvalidCredentialsError(err error) bool {
 		strings.Contains(message, "The password you entered is incorrect")
 }
 
+func isUnlinkedIdentifierError(err error) bool {
+	message := err.Error()
+	// Note matching both unicode + ASCII apostrophe - unicode appears to be what Meta uses
+	return strings.Contains(message, "isn’t connected to an account") ||
+		strings.Contains(message, "isn't connected to an account") ||
+		strings.Contains(message, "slight misspelling of your email")
+}
+
 func isComponentHidden(ctx context.Context, interp *Interpreter, comp *BloksTreeComponent) bool {
 	if comp.Attributes["visibility"] != nil {
 		return comp.GetAttribute("visibility") != "visible"
@@ -667,8 +675,7 @@ func instagramLoginSubmissionErrorDiagnostic(err error) (kind, detail string) {
 	switch {
 	case isInvalidCredentialsError(err):
 		return "invalid_credentials", ""
-	case strings.Contains(message, "isn’t connected to an account") ||
-		strings.Contains(message, "isn't connected to an account"):
+	case isUnlinkedIdentifierError(err):
 		return "unlinked_identifier", ""
 	case strings.Contains(message, "com.bloks.www.caa.assistive_login_confirmation"):
 		return "invalid_identifier", ""
@@ -1789,8 +1796,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				b.LastError = b.profile.loginRejected
 			} else if isInvalidCredentialsError(err) {
 				b.LastError = msgErrInvalidCredentials.Message()
-			} else if strings.Contains(err.Error(), "isn’t connected to an account") || strings.Contains(err.Error(), "isn't connected to an account") {
-				// Note matching both unicode + ASCII apostrophe - unicode appears to be what Meta uses
+			} else if isUnlinkedIdentifierError(err) {
 				b.LastError = b.notConnectedMessage(username)
 			} else if strings.Contains(err.Error(), "com.bloks.www.caa.assistive_login_confirmation") {
 				// Facebook tries to send us to this screen when they think we are

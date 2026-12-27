@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -86,6 +87,7 @@ type Interpreter struct {
 }
 
 func NewInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *Interpreter, clearLocals bool) (res *Interpreter, err error) {
+	ctx = context.WithValue(ctx, interpCtxDialogErr, nil)
 	p := b.Layout.Payload
 	scripts := map[BloksScriptID]*BloksLambda{}
 	payloads := map[BloksPayloadID]*BloksBundleRef{}
@@ -342,7 +344,8 @@ type BloksBundleRef struct {
 type interpCtx string
 
 const (
-	interpCtxArgs interpCtx = "args"
+	interpCtxArgs      interpCtx = "args"
+	interpCtxDialogErr interpCtx = "dialog_err"
 )
 
 func (i *Interpreter) evaluateSecureNonceArgs(ctx context.Context, call *BloksScriptFuncall, count int) ([]string, error) {
@@ -1545,6 +1548,11 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			return nil, err
 		}
 		// Evaluate the action and also pass it to the callback
+		dialogErr, nested := ctx.Value(interpCtxDialogErr).(*error)
+		if !nested {
+			dialogErr = new(error)
+			ctx = context.WithValue(ctx, interpCtxDialogErr, dialogErr)
+		}
 		_, err = i.Evaluate(ctx, &BloksScriptNode{
 			Content: &BloksScriptFuncall{
 				Function: "bk.action.core.Apply",
@@ -1555,6 +1563,9 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		})
 		if err != nil {
 			return nil, err
+		}
+		if !nested && *dialogErr != nil {
+			return nil, *dialogErr
 		}
 		return BloksNothing, nil
 	case "bk.action.string.JsonEncode", "bk.action.string.JsonEncodeV3":
@@ -2002,7 +2013,13 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%s", msg)
+		if dialogErr, ok := ctx.Value(interpCtxDialogErr).(*error); ok {
+			if *dialogErr == nil || (*dialogErr).Error() == "" {
+				*dialogErr = errors.New(msg)
+			}
+			return BloksNothing, nil
+		}
+		return nil, errors.New(msg)
 	case "bk.action.callback.Apply":
 		if len(call.Args) < 1 {
 			return nil, fmt.Errorf("callback.Apply needs a callback")
