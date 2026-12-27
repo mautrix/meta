@@ -670,7 +670,8 @@ func instagramLoginSubmissionErrorDiagnostic(err error) (kind, detail string) {
 	case strings.Contains(message, "isn’t connected to an account") ||
 		strings.Contains(message, "isn't connected to an account"):
 		return "unlinked_identifier", ""
-	case strings.Contains(message, "com.bloks.www.caa.assistive_login_confirmation"):
+	case strings.Contains(message, "com.bloks.www.caa.assistive_login_confirmation") ||
+		strings.Contains(message, "slight misspelling of your email address"):
 		return "invalid_identifier", ""
 	case strings.Contains(message, "unexpected HTTP status 429"):
 		return "rate_limited", ""
@@ -1802,6 +1803,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				// Technically we don't know that's the ONLY case where this screen
 				// comes up, but it's the only one sighted thus far. Update this if
 				// something new is discovered.
+				b.LastError = msgErrInvalidEmail.Message()
+			} else if strings.Contains(err.Error(), "slight misspelling of your email address") {
 				b.LastError = msgErrInvalidEmail.Message()
 			} else if errorKind == "rate_limited" {
 				return nil, loginerrors.RateLimited
