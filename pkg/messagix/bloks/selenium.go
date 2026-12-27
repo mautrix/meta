@@ -2607,6 +2607,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			}
 			b.LastError = msgErrGoogleVerificationFailed.Message()
 			if err = b.continueThirdPartyOAuth(ctx, contextData); err != nil {
+				if strings.Contains(err.Error(), "An unexpected error occurred") {
+					return nil, b.uninformativeLoginError("google oauth unexpected error")
+				}
 				return nil, fmt.Errorf("continuing Google verification: %w", err)
 			}
 			break
