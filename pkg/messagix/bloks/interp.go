@@ -1562,6 +1562,9 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 			},
 		})
 		if err != nil {
+			if !nested && *dialogErr != nil && ctx.Err() == nil {
+				return nil, errors.Join(*dialogErr, err)
+			}
 			return nil, err
 		}
 		if !nested && *dialogErr != nil {
