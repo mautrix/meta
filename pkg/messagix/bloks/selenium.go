@@ -355,7 +355,6 @@ type browserScreen struct {
 	afadCallback     func(context.Context) error
 	onDismiss        func(context.Context) error
 	sheetID          uint64
-	parentSheetID    uint64
 	initialLocalVars map[BloksVariableID]*BloksScriptLiteral
 }
 
@@ -378,7 +377,6 @@ type Browser struct {
 	currentScreenTag              string
 	currentScreenOnDismiss        func(context.Context) error
 	currentScreenSheetID          uint64
-	currentScreenParentSheetID    uint64
 	nextSheetID                   uint64
 	currentScreenInitialLocalVars map[BloksVariableID]*BloksScriptLiteral
 	screenStack                   []browserScreen
@@ -422,43 +420,23 @@ func (b *Browser) currentScreen() browserScreen {
 		afadCallback:     b.AFADCallback,
 		onDismiss:        b.currentScreenOnDismiss,
 		sheetID:          b.currentScreenSheetID,
-		parentSheetID:    b.currentScreenParentSheetID,
 		initialLocalVars: b.currentScreenInitialLocalVars,
 	}
 }
 
-func (b *Browser) screenSheetInfo(caller *Interpreter) (sheetID, parentSheetID uint64, found bool) {
+func (b *Browser) screenSheetID(caller *Interpreter) (uint64, bool) {
 	if caller == nil {
-		return b.currentScreenSheetID, b.currentScreenParentSheetID, b.CurrentPage != nil
+		return b.currentScreenSheetID, b.CurrentPage != nil
 	}
 	if b.CurrentPage.GetInterpreter() == caller {
-		return b.currentScreenSheetID, b.currentScreenParentSheetID, true
+		return b.currentScreenSheetID, true
 	}
 	for i := len(b.screenStack) - 1; i >= 0; i-- {
 		if b.screenStack[i].page.GetInterpreter() == caller {
-			return b.screenStack[i].sheetID, b.screenStack[i].parentSheetID, true
+			return b.screenStack[i].sheetID, true
 		}
 	}
-	return 0, 0, false
-}
-
-func (b *Browser) resolveCloseSheetID(caller *Interpreter) uint64 {
-	if caller == nil {
-		return b.currentScreenSheetID
-	}
-	callerSheetID, _, found := b.screenSheetInfo(caller)
-	if !found {
-		return 0
-	}
-	if b.currentScreenSheetID > 0 && b.currentScreenParentSheetID == callerSheetID {
-		return b.currentScreenSheetID
-	}
-	for i := len(b.screenStack) - 1; i >= 0; i-- {
-		if b.screenStack[i].sheetID > 0 && b.screenStack[i].parentSheetID == callerSheetID {
-			return b.screenStack[i].sheetID
-		}
-	}
-	return callerSheetID
+	return 0, false
 }
 
 func (b *Browser) previousScreen() browserScreen {
@@ -483,7 +461,6 @@ func (b *Browser) setScreen(screen browserScreen) {
 	b.currentScreenTag = screen.tag
 	b.currentScreenOnDismiss = screen.onDismiss
 	b.currentScreenSheetID = screen.sheetID
-	b.currentScreenParentSheetID = screen.parentSheetID
 	b.currentScreenInitialLocalVars = screen.initialLocalVars
 	b.AuthCodeEntryChosen = false
 	b.AFADInterval = screen.afadInterval
@@ -498,7 +475,7 @@ func (b *Browser) pushScreen(
 	afadInterval time.Duration,
 	afadCallback func(context.Context) error,
 	onDismiss func(context.Context) error,
-	sheetID, parentSheetID uint64,
+	sheetID uint64,
 ) {
 	if b.CurrentPage != nil && b.State != StateInitialMessenger && b.State != StateUnknown &&
 		!(b.State == StateInitialInstagram && state == StateEmailPasswordPage) {
@@ -521,7 +498,6 @@ func (b *Browser) pushScreen(
 		afadCallback:     afadCallback,
 		onDismiss:        onDismiss,
 		sheetID:          sheetID,
-		parentSheetID:    parentSheetID,
 		initialLocalVars: initialLocalVars,
 	})
 	b.PageTransitionCount++
@@ -683,13 +659,18 @@ func (b *Browser) openScreen(
 		(hasVisibleIncorrectPasswordText(ctx, page) ||
 			(b.State == StateMFALandingPage && hasVisibleIncorrectPasswordText(ctx, b.CurrentPage)))
 
-	sheetID, parentSheetID, _ := b.screenSheetInfo(caller)
+	var sheetID uint64
 	if cds {
-		parentSheetID = sheetID
 		b.nextSheetID++
 		sheetID = b.nextSheetID
+	} else {
+		var found bool
+		sheetID, found = b.screenSheetID(caller)
+		if !found {
+			sheetID = b.currentScreenSheetID
+		}
 	}
-	b.pushScreen(page, newState, name, tag, setupTimer.interval, setupTimer.callback, onDismiss, sheetID, parentSheetID)
+	b.pushScreen(page, newState, name, tag, setupTimer.interval, setupTimer.callback, onDismiss, sheetID)
 	b.pendingIncorrectPassword = incorrectPassword
 	return nil
 }
@@ -1368,12 +1349,47 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			if b.State == StateDialog || b.State == StateSuccess {
 				return nil
 			}
-			targetSheetID := b.resolveCloseSheetID(caller)
-			if targetSheetID == 0 {
+			targetSheetID, found := b.screenSheetID(caller)
+			if !found {
 				return nil
 			}
+			if ctx.Value(interpCtxOrigin) == nil {
+				origin := caller
+				if origin == nil {
+					origin = b.CurrentPage.GetInterpreter()
+				}
+				if origin != nil {
+					ctx = context.WithValue(ctx, interpCtxOrigin, origin)
+				}
+			}
 			var dismissCallbacks []func(context.Context) error
-			if b.currentScreenSheetID == targetSheetID {
+			if targetSheetID == 0 {
+				if caller != nil && b.CurrentPage.GetInterpreter() != caller {
+					return nil
+				}
+				if len(b.screenStack) > 0 {
+					prev := b.previousScreen()
+					if prev.page == nil || prev.state == StateUnknown {
+						return nil
+					}
+					if b.currentScreenOnDismiss != nil {
+						dismissCallbacks = append(dismissCallbacks, b.currentScreenOnDismiss)
+						b.currentScreenOnDismiss = nil
+					}
+					leftMFAPicker := b.State == StateChooseMFAPage || b.mfaPickerTransition != nil
+					b.saveMFAPickerTransition()
+					prev.state = b.resolveRestoredLandingState(prev, leftMFAPicker)
+					zerolog.Ctx(ctx).Debug().
+						Str("state", string(b.State)).
+						Str("new_state", string(prev.state)).
+						Msg("Closing native Bloks screen")
+					b.popScreen(prev.state)
+					b.pendingIncorrectPassword = false
+				} else if b.currentScreenOnDismiss != nil {
+					dismissCallbacks = append(dismissCallbacks, b.currentScreenOnDismiss)
+					b.currentScreenOnDismiss = nil
+				}
+			} else if b.currentScreenSheetID == targetSheetID {
 				keepIdx := -1
 				for i := len(b.screenStack) - 1; i >= 0; i-- {
 					if b.screenStack[i].sheetID != targetSheetID {
@@ -1421,13 +1437,9 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 					for i := len(b.screenStack) - 1; i >= 0; i-- {
 						if b.screenStack[i].sheetID == targetSheetID && b.screenStack[i].onDismiss != nil {
 							dismissCallbacks = append(dismissCallbacks, b.screenStack[i].onDismiss)
+							b.screenStack[i].onDismiss = nil
 						}
 					}
-					b.screenStack = slices.DeleteFunc(b.screenStack, func(s browserScreen) bool {
-						return s.sheetID == targetSheetID
-					})
-					b.currentScreenSheetID = 0
-					b.currentScreenParentSheetID = 0
 				}
 			} else {
 				var closedState BrowserState
@@ -1555,7 +1567,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			return nil
 		},
 		PopScreen: func(ctx context.Context, style string) error {
-			if b.State == StateSuccess {
+			if b.State == StateDialog || b.State == StateSuccess {
 				return nil
 			}
 			prev := b.previousScreen()
@@ -1580,7 +1592,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			return nil
 		},
 		UnwindToScreen: func(ctx context.Context, tag string) error {
-			if b.State == StateSuccess {
+			if b.State == StateDialog || b.State == StateSuccess {
 				return nil
 			}
 			if tag == "" {

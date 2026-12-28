@@ -337,6 +337,10 @@ func newInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 			br.OpenScreen = origOpen
 		}()
 	}
+	initCtx := ctx
+	if into == nil {
+		initCtx = context.WithValue(ctx, interpCtxOrigin, interp)
+	}
 	for _, item := range p.Variables {
 		// We already handled the static variables
 		if item.Info.InitialScript == nil {
@@ -345,7 +349,7 @@ func newInterpreter(ctx context.Context, b *BloksBundle, br *InterpBridge, old *
 		// Technically we shouldn't do this evaluation until after we
 		// know if the value will be used or not, but as of yet I have
 		// not seen a case where it matters.
-		value, err := interp.Evaluate(ctx, &item.Info.InitialScript.AST)
+		value, err := interp.Evaluate(initCtx, &item.Info.InitialScript.AST)
 		if err != nil {
 			return nil, fmt.Errorf("var %s: %w", item.ID, err)
 		}
@@ -390,8 +394,16 @@ type BloksBundleRef struct {
 type interpCtx string
 
 const (
-	interpCtxArgs interpCtx = "args"
+	interpCtxArgs   interpCtx = "args"
+	interpCtxOrigin interpCtx = "origin"
 )
+
+func closeScreenCaller(ctx context.Context, fallback *Interpreter) *Interpreter {
+	if origin, ok := ctx.Value(interpCtxOrigin).(*Interpreter); ok && origin != nil {
+		return origin
+	}
+	return fallback
+}
 
 func (i *Interpreter) evaluateSecureNonceArgs(ctx context.Context, call *BloksScriptFuncall, count int) ([]string, error) {
 	args := make([]string, count)
@@ -865,6 +877,9 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 	}
 	if lit, ok := form.Content.(*BloksScriptLiteral); ok {
 		return lit, nil
+	}
+	if ctx.Value(interpCtxOrigin) == nil {
+		ctx = context.WithValue(ctx, interpCtxOrigin, i)
 	}
 	ambientArgs, ok := ctx.Value(interpCtxArgs).([]*BloksScriptLiteral)
 	if !ok {
@@ -2162,12 +2177,12 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 				}
 			}
 		}
-		if err := i.Bridge.CloseScreen(ctx, i, onComplete); err != nil {
+		if err := i.Bridge.CloseScreen(ctx, closeScreenCaller(ctx, i), onComplete); err != nil {
 			return nil, err
 		}
 		return BloksNothing, nil
 	case "bk.action.cds.DismissCdsBottomSheet":
-		if err := i.Bridge.CloseScreen(ctx, i, nil); err != nil {
+		if err := i.Bridge.CloseScreen(ctx, closeScreenCaller(ctx, i), nil); err != nil {
 			return nil, err
 		}
 		return BloksNothing, nil
