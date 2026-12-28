@@ -20,7 +20,6 @@ const (
 	mailboxResnapshotMinInterval    = 30 * time.Second
 	mailboxResnapshotInitialBackoff = time.Minute
 	mailboxResnapshotMaxBackoff     = 15 * time.Minute
-	mailboxResnapshotMaxQuietDelay  = 5 * time.Minute
 	mailboxResubscribeEchoWindow    = 5 * time.Second
 )
 
@@ -40,7 +39,6 @@ type mailboxResnapshotState struct {
 	echoSeq      int64
 	echoUntil    time.Time
 	echoQuiet    bool
-	quietStreak  int
 }
 
 func (st *mailboxResnapshotState) clearLocked() {
@@ -155,12 +153,6 @@ func (st *mailboxResnapshotState) commitActivity(changed map[int64]int64) {
 	}
 }
 
-func (st *mailboxResnapshotState) resetQuietStreak() {
-	st.Lock()
-	defer st.Unlock()
-	st.quietStreak = 0
-}
-
 func (st *mailboxResnapshotState) dumpActivity() map[int64]int64 {
 	st.Lock()
 	defer st.Unlock()
@@ -239,15 +231,6 @@ func (st *mailboxResnapshotState) isEcho(tbl *table.LSTable) bool {
 		return false
 	}
 	return mailboxSeqID(tbl, block) == echoSeq
-}
-
-func isMailboxTransaction(tbl *table.LSTable) bool {
-	for _, block := range tbl.GetLSExecuteFirstBlockForSyncTransactionV4() {
-		if block.DatabaseID == 1 {
-			return true
-		}
-	}
-	return false
 }
 
 func isSequenceOnlyMailboxTransaction(tbl *table.LSTable) bool {
@@ -347,9 +330,6 @@ func (c *Client) armMailboxResnapshotLocked() {
 		return
 	}
 	interval := max(mailboxResnapshotMinInterval, c.mailboxResnapshot.backoff)
-	if streak := c.mailboxResnapshot.quietStreak; streak >= 3 {
-		interval = max(interval, min(mailboxResnapshotMinInterval<<min(streak-1, 4), mailboxResnapshotMaxQuietDelay))
-	}
 	delay := max(mailboxResnapshotDelay, interval-time.Since(c.mailboxResnapshot.last))
 	c.mailboxResnapshot.timerGen++
 	gen := c.mailboxResnapshot.timerGen
@@ -377,7 +357,7 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.cancelRun = cancelRun
 	c.mailboxResnapshot.Unlock()
 
-	var snapshotOK, snapshotQuiet bool
+	var snapshotOK bool
 	err := c.syncManager.ResyncDatabase(runCtx, ctx, 1, socket.MailBox, func(tbl *table.LSTable, cursor string, seq int64) error {
 		changed := c.mailboxResnapshot.changedActivity(tbl.LSDeleteThenInsertThread)
 		changedKeys := make([]int64, 0, len(changed))
@@ -404,7 +384,6 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 			c.mailboxResnapshot.expectEcho(cursor, seq, len(changed) == 0)
 		}
 		snapshotOK = true
-		snapshotQuiet = len(changed) == 0
 		return nil
 	})
 
@@ -429,11 +408,6 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.last = time.Now()
 	if snapshotOK {
 		c.mailboxResnapshot.backoff = 0
-		if snapshotQuiet {
-			c.mailboxResnapshot.quietStreak++
-		} else {
-			c.mailboxResnapshot.quietStreak = 0
-		}
 	} else if rateLimited {
 		c.mailboxResnapshot.backoff = min(max(c.mailboxResnapshot.backoff*2, mailboxResnapshotInitialBackoff), mailboxResnapshotMaxBackoff)
 		if sameSession {
