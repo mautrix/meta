@@ -33,6 +33,7 @@ const (
 var (
 	errOpenIgnitionStreamClosed = errors.New("open ignition stream closed")
 	errOpenIgnitionResnapshot   = errors.New("open ignition requested resnapshot")
+	errOpenIgnitionStale        = errors.New("open ignition stream went stale")
 	errOpenIgnitionRealign      = errors.New("open ignition realigned to the mailbox")
 )
 
@@ -43,8 +44,11 @@ type openIgnitionState struct {
 	fatalError func(error)
 	realign    chan int64
 	subscribed bool
+	fallback   bool
 	requests   int64
 	snapshotAt time.Time
+	staleTimer *time.Timer
+	staleGen   uint64
 	seqID      atomic.Int64
 }
 
@@ -56,6 +60,10 @@ func (st *openIgnitionState) claim(ctx context.Context) chan int64 {
 	}
 	st.claimedCtx = ctx
 	st.activeCtx = ctx
+	st.fatalError = nil
+	st.subscribed = false
+	st.fallback = false
+	st.stopStaleTimerLocked()
 	st.requests = 0
 	st.realign = make(chan int64, 1)
 	return st.realign
@@ -68,13 +76,57 @@ func (st *openIgnitionState) release(ctx context.Context) {
 		st.activeCtx = nil
 		st.fatalError = nil
 		st.subscribed = false
+		st.stopStaleTimerLocked()
+		if ctx.Err() != nil {
+			st.fallback = false
+		}
 	}
 }
 
-func (st *openIgnitionState) active() bool {
+func (st *openIgnitionState) inFallback() bool {
 	st.lock.Lock()
 	defer st.lock.Unlock()
-	return st.activeCtx != nil && st.activeCtx.Err() == nil
+	return st.fallback
+}
+
+func (st *openIgnitionState) markFallback(ctx context.Context) {
+	st.lock.Lock()
+	defer st.lock.Unlock()
+	if st.activeCtx == ctx {
+		st.fallback = true
+	}
+}
+
+func (st *openIgnitionState) armStaleTimerLocked() {
+	st.stopStaleTimerLocked()
+	if st.fatalError == nil {
+		return
+	}
+	delay := max(openIgnitionStaleAfter-time.Since(st.snapshotAt), openIgnitionMinRestartDelay)
+	gen := st.staleGen
+	fatalError := st.fatalError
+	st.staleTimer = time.AfterFunc(delay, func() {
+		st.lock.Lock()
+		if st.staleGen != gen || st.fatalError == nil {
+			st.lock.Unlock()
+			return
+		}
+		if time.Since(st.snapshotAt) < openIgnitionStaleAfter {
+			st.armStaleTimerLocked()
+			st.lock.Unlock()
+			return
+		}
+		st.lock.Unlock()
+		fatalError(errOpenIgnitionStale)
+	})
+}
+
+func (st *openIgnitionState) stopStaleTimerLocked() {
+	if st.staleTimer != nil {
+		st.staleTimer.Stop()
+		st.staleTimer = nil
+	}
+	st.staleGen++
 }
 
 func (st *openIgnitionState) live() bool {
@@ -114,17 +166,21 @@ func (c *Client) openIgnitionEnabled() bool {
 		bct.WmiIgnitionDeviceID.OpenDeviceID != "" && bct.ServerAppID.AppID != ""
 }
 
-func (c *Client) runOpenIgnition(ctx context.Context) {
+func (c *Client) openIgnitionHandlesMailbox() bool {
+	return c.openIgnitionEnabled() && !c.openIgnition.inFallback()
+}
+
+func (c *Client) runOpenIgnition(sessionCtx context.Context) {
 	if !c.openIgnitionEnabled() {
 		return
 	}
-	realign := c.openIgnition.claim(ctx)
+	realign := c.openIgnition.claim(sessionCtx)
 	if realign == nil {
 		return
 	}
-	defer c.openIgnition.release(ctx)
+	defer c.openIgnition.release(sessionCtx)
 	log := c.Logger.With().Str("socket", "open_ignition").Logger()
-	ctx = log.WithContext(ctx)
+	ctx := log.WithContext(sessionCtx)
 	bct := c.configs.BrowserConfigTable
 	s := dgw.NewSocket(dgw.SocketOptions{
 		GetCookies: func() string {
@@ -157,6 +213,8 @@ func (c *Client) runOpenIgnition(ctx context.Context) {
 		seqID, err = c.fetchOpenMailboxSeqID(ctx)
 		if err != nil {
 			log.Err(err).Msg("Failed to fetch open mailbox sequence ID, not starting open ignition")
+			c.openIgnition.markFallback(sessionCtx)
+			c.scheduleMailboxResnapshot(ctx)
 			return
 		}
 	}
@@ -179,12 +237,14 @@ func (c *Client) runOpenIgnition(ctx context.Context) {
 			return
 		} else if dgw.IsUnauthorized(err) || errors.Is(err, dgw.ErrDeauthFrame) {
 			log.Warn().Err(err).Msg("Open ignition socket was deauthorized, not reconnecting")
+			c.openIgnition.markFallback(sessionCtx)
 			return
 		}
 		c.openIgnition.lock.Lock()
 		subscribed := c.openIgnition.subscribed
 		c.openIgnition.subscribed = false
 		c.openIgnition.fatalError = nil
+		c.openIgnition.stopStaleTimerLocked()
 		c.openIgnition.lock.Unlock()
 		if errors.Is(err, errOpenIgnitionStreamClosed) || errors.Is(err, dgw.ErrDial) {
 			c.openIgnition.lock.Lock()
@@ -195,12 +255,14 @@ func (c *Client) runOpenIgnition(ctx context.Context) {
 			failures = 0
 		} else if failures++; failures >= maxStarts && !errors.Is(err, errOpenIgnitionRealign) {
 			log.Warn().Err(err).Int64("failures", failures).Msg("Open ignition failed to start, falling back to mailbox resnapshots")
+			c.openIgnition.markFallback(sessionCtx)
+			c.scheduleMailboxResnapshot(ctx)
 			return
 		}
 		delay := max(openIgnitionMinRestartDelay, webExponentialBackoff(failures))
 		if errors.Is(err, errOpenIgnitionRealign) || (subscribed && errors.Is(err, dgw.ErrDrainFrame)) {
 			delay = 0
-		} else if (errors.Is(err, errOpenIgnitionResnapshot) || c.openIgnitionStale()) && c.resnapshotOpenIgnition(ctx, realign) {
+		} else if (errors.Is(err, errOpenIgnitionResnapshot) || errors.Is(err, errOpenIgnitionStale) || c.openIgnitionStale()) && c.resnapshotOpenIgnition(ctx, realign) {
 			delay = 0
 		}
 		log.Warn().Err(err).Dur("reconnect_in", delay).Msg("Open ignition socket disconnected")
@@ -294,6 +356,9 @@ func (c *Client) onOpenIgnitionConnect(ctx context.Context, s *dgw.Socket, fatal
 	if err != nil {
 		return err
 	}
+	c.openIgnition.lock.Lock()
+	c.openIgnition.armStaleTimerLocked()
+	c.openIgnition.lock.Unlock()
 	zerolog.Ctx(ctx).Debug().
 		Int64("seq_id", seqID).
 		Int64("failure_count", failureCount).

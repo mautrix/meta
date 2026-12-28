@@ -70,7 +70,7 @@ func (c *Client) onSocketConnect(ctx context.Context, s *dgw.Socket, _ func(erro
 
 	if reconnect {
 		c.HandleEvent(ctx, &ReconnectedEvent{})
-		if c.configs.MessengerOpenWrite && !c.openIgnition.live() {
+		if c.configs.MessengerOpenWrite && !c.openIgnitionHandlesMailbox() {
 			c.scheduleMailboxResnapshot(ctx)
 		}
 	} else {
