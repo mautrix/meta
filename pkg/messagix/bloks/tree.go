@@ -47,7 +47,7 @@ func (bb *BloksBundle) setupInterpreterWithProps(
 	clearLocals bool,
 	props map[string]*BloksScriptLiteral,
 ) error {
-	interp, err := newInterpreter(ctx, bb, br, prev, clearLocals, props)
+	interp, err := newInterpreter(ctx, bb, br, prev, clearLocals, props, nil)
 	if err != nil {
 		return err
 	}

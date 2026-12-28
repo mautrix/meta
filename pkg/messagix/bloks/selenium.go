@@ -354,6 +354,8 @@ type browserScreen struct {
 	afadInterval     time.Duration
 	afadCallback     func(context.Context) error
 	onDismiss        func(context.Context) error
+	sheetID          uint64
+	parentSheetID    uint64
 	initialLocalVars map[BloksVariableID]*BloksScriptLiteral
 }
 
@@ -375,6 +377,9 @@ type Browser struct {
 	currentScreenName             string
 	currentScreenTag              string
 	currentScreenOnDismiss        func(context.Context) error
+	currentScreenSheetID          uint64
+	currentScreenParentSheetID    uint64
+	nextSheetID                   uint64
 	currentScreenInitialLocalVars map[BloksVariableID]*BloksScriptLiteral
 	screenStack                   []browserScreen
 	mfaPickerTransition           *mfaPickerTransition
@@ -416,8 +421,44 @@ func (b *Browser) currentScreen() browserScreen {
 		afadInterval:     b.AFADInterval,
 		afadCallback:     b.AFADCallback,
 		onDismiss:        b.currentScreenOnDismiss,
+		sheetID:          b.currentScreenSheetID,
+		parentSheetID:    b.currentScreenParentSheetID,
 		initialLocalVars: b.currentScreenInitialLocalVars,
 	}
+}
+
+func (b *Browser) screenSheetInfo(caller *Interpreter) (sheetID, parentSheetID uint64, found bool) {
+	if caller == nil {
+		return b.currentScreenSheetID, b.currentScreenParentSheetID, b.CurrentPage != nil
+	}
+	if b.CurrentPage.GetInterpreter() == caller {
+		return b.currentScreenSheetID, b.currentScreenParentSheetID, true
+	}
+	for i := len(b.screenStack) - 1; i >= 0; i-- {
+		if b.screenStack[i].page.GetInterpreter() == caller {
+			return b.screenStack[i].sheetID, b.screenStack[i].parentSheetID, true
+		}
+	}
+	return 0, 0, false
+}
+
+func (b *Browser) resolveCloseSheetID(caller *Interpreter) uint64 {
+	if caller == nil {
+		return b.currentScreenSheetID
+	}
+	callerSheetID, _, found := b.screenSheetInfo(caller)
+	if !found {
+		return 0
+	}
+	if b.currentScreenSheetID > 0 && b.currentScreenParentSheetID == callerSheetID {
+		return b.currentScreenSheetID
+	}
+	for i := len(b.screenStack) - 1; i >= 0; i-- {
+		if b.screenStack[i].sheetID > 0 && b.screenStack[i].parentSheetID == callerSheetID {
+			return b.screenStack[i].sheetID
+		}
+	}
+	return callerSheetID
 }
 
 func (b *Browser) previousScreen() browserScreen {
@@ -441,6 +482,8 @@ func (b *Browser) setScreen(screen browserScreen) {
 	b.currentScreenName = screen.name
 	b.currentScreenTag = screen.tag
 	b.currentScreenOnDismiss = screen.onDismiss
+	b.currentScreenSheetID = screen.sheetID
+	b.currentScreenParentSheetID = screen.parentSheetID
 	b.currentScreenInitialLocalVars = screen.initialLocalVars
 	b.AuthCodeEntryChosen = false
 	b.AFADInterval = screen.afadInterval
@@ -455,6 +498,7 @@ func (b *Browser) pushScreen(
 	afadInterval time.Duration,
 	afadCallback func(context.Context) error,
 	onDismiss func(context.Context) error,
+	sheetID, parentSheetID uint64,
 ) {
 	if b.CurrentPage != nil && b.State != StateInitialMessenger && b.State != StateUnknown &&
 		!(b.State == StateInitialInstagram && state == StateEmailPasswordPage) {
@@ -476,6 +520,8 @@ func (b *Browser) pushScreen(
 		afadInterval:     afadInterval,
 		afadCallback:     afadCallback,
 		onDismiss:        onDismiss,
+		sheetID:          sheetID,
+		parentSheetID:    parentSheetID,
 		initialLocalVars: initialLocalVars,
 	})
 	b.PageTransitionCount++
@@ -501,6 +547,8 @@ func (b *Browser) openScreen(
 	page *BloksBundle,
 	props map[string]*BloksScriptLiteral,
 	onDismiss func(context.Context) error,
+	cds bool,
+	caller *Interpreter,
 ) (retErr error) {
 	log := zerolog.Ctx(ctx)
 	log.Debug().Str("state", string(b.State)).Str("screen", name).Msg("Displaying new screen from Bloks")
@@ -619,7 +667,11 @@ func (b *Browser) openScreen(
 
 	setupTimer := &afadTimerState{}
 	b.setupAFADTimers = append(b.setupAFADTimers, setupTimer)
-	err := page.setupInterpreterWithProps(ctx, b.Bridge, b.CurrentPage.GetInterpreter(), true, props)
+	parent := caller
+	if parent == nil {
+		parent = b.CurrentPage.GetInterpreter()
+	}
+	err := page.setupInterpreterWithProps(ctx, b.Bridge, parent, true, props)
 	last := len(b.setupAFADTimers) - 1
 	b.setupAFADTimers[last] = nil
 	b.setupAFADTimers = b.setupAFADTimers[:last]
@@ -631,7 +683,13 @@ func (b *Browser) openScreen(
 		(hasVisibleIncorrectPasswordText(ctx, page) ||
 			(b.State == StateMFALandingPage && hasVisibleIncorrectPasswordText(ctx, b.CurrentPage)))
 
-	b.pushScreen(page, newState, name, tag, setupTimer.interval, setupTimer.callback, onDismiss)
+	sheetID, parentSheetID, _ := b.screenSheetInfo(caller)
+	if cds {
+		parentSheetID = sheetID
+		b.nextSheetID++
+		sheetID = b.nextSheetID
+	}
+	b.pushScreen(page, newState, name, tag, setupTimer.interval, setupTimer.callback, onDismiss, sheetID, parentSheetID)
 	b.pendingIncorrectPassword = incorrectPassword
 	return nil
 }
@@ -648,8 +706,8 @@ func findAutoConfDeclineButton(page *BloksBundle) *BloksTreeComponent {
 			}
 		}
 	}
-	for _, ext := range page.FindDescendants(FilterByComponent("bk.components.AccessibilityExtension")) {
-		if !strings.EqualFold(ext.GetAttribute("role"), "button") {
+	for _, ext := range page.FindDescendants(FilterByComponent("bk.components.AccessibilityExtension", "accessibilityExtension")) {
+		if role := ext.GetAttribute("role"); role != "" && !strings.EqualFold(role, "button") {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(ext.GetAttribute("label"))) {
@@ -1234,10 +1292,12 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 		DoPageRPC: func(ctx context.Context, name string, params map[string]string) (*BloksBundle, error) {
 			log := zerolog.Ctx(ctx)
 			log.Debug().Str("state", string(b.State)).Str("rpc", name).Str("rpc_type", "page").Msg("Invoking RPC from Bloks")
-			var paramsInner BloksParamsInner
-			err := json.Unmarshal([]byte(params["params"]), &paramsInner)
-			if err != nil {
-				return nil, fmt.Errorf("parsing %s params: %w", name, err)
+			paramsInner := BloksParamsInner{}
+			if rawParams := params["params"]; rawParams != "" {
+				err := json.Unmarshal([]byte(rawParams), &paramsInner)
+				if err != nil {
+					return nil, fmt.Errorf("parsing %s params: %w", name, err)
+				}
 			}
 			appDoc, err := GetBloksAppDoc(cfg.Platform)
 			if err != nil {
@@ -1249,14 +1309,16 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			}
 			return bundle, nil
 		},
-		DoActionRPC: func(ctx context.Context, name string, params map[string]string) (*BloksScriptNode, error) {
+		DoActionRPC: func(ctx context.Context, name string, params map[string]string, caller *Interpreter) (*BloksScriptNode, error) {
 			b.ActionRPCCount++
 			log := zerolog.Ctx(ctx)
 			log.Debug().Str("state", string(b.State)).Str("rpc", name).Str("rpc_type", "action").Msg("Invoking RPC from Bloks")
-			var paramsInner BloksParamsInner
-			err := json.Unmarshal([]byte(params["params"]), &paramsInner)
-			if err != nil {
-				return nil, fmt.Errorf("parsing %s params: %w", name, err)
+			paramsInner := BloksParamsInner{}
+			if rawParams := params["params"]; rawParams != "" {
+				err := json.Unmarshal([]byte(rawParams), &paramsInner)
+				if err != nil {
+					return nil, fmt.Errorf("parsing %s params: %w", name, err)
+				}
 			}
 			actionDoc, err := GetBloksActionDoc(cfg.Platform)
 			if err != nil {
@@ -1284,32 +1346,66 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			// NB: Terrible bug happens if you re-assign b.CurrentPage.Interpreter here,
 			// because the calling code still has a reference to the old interpreter and
 			// any variable updates in the callback will be lost.
-			err = b.CurrentPage.Interpreter.MergeActionBundle(ctx, bundle)
-			if err != nil {
-				return nil, fmt.Errorf("merging interpreter with new action: %w", err)
+			target := caller
+			if target == nil {
+				target = b.CurrentPage.GetInterpreter()
+			}
+			if target != nil {
+				err = target.MergeActionBundle(ctx, bundle)
+				if err != nil {
+					return nil, fmt.Errorf("merging interpreter with new action: %w", err)
+				}
 			}
 			return action, nil
 		},
-		DisplayNewScreen: func(ctx context.Context, name, tag string, page *BloksBundle) error {
-			return b.openScreen(ctx, name, tag, page, nil, nil)
+		DisplayNewScreen: func(ctx context.Context, name, tag string, page *BloksBundle, caller *Interpreter) error {
+			return b.openScreen(ctx, name, tag, page, nil, nil, false, caller)
 		},
-		OpenScreen: func(ctx context.Context, name, tag string, page *BloksBundle, props map[string]*BloksScriptLiteral, onDismiss func(context.Context) error) error {
-			return b.openScreen(ctx, name, tag, page, props, onDismiss)
+		OpenScreen: func(ctx context.Context, name, tag string, page *BloksBundle, props map[string]*BloksScriptLiteral, onDismiss func(context.Context) error, caller *Interpreter) error {
+			return b.openScreen(ctx, name, tag, page, props, onDismiss, true, caller)
 		},
-		CloseScreen: func(ctx context.Context) error {
-			if b.State == StateDialog {
+		CloseScreen: func(ctx context.Context, caller *Interpreter, onComplete func(context.Context) error) error {
+			if b.State == StateDialog || b.State == StateSuccess {
 				return nil
 			}
-			onDismiss := b.currentScreenOnDismiss
-			b.currentScreenOnDismiss = nil
-			if b.State == StateSuccess {
+			targetSheetID := b.resolveCloseSheetID(caller)
+			if targetSheetID == 0 {
 				return nil
 			}
-			if len(b.screenStack) > 0 {
-				prev := b.previousScreen()
-				if prev.page != nil && prev.state != StateUnknown {
+			var dismissCallbacks []func(context.Context) error
+			if b.currentScreenSheetID == targetSheetID {
+				keepIdx := -1
+				for i := len(b.screenStack) - 1; i >= 0; i-- {
+					if b.screenStack[i].sheetID != targetSheetID {
+						keepIdx = i
+						break
+					}
+				}
+				if keepIdx >= 0 {
+					prev := b.screenStack[keepIdx]
+					if prev.page == nil || prev.state == StateUnknown {
+						return nil
+					}
+					if b.currentScreenOnDismiss != nil {
+						dismissCallbacks = append(dismissCallbacks, b.currentScreenOnDismiss)
+						b.currentScreenOnDismiss = nil
+					}
 					leftMFAPicker := b.State == StateChooseMFAPage || b.mfaPickerTransition != nil
+					for i := len(b.screenStack) - 1; i >= 0; i-- {
+						if b.screenStack[i].sheetID == targetSheetID {
+							if b.screenStack[i].state == StateChooseMFAPage {
+								leftMFAPicker = true
+							}
+							if b.screenStack[i].onDismiss != nil {
+								dismissCallbacks = append(dismissCallbacks, b.screenStack[i].onDismiss)
+								b.screenStack[i].onDismiss = nil
+							}
+						}
+					}
 					b.saveMFAPickerTransition()
+					b.screenStack = slices.DeleteFunc(b.screenStack, func(s browserScreen) bool {
+						return s.sheetID == targetSheetID
+					})
 					prev.state = b.resolveRestoredLandingState(prev, leftMFAPicker)
 					zerolog.Ctx(ctx).Debug().
 						Str("state", string(b.State)).
@@ -1317,10 +1413,55 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 						Msg("Closing native Bloks screen")
 					b.popScreen(prev.state)
 					b.pendingIncorrectPassword = false
+				} else {
+					if b.currentScreenOnDismiss != nil {
+						dismissCallbacks = append(dismissCallbacks, b.currentScreenOnDismiss)
+						b.currentScreenOnDismiss = nil
+					}
+					for i := len(b.screenStack) - 1; i >= 0; i-- {
+						if b.screenStack[i].sheetID == targetSheetID && b.screenStack[i].onDismiss != nil {
+							dismissCallbacks = append(dismissCallbacks, b.screenStack[i].onDismiss)
+						}
+					}
+					b.screenStack = slices.DeleteFunc(b.screenStack, func(s browserScreen) bool {
+						return s.sheetID == targetSheetID
+					})
+					b.currentScreenSheetID = 0
+					b.currentScreenParentSheetID = 0
+				}
+			} else {
+				var closedState BrowserState
+				for i := len(b.screenStack) - 1; i >= 0; i-- {
+					if b.screenStack[i].sheetID == targetSheetID {
+						if closedState == StateUnknown {
+							closedState = b.screenStack[i].state
+						}
+						if b.screenStack[i].onDismiss != nil {
+							dismissCallbacks = append(dismissCallbacks, b.screenStack[i].onDismiss)
+						}
+					}
+				}
+				if closedState == StateUnknown && len(dismissCallbacks) == 0 {
+					return nil
+				}
+				b.screenStack = slices.DeleteFunc(b.screenStack, func(s browserScreen) bool {
+					return s.sheetID == targetSheetID
+				})
+				zerolog.Ctx(ctx).Debug().
+					Str("state", string(b.State)).
+					Str("closed_state", string(closedState)).
+					Msg("Closing background native Bloks screen")
+			}
+			for _, cb := range dismissCallbacks {
+				if b.State == StateSuccess || b.State == StateDialog {
+					break
+				}
+				if err := cb(ctx); err != nil {
+					return err
 				}
 			}
-			if onDismiss != nil {
-				return onDismiss(ctx)
+			if onComplete != nil && b.State != StateSuccess && b.State != StateDialog {
+				return onComplete(ctx)
 			}
 			return nil
 		},
@@ -1414,10 +1555,15 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			return nil
 		},
 		PopScreen: func(ctx context.Context, style string) error {
+			if b.State == StateSuccess {
+				return nil
+			}
 			prev := b.previousScreen()
 			if prev.page == nil || prev.state == StateUnknown {
 				return fmt.Errorf("can't pop screen without page history")
 			}
+			onDismiss := b.currentScreenOnDismiss
+			b.currentScreenOnDismiss = nil
 			leftMFAPicker := b.State == StateChooseMFAPage || b.mfaPickerTransition != nil
 			b.saveMFAPickerTransition()
 			prev.state = b.resolveRestoredLandingState(prev, leftMFAPicker)
@@ -1426,16 +1572,17 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Str("style", style).
 				Str("new_state", string(prev.state)).
 				Msg("Popping native Bloks screen")
-			onDismiss := b.currentScreenOnDismiss
-			b.currentScreenOnDismiss = nil
 			b.popScreen(prev.state)
 			b.pendingIncorrectPassword = false
-			if onDismiss != nil && b.State != StateSuccess {
+			if onDismiss != nil {
 				return onDismiss(ctx)
 			}
 			return nil
 		},
 		UnwindToScreen: func(ctx context.Context, tag string) error {
+			if b.State == StateSuccess {
+				return nil
+			}
 			if tag == "" {
 				return fmt.Errorf("can't unwind to screen with empty tag")
 			}
@@ -1453,6 +1600,17 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			if idx < 0 {
 				return fmt.Errorf("can't unwind to screen %q that isn't in page history", tag)
 			}
+			var dismissCallbacks []func(context.Context) error
+			if b.currentScreenOnDismiss != nil {
+				dismissCallbacks = append(dismissCallbacks, b.currentScreenOnDismiss)
+				b.currentScreenOnDismiss = nil
+			}
+			for i := len(b.screenStack) - 1; i > idx; i-- {
+				if b.screenStack[i].onDismiss != nil {
+					dismissCallbacks = append(dismissCallbacks, b.screenStack[i].onDismiss)
+					b.screenStack[i].onDismiss = nil
+				}
+			}
 			leftMFAPicker := b.State == StateChooseMFAPage || b.mfaPickerTransition != nil ||
 				slices.ContainsFunc(b.screenStack[idx+1:], func(screen browserScreen) bool {
 					return screen.state == StateChooseMFAPage
@@ -1465,22 +1623,12 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Str("tag", tag).
 				Str("new_state", string(target.state)).
 				Msg("Unwinding to native Bloks screen")
-			var dismissCallbacks []func(context.Context) error
-			if b.currentScreenOnDismiss != nil {
-				dismissCallbacks = append(dismissCallbacks, b.currentScreenOnDismiss)
-				b.currentScreenOnDismiss = nil
-			}
-			for i := len(b.screenStack) - 1; i > idx; i-- {
-				if b.screenStack[i].onDismiss != nil {
-					dismissCallbacks = append(dismissCallbacks, b.screenStack[i].onDismiss)
-				}
-			}
 			clear(b.screenStack[idx:])
 			b.screenStack = b.screenStack[:idx]
 			b.setScreen(target)
 			b.pendingIncorrectPassword = false
 			for _, cb := range dismissCallbacks {
-				if b.State == StateSuccess {
+				if b.State == StateSuccess || b.State == StateDialog {
 					break
 				}
 				if err := cb(ctx); err != nil {
@@ -1795,7 +1943,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if err != nil {
 			return nil, fmt.Errorf("rpc %s: %w", rpc, err)
 		}
-		if err = b.Bridge.DisplayNewScreen(ctx, rpc, "", page); err != nil {
+		if err = b.Bridge.DisplayNewScreen(ctx, rpc, "", page, b.CurrentPage.GetInterpreter()); err != nil {
 			return nil, fmt.Errorf("displaying initial Instagram login screen: %w", err)
 		}
 
@@ -3053,7 +3201,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			}
 		}
 		if b.State == StateAutoConfOptIn {
-			if err = b.Bridge.CloseScreen(ctx); err != nil {
+			if err = b.Bridge.CloseScreen(ctx, b.CurrentPage.GetInterpreter(), nil); err != nil {
 				return nil, fmt.Errorf("dismissing Auto-Conf opt-in: %w", err)
 			}
 		}
@@ -3597,6 +3745,7 @@ func (b *Browser) continueThirdPartyOAuth(ctx context.Context, contextData strin
 		ctx,
 		"com.bloks.www.ap.two_step_verification.continue_async",
 		map[string]string{"params": string(payload)},
+		b.CurrentPage.GetInterpreter(),
 	)
 	if err != nil {
 		return err
