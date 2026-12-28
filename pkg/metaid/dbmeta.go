@@ -24,6 +24,7 @@ type MessageMetadata struct {
 	IGItemType      string `json:"ig_item_type,omitempty"`
 	ViewLimit       int    `json:"view_limit,omitzero"`
 	EditTimestamp   int64  `json:"edit_timestamp,omitempty"`
+	EditCount       int64  `json:"edit_count,omitempty"`
 	// Default direct media meta. Used for blob media, whatsapp media and old XMA media
 	DirectMediaMeta json.RawMessage `json:"direct_media_meta,omitempty"`
 	// New XMA direct media meta.
