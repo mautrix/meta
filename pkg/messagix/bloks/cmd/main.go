@@ -232,7 +232,7 @@ func mainE() error {
 			fmt.Printf("%s\n", string(payload))
 			return nil, nil
 		},
-		DoActionRPC: func(ctx context.Context, name string, params map[string]string) (*bloks.BloksScriptNode, error) {
+		DoActionRPC: func(ctx context.Context, name string, params map[string]string, _ *bloks.Interpreter) (*bloks.BloksScriptNode, error) {
 			fmt.Printf("%s type=action\n", name)
 			payload, err := json.Marshal(params)
 			if err != nil {
@@ -320,7 +320,7 @@ func mainE() error {
 	if *doAction {
 		gotNewScreen := false
 		if *doPageFromAction {
-			interp.Bridge.DisplayNewScreen = func(ctx context.Context, name, tag string, newBundle *bloks.BloksBundle) error {
+			interp.Bridge.DisplayNewScreen = func(ctx context.Context, name, tag string, newBundle *bloks.BloksBundle, _ *bloks.Interpreter) error {
 				bundle = newBundle
 				interp, err = bloks.NewInterpreter(ctx, bundle, &bridge, interp, true)
 				if err != nil {

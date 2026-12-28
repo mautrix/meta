@@ -208,7 +208,7 @@ func mainE() error {
 	}
 
 	if *flagDoAction {
-		b.Bridge.DoActionRPC(ctx, "initial_action", nil)
+		b.Bridge.DoActionRPC(ctx, "initial_action", nil, b.CurrentPage.GetInterpreter())
 	}
 
 	doneSomething := false
