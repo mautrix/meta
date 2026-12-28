@@ -858,3 +858,15 @@ type LSMarkJoinedCommunityThreadsStale struct {
 
 	Unrecognized map[int]any `json:",omitempty"`
 }
+
+type LSUpdateThreadActivityStatus struct {
+	ThreadKey               int64  `index:"0" json:",omitempty"`
+	LastActivityTimestampMs int64  `index:"1" json:",omitempty"`
+	Snippet                 string `index:"2" json:",omitempty"`
+
+	Unrecognized map[int]any `json:",omitempty"`
+}
+
+func (ls *LSUpdateThreadActivityStatus) GetThreadKey() int64 {
+	return ls.ThreadKey
+}

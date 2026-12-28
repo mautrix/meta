@@ -70,6 +70,7 @@ type LSTable struct {
 	LSUpdateCommunityThreadStaleState                []*LSUpdateCommunityThreadStaleState                `json:",omitempty"`
 	LSVerifyAndUpsertThreadQueueSequenceID           []*LSVerifyAndUpsertThreadQueueSequenceID           `json:",omitempty"`
 	LSMarkJoinedCommunityThreadsStale                []*LSMarkJoinedCommunityThreadsStale                `json:",omitempty"`
+	LSUpdateThreadActivityStatus                     []*LSUpdateThreadActivityStatus                     `json:",omitempty"`
 	LSUpdatePublicChannelMemberBlockStatus           []*LSUpdatePublicChannelMemberBlockStatus           `json:",omitempty"`
 	LSUpdateThreadSnippetFromLastMessage             []*LSUpdateThreadSnippetFromLastMessage             `json:",omitempty"`
 	LSUpdateForRollCallMessageDeleted                []*LSUpdateForRollCallMessageDeleted                `json:",omitempty"`
@@ -288,6 +289,7 @@ var SPTable = map[string]string{
 	"updateCommunityThreadStaleState":                "LSUpdateCommunityThreadStaleState",
 	"verifyAndUpsertThreadQueueSequenceID":           "LSVerifyAndUpsertThreadQueueSequenceID",
 	"markJoinedCommunityThreadsStale":                "LSMarkJoinedCommunityThreadsStale",
+	"updateThreadActivityStatus":                     "LSUpdateThreadActivityStatus",
 	"updatePublicChannelMemberBlockStatus":           "LSUpdatePublicChannelMemberBlockStatus",
 	"deleteThenInsertContact":                        "LSDeleteThenInsertContact",
 	"updateTypingIndicator":                          "LSUpdateTypingIndicator",
