@@ -112,15 +112,19 @@ func classifyHost(host string) string {
 }
 
 func newHTTPStatusError(req *http.Request, resp *http.Response) HTTPStatusError {
+	finalURL := req.URL
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL
+	}
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
-	hostKind := classifyHost(req.URL.Hostname())
+	hostKind := classifyHost(finalURL.Hostname())
 	err := HTTPStatusError{
 		StatusCode:  resp.StatusCode,
 		HostKind:    hostKind,
-		SafeImage:   hostKind != "other" && strings.HasPrefix(req.URL.Path, "/safe_image.php"),
+		SafeImage:   hostKind != "other" && strings.HasPrefix(finalURL.Path, "/safe_image.php"),
 		ContentType: ct,
 	}
-	if oe := ParseExpiryFromURL(req.URL.String()); !oe.IsZero() {
+	if oe := ParseExpiryFromURL(finalURL.String()); !oe.IsZero() {
 		err.HasOE = true
 		err.OEExpired = time.Now().After(oe)
 	}
