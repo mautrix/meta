@@ -2,6 +2,7 @@ package responses
 
 import (
 	"encoding/json"
+	"net/url"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
@@ -178,22 +179,40 @@ type ImageVersions2 struct {
 	ScrubberSpritesheetInfoCandidates ScrubberSpritesheetInfoCandidates `json:"scrubber_spritesheet_info_candidates,omitempty"`
 }
 
-func BestURL(videos []VideoVersions, images ImageVersions2) (url string, width, height int, fallbackURL string) {
+func IsValidHTTPURL(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != ""
+}
+
+func BestURL(videos []VideoVersions, images ImageVersions2) (mediaURL string, width, height int, fallbackURL string) {
 	var fallback *MediaFallback
-	for _, ver := range videos {
-		if ver.URL != "" && (url == "" || ver.Width*ver.Height > width*height) {
-			url, width, height, fallback = ver.URL, ver.Width, ver.Height, ver.Fallback
+	var bestFallback string
+	var fbW, fbH int
+	if len(videos) > 0 {
+		for _, ver := range videos {
+			area := ver.Width * ver.Height
+			if IsValidHTTPURL(ver.URL) && (mediaURL == "" || area > width*height) {
+				mediaURL, width, height, fallback = ver.URL, ver.Width, ver.Height, ver.Fallback
+			}
+			if ver.Fallback != nil && IsValidHTTPURL(ver.Fallback.URL) && (bestFallback == "" || area > fbW*fbH) {
+				bestFallback, fbW, fbH = ver.Fallback.URL, ver.Width, ver.Height
+			}
 		}
-	}
-	if url == "" {
+	} else {
 		for _, ver := range images.Candidates {
-			if ver.URL != "" && (url == "" || ver.Width*ver.Height > width*height) {
-				url, width, height, fallback = ver.URL, ver.Width, ver.Height, ver.Fallback
+			area := ver.Width * ver.Height
+			if IsValidHTTPURL(ver.URL) && (mediaURL == "" || area > width*height) {
+				mediaURL, width, height, fallback = ver.URL, ver.Width, ver.Height, ver.Fallback
+			}
+			if ver.Fallback != nil && IsValidHTTPURL(ver.Fallback.URL) && (bestFallback == "" || area > fbW*fbH) {
+				bestFallback, fbW, fbH = ver.Fallback.URL, ver.Width, ver.Height
 			}
 		}
 	}
-	if fallback != nil {
+	if fallback != nil && IsValidHTTPURL(fallback.URL) {
 		fallbackURL = fallback.URL
+	} else if mediaURL == "" && bestFallback != "" {
+		fallbackURL, width, height = bestFallback, fbW, fbH
 	}
 	return
 }

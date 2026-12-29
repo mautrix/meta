@@ -17,7 +17,6 @@
 package igconv
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -48,14 +47,26 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
+func firstValidXMAPreviewImage(imgs ...*slidetypes.XMAPreviewImage) (*slidetypes.XMAPreviewImage, string) {
+	for _, img := range imgs {
+		if img == nil {
+			continue
+		}
+		if imgURL := mediadl.FirstValidHTTPURL(img.URL, img.FallbackURL); imgURL != "" {
+			return img, imgURL
+		}
+	}
+	return nil, ""
+}
+
 func (mc *MessageConverter) wrapXMAPreviewImage(ctx context.Context, xma *slidetypes.XMAContent) *bridgev2.ConvertedMessagePart {
-	part := cmp.Or(xma.PreviewImage, xma.XMAPreviewImage)
-	if part == nil || part.URL == "" {
+	part, imgURL := firstValidXMAPreviewImage(xma.PreviewImage, xma.XMAPreviewImage)
+	if part == nil {
 		return nil
 	}
 	return mc.wrapMedia(ctx, "xma preview image", 0, mediadl.ReuploadParams{
 		AttachmentType: table.AttachmentTypeImage,
-		URL:            part.URL,
+		URL:            imgURL,
 		PreviewWidth:   part.Width,
 		PreviewHeight:  part.Height,
 	})
@@ -474,26 +485,26 @@ func (mc *MessageConverter) wrapXMAItem(
 	baseDirectMediaMeta json.RawMessage,
 	refreshMeta *mediadl.MediaRefreshMeta,
 ) (*bridgev2.ConvertedMessagePart, string, error) {
-	var width, height int
-	var bestURL string
-	attachmentType := table.AttachmentTypeVideo
-	for _, video := range targetItem.VideoVersions {
-		if video.Width*video.Height > width*height {
-			bestURL = video.URL
-			width = video.Width
-			height = video.Height
+	bestURL, width, height, fallbackURL := responses.BestURL(targetItem.VideoVersions, targetItem.ImageVersions2)
+	attachmentType := table.AttachmentTypeImage
+	if len(targetItem.VideoVersions) > 0 {
+		attachmentType = table.AttachmentTypeVideo
+		if bestURL != "" {
+			LogVideoAudioInfo(ctx, targetItem, bestURL)
 		}
 	}
-	if bestURL != "" {
-		LogVideoAudioInfo(ctx, targetItem, bestURL)
-	} else {
-		attachmentType = table.AttachmentTypeImage
-		for _, image := range targetItem.ImageVersions2.Candidates {
-			if image.Width*image.Height > width*height {
-				bestURL = image.URL
-				width = image.Width
-				height = image.Height
+	if bestURL == "" && fallbackURL != "" {
+		if !mc.DirectMedia {
+			if cli, ok := ctx.Value(mediadl.ContextKeyIGClient).(*instameow.Client); ok && cli != nil && cli.HasNativeSession() {
+				if resolved, err := cli.FetchMediaFallback(ctx, fallbackURL); err != nil {
+					zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch XMA media through its fallback URL")
+				} else if mediadl.IsValidHTTPURL(resolved) {
+					bestURL = resolved
+				}
 			}
+		}
+		if refreshMeta != nil {
+			refreshMeta.FallbackURL = fallbackURL
 		}
 	}
 	part, err := mediadl.ReuploadFileToMatrix(ctx, mediadl.ReuploadParams{

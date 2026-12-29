@@ -35,6 +35,7 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
@@ -516,9 +517,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 	case "reaction":
 		return &slidetypes.MessageContentText{TextBody: item.Reaction}
 	case "placeholder", "expired_placeholder":
-		if ph := cmp.Or(item.Placeholder, item.ExpiredPlaceholder); ph != nil {
-			return ph.toSlide()
-		}
+		return cmp.Or(item.Placeholder, item.ExpiredPlaceholder, &Placeholder{}).toSlide()
 	case "profile":
 		if item.Profile != nil && item.Profile.Username != "" {
 			return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
@@ -565,8 +564,8 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 		}
 		if xma != nil {
 			return &slidetypes.MessageContentXMA{XMA: xma.toSlide(item), XMATextBody: item.Text}
-		} else if item.Placeholder != nil {
-			return item.Placeholder.toSlide()
+		} else if ph := cmp.Or(item.Placeholder, item.ExpiredPlaceholder); ph != nil {
+			return ph.toSlide()
 		}
 	}
 	return nil
@@ -574,6 +573,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 
 func (ph *Placeholder) toSlide() *slidetypes.MessageContentXMA {
 	return &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{
+		Typename:        "PlaceholderXMA",
 		TitleText:       ph.Title,
 		CaptionBodyText: ph.Message,
 	}}
@@ -602,17 +602,43 @@ func (item *Item) sharedMedia() *Media {
 	return cmp.Or(item.Media, item.MediaShare)
 }
 
+func (media *Media) firstRawURL() (string, int, int) {
+	for _, ver := range media.VideoVersions {
+		if ver.URL != "" {
+			return ver.URL, ver.Width, ver.Height
+		}
+	}
+	if media.MediaType != 2 {
+		for _, ver := range media.ImageVersions2.Candidates {
+			if ver.URL != "" {
+				return ver.URL, ver.Width, ver.Height
+			}
+		}
+	}
+	return "", 0, 0
+}
+
 func (media *Media) attachment() *slidetypes.Attachment {
 	if media == nil {
 		return nil
 	}
-	url, width, height, fallbackURL := responses.BestURL(media.VideoVersions, media.ImageVersions2)
-	if url == "" {
+	fbid := mediaFBID(media.ID)
+	var attURL, fallbackURL string
+	var width, height int
+	if media.MediaType == 2 {
+		attURL, width, height, fallbackURL = responses.BestURL(media.VideoVersions, responses.ImageVersions2{})
+	} else {
+		attURL, width, height, fallbackURL = responses.BestURL(media.VideoVersions, media.ImageVersions2)
+	}
+	if attURL == "" && fallbackURL == "" && fbid != "" {
+		attURL, width, height = media.firstRawURL()
+	}
+	if attURL == "" && fallbackURL == "" {
 		return nil
 	}
 	return &slidetypes.Attachment{
-		AttachmentFBID:   mediaFBID(media.ID),
-		AttachmentCDNURL: url,
+		AttachmentFBID:   fbid,
+		AttachmentCDNURL: attURL,
 		PreviewWidth:     width,
 		PreviewHeight:    height,
 		IGFallbackURL:    fallbackURL,
@@ -671,19 +697,21 @@ func (item *Item) UnmarshalJSON(data []byte) error {
 func (xma *XMA) attachment() *slidetypes.Attachment {
 	if xma == nil {
 		return nil
-	} else if info := xma.PlayableURLInfo; info != nil && info.URL != "" {
+	} else if info := xma.PlayableURLInfo; info != nil && responses.IsValidHTTPURL(info.URL) {
 		return &slidetypes.Attachment{AttachmentCDNURL: info.URL, PreviewWidth: info.Width, PreviewHeight: info.Height}
-	} else if url, width, height, _ := responses.BestURL(nil, xma.ImageVersions2); url != "" {
-		return &slidetypes.Attachment{AttachmentCDNURL: url, PreviewWidth: width, PreviewHeight: height}
+	} else if attURL, width, height, fallbackURL := responses.BestURL(nil, xma.ImageVersions2); attURL != "" || fallbackURL != "" {
+		return &slidetypes.Attachment{AttachmentType: int(table.AttachmentTypeImage), AttachmentCDNURL: attURL, PreviewWidth: width, PreviewHeight: height, IGFallbackURL: fallbackURL}
 	} else if img := xma.previewImage(); img != nil {
-		return &slidetypes.Attachment{AttachmentCDNURL: img.URL, PreviewWidth: img.Width, PreviewHeight: img.Height}
+		return &slidetypes.Attachment{AttachmentType: int(table.AttachmentTypeImage), AttachmentCDNURL: img.URL, PreviewWidth: img.Width, PreviewHeight: img.Height}
 	}
 	return nil
 }
 
 func (xma *XMA) previewImage() *slidetypes.XMAPreviewImage {
-	if info := xma.PreviewURLInfo; info != nil && info.URL != "" {
-		return previewImage(info.URL, info.Width, info.Height)
+	if info := xma.PreviewURLInfo; info != nil {
+		if img := previewImage(info.URL, info.Width, info.Height); img != nil {
+			return img
+		}
 	}
 	return previewImage(xma.PreviewURL, xma.PreviewWidth, xma.PreviewHeight)
 }
@@ -715,9 +743,9 @@ func (xma *XMA) toSlide(item *Item) *slidetypes.XMAContent {
 	return content
 }
 
-func previewImage(url string, width, height int) *slidetypes.XMAPreviewImage {
-	if url == "" {
+func previewImage(rawURL string, width, height int) *slidetypes.XMAPreviewImage {
+	if !responses.IsValidHTTPURL(rawURL) {
 		return nil
 	}
-	return &slidetypes.XMAPreviewImage{URL: url, Width: width, Height: height}
+	return &slidetypes.XMAPreviewImage{URL: rawURL, Width: width, Height: height}
 }
