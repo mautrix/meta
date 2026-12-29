@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"image"
 	"io"
-	"mime"
 	"net/url"
 	"os"
 	"path"
@@ -73,6 +72,19 @@ func (mrm *MediaRefreshMeta) IsXMA() bool {
 	return mrm != nil && (mrm.XMATargetID != 0 || mrm.XMAShortcode != "" || mrm.StoryMediaID != "")
 }
 
+func (mrm *MediaRefreshMeta) CanRefresh() bool {
+	return mrm != nil && (mrm.AttachmentFBID != "" || IsValidHTTPURL(mrm.FallbackURL) || mrm.IsXMA())
+}
+
+func AllowsPreviewFallback(attType table.AttachmentType) bool {
+	switch attType {
+	case table.AttachmentTypeVideo, table.AttachmentTypeEphemeralVideo, table.AttachmentTypeAudio, table.AttachmentTypeFile:
+		return false
+	default:
+		return true
+	}
+}
+
 type DirectMediaMeta struct {
 	MediaRefreshMeta
 	MimeType string `json:"mime_type,omitempty"`
@@ -115,21 +127,29 @@ func ParseExpiryFromURL(urlStr string) time.Time {
 }
 
 func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2.ConvertedMessagePart, error) {
+	validURL := IsValidHTTPURL(params.URL)
 	if params.URL == "" {
-		return nil, ErrURLNotFound
+		if !params.DirectMedia || params.RefreshMeta == nil || !IsValidHTTPURL(params.RefreshMeta.FallbackURL) {
+			return nil, ErrURLNotFound
+		}
+	} else if !validURL {
+		if !params.DirectMedia || !params.RefreshMeta.CanRefresh() {
+			return nil, ErrInvalidURL
+		}
+		params.URL = ""
 	}
 	needMime := params.MimeType == ""
-	parsedURL, _ := url.Parse(params.URL)
-	if params.MimeType == "" && parsedURL != nil {
-		ext := path.Ext(parsedURL.Path)
-		if ext == ".webm" {
-			params.MimeType = "video/webm"
-		} else {
-			params.MimeType = mime.TypeByExtension(ext)
-		}
+	var parsedURL *url.URL
+	if validURL {
+		parsedURL, _ = url.Parse(params.URL)
 	}
-	if params.FileName == "" && parsedURL != nil {
-		params.FileName = path.Base(parsedURL.Path)
+	if params.MimeType == "" && validURL {
+		params.MimeType = MimeTypeFromURL(params.URL)
+	}
+	if params.FileName == "" && parsedURL != nil && parsedURL.Path != "" {
+		if base := path.Base(parsedURL.Path); base != "." && base != "/" {
+			params.FileName = base
+		}
 	}
 
 	portal := ctx.Value(ContextKeyPortal).(*bridgev2.Portal)
@@ -215,7 +235,7 @@ func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2
 		if err != nil {
 			return nil, err
 		}
-		if params.RefreshMeta != nil && params.RefreshMeta.ExpiresAt.IsZero() {
+		if validURL && params.RefreshMeta != nil && params.RefreshMeta.ExpiresAt.IsZero() {
 			params.RefreshMeta.ExpiresAt = jsontime.UM(ParseExpiryFromURL(params.URL))
 		}
 		directMediaMeta, err := json.Marshal(&DirectMediaMeta{

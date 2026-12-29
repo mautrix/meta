@@ -41,6 +41,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/igconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
@@ -120,8 +121,8 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 	log := zerolog.Ctx(ctx)
 
 	needsRefresh := !info.ExpiresAt.IsZero() && time.Now().After(info.ExpiresAt.Add(-5*time.Minute))
-	size, reader, err := mediadl.DownloadMedia(ctx, info.MimeType, info.URL, ic.MsgConv.MaxFileSize)
-	if err != nil && (errors.Is(err, mediadl.ErrForbidden) || needsRefresh) {
+	size, contentType, reader, err := mediadl.DownloadMediaWithType(ctx, info.MimeType, info.URL, ic.MsgConv.MaxFileSize)
+	if err != nil && (errors.Is(err, mediadl.ErrForbidden) || errors.Is(err, mediadl.ErrInvalidURL) || needsRefresh) {
 		allowXMARefresh := params["com.beeper.interactive_download_request"] != "false"
 		if !allowXMARefresh && info.IsXMA() {
 			return nil, ErrXMAReloadNeeded
@@ -144,12 +145,14 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 				}
 				return nil, igconv.ErrPostUnavailable
 			}
-			// Return the original error if refresh failed
-			return nil, mediadl.WrapDirectMediaError(err)
+			return nil, mediadl.WrapRefreshError(ctx, err, refreshErr)
 		}
 
+		if info.MimeType == "" {
+			info.MimeType = mediadl.MimeTypeFromURL(refreshedURL)
+		}
 		log.Debug().Str("refreshed_url", refreshedURL).Msg("Successfully refreshed media URL")
-		size, reader, err = mediadl.DownloadMedia(ctx, info.MimeType, refreshedURL, ic.MsgConv.MaxFileSize)
+		size, contentType, reader, err = mediadl.DownloadMediaWithType(ctx, info.MimeType, refreshedURL, ic.MsgConv.MaxFileSize)
 	}
 
 	if err != nil {
@@ -158,7 +161,7 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 
 	return &mediaproxy.GetMediaResponseData{
 		Reader:        reader,
-		ContentType:   info.MimeType,
+		ContentType:   cmp.Or(info.MimeType, contentType),
 		ContentLength: size,
 	}, nil
 }
@@ -172,32 +175,54 @@ func (ic *IGConnector) refreshMediaURL(
 ) (string, error) {
 	ul := ic.Bridge.GetCachedUserLoginByID(mediaInfo.UserID)
 	if ul == nil || !ul.Client.IsLoggedIn() {
-		return "", fmt.Errorf("login %s not found for refresh", mediaInfo.UserID)
+		return "", fmt.Errorf("%w: login %s not found for refresh", bridgev2.ErrNotLoggedIn, mediaInfo.UserID)
 	}
 	client := ul.Client.(*IGClient)
+
+	var fallbackErr error
+	if mediadl.IsValidHTTPURL(info.FallbackURL) && client.Client.HasNativeSession() {
+		refreshedURL, err := client.Client.FetchMediaFallback(ctx, info.FallbackURL)
+		if err == nil && mediadl.IsValidHTTPURL(refreshedURL) {
+			info.URL = refreshedURL
+			info.ExpiresAt = jsontime.UM(mediadl.ParseExpiryFromURL(refreshedURL))
+			if info.MimeType == "" {
+				info.MimeType = mediadl.MimeTypeFromURL(refreshedURL)
+			}
+			ic.saveRefreshedMedia(ctx, mediaInfo, msg, info)
+			return refreshedURL, nil
+		}
+		if err != nil {
+			fallbackErr = err
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to refresh media through its fallback URL, re-fetching messages")
+		} else {
+			zerolog.Ctx(ctx).Warn().Str("fallback_location", refreshedURL).Msg("Media fallback returned invalid URL, re-fetching messages")
+		}
+	}
 
 	// Route to appropriate refresh method based on attachment type
 	if info.IsXMA() {
 		refreshedURL, err := ic.refreshXMAMedia(ctx, client, info)
 		if err != nil {
+			if mediadl.IsTransientRefreshError(fallbackErr) && !mediadl.IsTransientRefreshError(err) && !errors.Is(err, instameow.ErrMediaNotFound) {
+				return "", fallbackErr
+			}
 			return "", err
 		}
 		info.URL = refreshedURL
+		info.ExpiresAt = jsontime.UM(mediadl.ParseExpiryFromURL(refreshedURL))
+		if info.MimeType == "" {
+			info.MimeType = mediadl.MimeTypeFromURL(refreshedURL)
+		}
 		ic.saveRefreshedMedia(ctx, mediaInfo, msg, info)
 		return refreshedURL, nil
 	} else if mediaInfo.Type == metaid.DirectMediaTypeMetaXMA {
 		return "", fmt.Errorf("can't refresh blob media for XMA type")
-	} else if info.FallbackURL != "" && client.Client.HasNativeSession() {
-		refreshedURL, err := client.Client.FetchMediaFallback(ctx, info.FallbackURL)
-		if err == nil {
-			info.URL = refreshedURL
-			info.ExpiresAt = jsontime.UM(mediadl.ParseExpiryFromURL(refreshedURL))
-			ic.saveRefreshedMedia(ctx, mediaInfo, msg, info)
-			return refreshedURL, nil
-		}
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to refresh media through its fallback URL, re-fetching messages")
 	}
-	return ic.refreshBlobMedia(ctx, client, msg, info)
+	refreshedURL, err := ic.refreshBlobMedia(ctx, client, msg, info)
+	if err != nil && mediadl.IsTransientRefreshError(fallbackErr) && !mediadl.IsTransientRefreshError(err) && !errors.Is(err, errTargetUnavailable) {
+		return "", fallbackErr
+	}
+	return refreshedURL, err
 }
 
 func (ic *IGConnector) saveRefreshedMedia(ctx context.Context, mediaInfo *metaid.MediaInfo, msg *database.Message, info *mediadl.DirectMediaMeta) {
@@ -312,6 +337,32 @@ func (ic *IGConnector) refreshBlobMedia(
 	var targetTypeName string
 	var targetAttachmentKeys []string
 	var targetXMA *slidetypes.XMAContent
+	var targetFallbackErr error
+	var targetDBErr error
+
+	resolveAtt := func(isTarget bool, attIndex int, att *slidetypes.Attachment, allowPreview bool) string {
+		if att == nil {
+			return ""
+		}
+		if u := mediadl.FirstValidHTTPURL(att.AttachmentCDNURL, att.AttachmentCDNFallbackURL); u != "" {
+			return u
+		}
+		isTargetAtt := isTarget && ((info.AttachmentFBID != "" && att.AttachmentFBID == info.AttachmentFBID) || (info.AttachmentFBID == "" && attIndex == info.PartIndex))
+		if isTargetAtt && client.Client.HasNativeSession() && mediadl.IsValidHTTPURL(att.IGFallbackURL) && att.IGFallbackURL != info.FallbackURL {
+			fbURL, err := client.Client.FetchMediaFallback(ctx, att.IGFallbackURL)
+			if err != nil {
+				targetFallbackErr = err
+				return ""
+			}
+			if mediadl.IsValidHTTPURL(fbURL) {
+				return fbURL
+			}
+		}
+		if allowPreview {
+			return mediadl.FirstValidHTTPURL(att.PreviewCDNURL, att.PreviewCDNFallbackURL)
+		}
+		return ""
+	}
 
 	// Process ALL fetched messages, updating their URLs in the database
 	for _, edge := range messages.Edges {
@@ -321,65 +372,111 @@ func (ic *IGConnector) refreshBlobMedia(
 			targetTypeName = edge.Node.Content.TypeName
 		}
 		// Build attachment URL map: AttachmentFbid -> fresh URL
-		attachmentURLs := make(map[string]string)
+		byFBID := make(map[string]string)
+		byIndex := make(map[int]string)
+		byIndexNoFBID := make(map[int]string)
+		recordURL := func(fbid string, idx int, rawURL string) {
+			if rawURL == "" {
+				return
+			}
+			byIndex[idx] = rawURL
+			if fbid != "" {
+				byFBID[fbid] = rawURL
+			} else {
+				byIndexNoFBID[idx] = rawURL
+			}
+		}
 		switch content := edge.Node.Content.Content.(type) {
 		case *slidetypes.MessageContentImage:
-			for _, att := range content.Attachments {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+			for i, att := range content.Attachments {
+				recordURL(att.AttachmentFBID, i, resolveAtt(isTarget, i, att, true))
 			}
 		case *slidetypes.MessageContentVideo:
-			for _, att := range content.Videos {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+			for i, att := range content.Videos {
+				recordURL(att.AttachmentFBID, i, resolveAtt(isTarget, i, att, false))
 			}
 		case *slidetypes.MessageContentAudio:
-			for _, att := range content.AudioAttachments {
-				attachmentURLs[att.AttachmentFBID] = att.AttachmentCDNURL
+			for i, att := range content.AudioAttachments {
+				var u string
+				if mediadl.IsValidHTTPURL(att.AttachmentCDNURL) {
+					u = att.AttachmentCDNURL
+				}
+				isTargetAtt := isTarget && ((info.AttachmentFBID != "" && att.AttachmentFBID == info.AttachmentFBID) || (info.AttachmentFBID == "" && i == info.PartIndex))
+				if u == "" && isTargetAtt && client.Client.HasNativeSession() && mediadl.IsValidHTTPURL(att.IGFallbackURL) && att.IGFallbackURL != info.FallbackURL {
+					if fbURL, err := client.Client.FetchMediaFallback(ctx, att.IGFallbackURL); err != nil {
+						targetFallbackErr = err
+					} else if mediadl.IsValidHTTPURL(fbURL) {
+						u = fbURL
+					}
+				}
+				recordURL(att.AttachmentFBID, i, u)
 			}
 		case *slidetypes.MessageContentFile:
 			if att := content.Attachment; att != nil {
-				attachmentURLs[att.AttachmentFBID] = att.AttachmentCDNURL
+				recordURL(att.AttachmentFBID, 0, resolveAtt(isTarget, 0, att, false))
 			}
 		case *slidetypes.MessageContentMultiMedia:
-			for _, att := range content.Attachments {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+			for i, att := range content.Attachments {
+				if att == nil {
+					continue
+				}
+				allowPreview := table.AttachmentType(att.AttachmentType) != table.AttachmentTypeVideo && att.DashManifest == "" && !strings.Contains(att.Typename, "Video")
+				recordURL(att.AttachmentFBID, i, resolveAtt(isTarget, i, att, allowPreview))
 			}
 		case *slidetypes.MessageContentAnimatedMedia:
 			for i, att := range content.AnimatedMedia {
-				if att.AttachmentWebpURL != "" && (att.IsSticker || att.AttachmentMP4URL == "") {
-					attachmentURLs[strconv.Itoa(i)] = att.AttachmentWebpURL
-				} else if att.AttachmentMP4URL != "" {
-					attachmentURLs[strconv.Itoa(i)] = att.AttachmentMP4URL
-				} else if att.PreviewCDNURL != "" {
-					attachmentURLs[strconv.Itoa(i)] = att.PreviewCDNURL
+				if mediadl.IsValidHTTPURL(att.AttachmentWebpURL) && (att.IsSticker || !mediadl.IsValidHTTPURL(att.AttachmentMP4URL)) {
+					recordURL("", i, att.AttachmentWebpURL)
+				} else if mediadl.IsValidHTTPURL(att.AttachmentMP4URL) {
+					recordURL("", i, att.AttachmentMP4URL)
+				} else if mediadl.IsValidHTTPURL(att.PreviewCDNURL) {
+					recordURL("", i, att.PreviewCDNURL)
 				}
 			}
 		case *slidetypes.MessageContentRavenImage:
 			if att := content.Attachment; att != nil {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+				recordURL(att.AttachmentFBID, 0, resolveAtt(isTarget, 0, att, true))
 			}
 		case *slidetypes.MessageContentRavenVideo:
 			if att := content.Attachment; att != nil {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+				recordURL(att.AttachmentFBID, 0, resolveAtt(isTarget, 0, att, false))
 			}
 		case *slidetypes.MessageContentSticker:
-			attachmentURLs["0"] = content.PreviewURL
+			if mediadl.IsValidHTTPURL(content.PreviewURL) {
+				recordURL("", 0, content.PreviewURL)
+			}
 		case *slidetypes.MessageContentMusicSticker:
-			attachmentURLs["0"] = content.AudioTrack.Web30SPreviewDownloadURL
+			if mediadl.IsValidHTTPURL(content.AudioTrack.Web30SPreviewDownloadURL) {
+				recordURL("", 0, content.AudioTrack.Web30SPreviewDownloadURL)
+			}
 		case *slidetypes.MessageContentXMA:
-			if att := cmp.Or(content.XMA.PreviewImage, content.XMA.XMAPreviewImage); att != nil {
-				attachmentURLs["0"] = att.URL
+			if content.XMA != nil {
+				var urls []string
+				if content.XMA.PreviewImage != nil {
+					urls = append(urls, content.XMA.PreviewImage.URL, content.XMA.PreviewImage.FallbackURL)
+				}
+				if content.XMA.XMAPreviewImage != nil {
+					urls = append(urls, content.XMA.XMAPreviewImage.URL, content.XMA.XMAPreviewImage.FallbackURL)
+				}
+				if u := mediadl.FirstValidHTTPURL(urls...); u != "" {
+					recordURL("", 0, u)
+				}
 			}
 		default:
 			continue
 		}
 		if isTarget {
-			targetAttachmentKeys = slices.Sorted(maps.Keys(attachmentURLs))
+			targetAttachmentKeys = slices.Sorted(maps.Keys(byFBID))
+			for idx := range byIndexNoFBID {
+				targetAttachmentKeys = append(targetAttachmentKeys, strconv.Itoa(idx))
+			}
+			slices.Sort(targetAttachmentKeys)
 			if xmaContent, ok := edge.Node.Content.Content.(*slidetypes.MessageContentXMA); ok {
 				targetXMA = xmaContent.XMA
 			}
 		}
 
-		if len(attachmentURLs) == 0 {
+		if len(byIndex) == 0 {
 			continue
 		}
 
@@ -388,6 +485,9 @@ func (ic *IGConnector) refreshBlobMedia(
 		dbMessages, err := ic.Bridge.DB.Message.GetAllPartsByID(ctx, msg.Room.Receiver, networkMsgID)
 		if err != nil {
 			log.Warn().Err(err).Str("message_id", edge.Node.ID).Msg("Failed to get message parts from database")
+			if isTarget {
+				targetDBErr = fmt.Errorf("%w: %w", mediadl.ErrTransientRefresh, err)
+			}
 			continue
 		}
 
@@ -406,18 +506,30 @@ func (ic *IGConnector) refreshBlobMedia(
 				continue
 			}
 
-			freshURL := attachmentURLs[dmm.AttachmentFBID]
-			if freshURL == "" {
-				freshURL = attachmentURLs[strconv.Itoa(dmm.PartIndex)]
+			var freshURL string
+			if dmm.AttachmentFBID != "" {
+				freshURL = byFBID[dmm.AttachmentFBID]
+				if freshURL == "" {
+					freshURL = byIndexNoFBID[dmm.PartIndex]
+				}
+			} else {
+				freshURL = byIndex[dmm.PartIndex]
 			}
-			if freshURL == "" {
+			if !mediadl.IsValidHTTPURL(freshURL) {
 				continue
+			}
+
+			if isTarget && ((info.AttachmentFBID != "" && dmm.AttachmentFBID == info.AttachmentFBID) || (info.AttachmentFBID == "" && dmm.PartIndex == info.PartIndex)) {
+				resultURL = freshURL
 			}
 
 			// Update the stored URL and expiry
 			dmm.URL = freshURL
 			dmm.ExpiresAt = jsontime.UM(mediadl.ParseExpiryFromURL(freshURL))
 			dmm.Gone = false
+			if dmm.MimeType == "" {
+				dmm.MimeType = mediadl.MimeTypeFromURL(freshURL)
+			}
 
 			updatedMeta, err := json.Marshal(dmm)
 			if err != nil {
@@ -437,11 +549,6 @@ func (ic *IGConnector) refreshBlobMedia(
 				Str("attachment_fbid", dmm.AttachmentFBID).
 				Int("part_index", dmm.PartIndex).
 				Msg("Updated attachment URL in database")
-
-			// Check if this is the attachment we're looking for
-			if edge.Node.ID == fbMsgID.ID && (dmm.AttachmentFBID == info.AttachmentFBID || dmm.PartIndex == info.PartIndex) {
-				resultURL = freshURL
-			}
 		}
 	}
 
@@ -468,6 +575,10 @@ func (ic *IGConnector) refreshBlobMedia(
 		return resultURL, nil
 	} else if targetXMA != nil && len(targetAttachmentKeys) == 0 && strings.HasSuffix(targetXMA.Typename, "PlaceholderXMA") {
 		return "", fmt.Errorf("%w (%s)", errTargetUnavailable, targetXMA.Typename)
+	} else if targetDBErr != nil {
+		return "", targetDBErr
+	} else if targetFallbackErr != nil {
+		return "", targetFallbackErr
 	}
 
 	return "", fmt.Errorf("target attachment not found in re-fetched messages")
@@ -533,7 +644,7 @@ func (ic *IGConnector) refreshXMAMedia(
 		// Find the item matching the media ID
 		for _, item := range reel.Items {
 			if item.Pk.String() == info.StoryMediaID {
-				return extractBestURL(&item.Items)
+				return extractBestURL(ctx, ig, &item.Items)
 			}
 		}
 		return "", fmt.Errorf("story not found in reel")
@@ -551,7 +662,7 @@ func (ic *IGConnector) refreshXMAMedia(
 		if len(resp.Items) == 0 {
 			return "", fmt.Errorf("empty response from FetchMedia")
 		}
-		return extractBestURL(resp.Items[0])
+		return extractBestURL(ctx, ig, resp.Items[0])
 	}
 
 	// Handle post/reel refresh using TargetId and/or Shortcode
@@ -567,7 +678,7 @@ func (ic *IGConnector) refreshXMAMedia(
 		if len(resp.Items) == 0 {
 			return "", fmt.Errorf("empty response from FetchMedia")
 		}
-		bestURL, err := extractBestURL(resp.Items[0])
+		bestURL, err := extractBestURL(ctx, ig, resp.Items[0])
 		if err == nil && len(resp.Items[0].VideoVersions) > 0 {
 			igconv.LogVideoAudioInfo(ctx, resp.Items[0], bestURL)
 		}
@@ -577,8 +688,17 @@ func (ic *IGConnector) refreshXMAMedia(
 	return "", fmt.Errorf("no XMA identifiers available for refresh")
 }
 
-func extractBestURL(item *responses.Items) (string, error) {
-	bestURL, _, _, _ := responses.BestURL(item.VideoVersions, item.ImageVersions2)
+func extractBestURL(ctx context.Context, ig *instameow.Client, item *responses.Items) (string, error) {
+	bestURL, _, _, fallbackURL := responses.BestURL(item.VideoVersions, item.ImageVersions2)
+	if bestURL == "" && fallbackURL != "" && ig.HasNativeSession() {
+		resolved, err := ig.FetchMediaFallback(ctx, fallbackURL)
+		if err != nil {
+			return "", err
+		}
+		if mediadl.IsValidHTTPURL(resolved) {
+			return resolved, nil
+		}
+	}
 	if bestURL == "" {
 		return "", fmt.Errorf("no URL found in response")
 	}
