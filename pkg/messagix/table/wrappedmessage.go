@@ -20,6 +20,8 @@ func (um *UpsertMessages) Join(other *UpsertMessages) *UpsertMessages {
 		return other
 	} else if other == nil {
 		return um
+	} else if len(um.Messages) == 0 {
+		return other
 	}
 	um.Messages = append(um.Messages, other.Messages...)
 	um.Range.HasMoreBefore = other.Range.HasMoreBefore
