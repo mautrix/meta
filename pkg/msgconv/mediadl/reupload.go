@@ -73,6 +73,10 @@ func (mrm *MediaRefreshMeta) IsXMA() bool {
 	return mrm != nil && (mrm.XMATargetID != 0 || mrm.XMAShortcode != "" || mrm.StoryMediaID != "")
 }
 
+func (mrm *MediaRefreshMeta) CanRefresh() bool {
+	return mrm != nil && (mrm.AttachmentFBID != "" || mrm.FallbackURL != "" || mrm.IsXMA())
+}
+
 type DirectMediaMeta struct {
 	MediaRefreshMeta
 	MimeType string `json:"mime_type,omitempty"`
@@ -115,11 +119,18 @@ func ParseExpiryFromURL(urlStr string) time.Time {
 }
 
 func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2.ConvertedMessagePart, error) {
-	if !IsValidHTTPURL(params.URL) {
+	if params.URL == "" {
 		return nil, ErrURLNotFound
 	}
+	validURL := IsValidHTTPURL(params.URL)
+	if !validURL && (!params.DirectMedia || !params.RefreshMeta.CanRefresh()) {
+		return nil, ErrInvalidURL
+	}
 	needMime := params.MimeType == ""
-	parsedURL, _ := url.Parse(params.URL)
+	var parsedURL *url.URL
+	if validURL {
+		parsedURL, _ = url.Parse(params.URL)
+	}
 	if params.MimeType == "" && parsedURL != nil {
 		ext := path.Ext(parsedURL.Path)
 		if ext == ".webm" {
@@ -128,7 +139,7 @@ func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2
 			params.MimeType = mime.TypeByExtension(ext)
 		}
 	}
-	if params.FileName == "" && parsedURL != nil {
+	if params.FileName == "" && parsedURL != nil && parsedURL.Path != "" {
 		params.FileName = path.Base(parsedURL.Path)
 	}
 
@@ -215,7 +226,7 @@ func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2
 		if err != nil {
 			return nil, err
 		}
-		if params.RefreshMeta != nil && params.RefreshMeta.ExpiresAt.IsZero() {
+		if validURL && params.RefreshMeta != nil && params.RefreshMeta.ExpiresAt.IsZero() {
 			params.RefreshMeta.ExpiresAt = jsontime.UM(ParseExpiryFromURL(params.URL))
 		}
 		directMediaMeta, err := json.Marshal(&DirectMediaMeta{

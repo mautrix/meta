@@ -104,19 +104,21 @@ func (mc *MessageConverter) ToMatrix(
 		}
 	case *slidetypes.MessageContentAudio:
 		for i, att := range content.AudioAttachments {
-			if att.AttachmentCDNURL == "" && att.IGFallbackURL != "" {
-				var err error
-				if att.AttachmentCDNURL, err = client.FetchMediaFallback(ctx, att.IGFallbackURL); err != nil {
+			if !mediadl.IsValidHTTPURL(att.AttachmentCDNURL) && mediadl.IsValidHTTPURL(att.IGFallbackURL) {
+				if fallbackURL, err := client.FetchMediaFallback(ctx, att.IGFallbackURL); err != nil {
 					zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch audio through its fallback URL")
+				} else if mediadl.IsValidHTTPURL(fallbackURL) {
+					att.AttachmentCDNURL = fallbackURL
 				}
 			}
 			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "audio", i, mc.audioReuploadParams(att)))
 		}
 	case *slidetypes.MessageContentFile:
-		if att := content.Attachment; att.AttachmentCDNURL == "" && att.IGFallbackURL != "" {
-			var err error
-			if att.AttachmentCDNURL, err = client.FetchMediaFallback(ctx, att.IGFallbackURL); err != nil {
+		if att := content.Attachment; att != nil && !mediadl.IsValidHTTPURL(att.AttachmentCDNURL) && mediadl.IsValidHTTPURL(att.IGFallbackURL) {
+			if fallbackURL, err := client.FetchMediaFallback(ctx, att.IGFallbackURL); err != nil {
 				zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch file through its fallback URL")
+			} else if mediadl.IsValidHTTPURL(fallbackURL) {
+				att.AttachmentCDNURL = fallbackURL
 			}
 		}
 		params := mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeFile)
@@ -304,8 +306,8 @@ func (mc *MessageConverter) wrapLinkPreview(ctx context.Context, xma *slidetypes
 		return nil, nil, nil
 	}
 	realURL := parsedURL.String()
-	img := cmp.Or(xma.PreviewImage, xma.XMAPreviewImage)
-	if img == nil || !mediadl.IsValidHTTPURL(img.URL) {
+	img := firstValidXMAPreviewImage(xma.PreviewImage, xma.XMAPreviewImage)
+	if img == nil {
 		return &event.BeeperLinkPreview{
 			LinkPreview: event.LinkPreview{
 				CanonicalURL: realURL,
@@ -354,7 +356,7 @@ func (mc *MessageConverter) wrapMedia(
 	if index == 0 {
 		partID = ""
 	}
-	if !mediadl.IsValidHTTPURL(params.URL) {
+	if params.URL == "" {
 		return &bridgev2.ConvertedMessagePart{
 			ID:   partID,
 			Type: event.EventMessage,
@@ -389,7 +391,7 @@ func (mc *MessageConverter) attachmentReuploadParams(att *slidetypes.Attachment,
 	}
 	return mediadl.ReuploadParams{
 		AttachmentType: typ,
-		URL:            mediadl.FirstValidHTTPURL(att.AttachmentCDNURL, att.PreviewCDNURL),
+		URL:            cmp.Or(mediadl.FirstValidHTTPURL(att.AttachmentCDNURL, att.PreviewCDNURL), att.AttachmentCDNURL, att.PreviewCDNURL),
 		PreviewWidth:   att.PreviewWidth,
 		PreviewHeight:  att.PreviewHeight,
 		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID, FallbackURL: att.IGFallbackURL},
@@ -414,18 +416,20 @@ func (mc *MessageConverter) animatedMediaReuploadParams(att *slidetypes.Animated
 	}
 	var typ table.AttachmentType
 	var filename, url, mimeType string
-	if att.AttachmentWebpURL != "" && (att.IsSticker || att.AttachmentMP4URL == "") {
+	if mediadl.IsValidHTTPURL(att.AttachmentWebpURL) && (att.IsSticker || !mediadl.IsValidHTTPURL(att.AttachmentMP4URL)) {
 		typ = table.AttachmentTypeSticker
 		filename = att.AltText
 		url = att.AttachmentWebpURL
 		mimeType = "image/webp"
-	} else if att.AttachmentMP4URL != "" {
+	} else if mediadl.IsValidHTTPURL(att.AttachmentMP4URL) {
 		typ = table.AttachmentTypeAnimatedImage
 		url = att.AttachmentMP4URL
 		mimeType = "video/mp4"
-	} else if att.PreviewCDNURL != "" {
+	} else if mediadl.IsValidHTTPURL(att.PreviewCDNURL) {
 		typ = table.AttachmentTypeImage
 		url = att.PreviewCDNURL
+	} else {
+		url = cmp.Or(att.AttachmentWebpURL, att.AttachmentMP4URL, att.PreviewCDNURL)
 	}
 	return mediadl.ReuploadParams{
 		AttachmentType: typ,

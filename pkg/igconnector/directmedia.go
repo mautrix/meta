@@ -17,7 +17,6 @@
 package igconnector
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -187,9 +186,9 @@ func (ic *IGConnector) refreshMediaURL(
 		return refreshedURL, nil
 	} else if mediaInfo.Type == metaid.DirectMediaTypeMetaXMA {
 		return "", fmt.Errorf("can't refresh blob media for XMA type")
-	} else if info.FallbackURL != "" && client.Client.HasNativeSession() {
+	} else if mediadl.IsValidHTTPURL(info.FallbackURL) && client.Client.HasNativeSession() {
 		refreshedURL, err := client.Client.FetchMediaFallback(ctx, info.FallbackURL)
-		if err == nil {
+		if err == nil && mediadl.IsValidHTTPURL(refreshedURL) {
 			info.URL = refreshedURL
 			info.ExpiresAt = jsontime.UM(mediadl.ParseExpiryFromURL(refreshedURL))
 			ic.saveRefreshedMedia(ctx, mediaInfo, msg, info)
@@ -366,8 +365,15 @@ func (ic *IGConnector) refreshBlobMedia(
 		case *slidetypes.MessageContentMusicSticker:
 			attachmentURLs["0"] = mediadl.FirstValidHTTPURL(content.AudioTrack.Web30SPreviewDownloadURL)
 		case *slidetypes.MessageContentXMA:
-			if att := cmp.Or(content.XMA.PreviewImage, content.XMA.XMAPreviewImage); att != nil {
-				attachmentURLs["0"] = mediadl.FirstValidHTTPURL(att.URL)
+			if content.XMA != nil {
+				var previewURL, xmaPreviewURL string
+				if content.XMA.PreviewImage != nil {
+					previewURL = content.XMA.PreviewImage.URL
+				}
+				if content.XMA.XMAPreviewImage != nil {
+					xmaPreviewURL = content.XMA.XMAPreviewImage.URL
+				}
+				attachmentURLs["0"] = mediadl.FirstValidHTTPURL(previewURL, xmaPreviewURL)
 			}
 		default:
 			continue

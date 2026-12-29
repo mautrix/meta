@@ -17,7 +17,6 @@
 package igconv
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -48,9 +47,18 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
+func firstValidXMAPreviewImage(imgs ...*slidetypes.XMAPreviewImage) *slidetypes.XMAPreviewImage {
+	for _, img := range imgs {
+		if img != nil && mediadl.IsValidHTTPURL(img.URL) {
+			return img
+		}
+	}
+	return nil
+}
+
 func (mc *MessageConverter) wrapXMAPreviewImage(ctx context.Context, xma *slidetypes.XMAContent) *bridgev2.ConvertedMessagePart {
-	part := cmp.Or(xma.PreviewImage, xma.XMAPreviewImage)
-	if part == nil || part.URL == "" {
+	part := firstValidXMAPreviewImage(xma.PreviewImage, xma.XMAPreviewImage)
+	if part == nil {
 		return nil
 	}
 	return mc.wrapMedia(ctx, "xma preview image", 0, mediadl.ReuploadParams{
@@ -478,7 +486,7 @@ func (mc *MessageConverter) wrapXMAItem(
 	var bestURL string
 	attachmentType := table.AttachmentTypeVideo
 	for _, video := range targetItem.VideoVersions {
-		if video.Width*video.Height > width*height {
+		if mediadl.IsValidHTTPURL(video.URL) && video.Width*video.Height > width*height {
 			bestURL = video.URL
 			width = video.Width
 			height = video.Height
@@ -489,7 +497,7 @@ func (mc *MessageConverter) wrapXMAItem(
 	} else {
 		attachmentType = table.AttachmentTypeImage
 		for _, image := range targetItem.ImageVersions2.Candidates {
-			if image.Width*image.Height > width*height {
+			if mediadl.IsValidHTTPURL(image.URL) && image.Width*image.Height > width*height {
 				bestURL = image.URL
 				width = image.Width
 				height = image.Height

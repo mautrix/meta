@@ -335,7 +335,7 @@ func (mc *MessageConverter) blobAttachmentToMatrix(ctx context.Context, att *tab
 	duration := att.PlayableDurationMs
 	var width, height int64
 	expiresAt := att.PlayableUrlExpirationTimestampMs
-	if !mediadl.IsValidHTTPURL(url) {
+	if !mediadl.IsValidHTTPURL(url) && (mediadl.IsValidHTTPURL(att.PreviewUrl) || url == "") {
 		url = att.PreviewUrl
 		mime = att.PreviewUrlMimeType
 		width, height = att.PreviewWidth, att.PreviewHeight
@@ -397,7 +397,7 @@ func (mc *MessageConverter) legacyAttachmentToMatrix(ctx context.Context, att *t
 	duration := att.PlayableDurationMs
 	var width, height int64
 	expiresAt := att.PlayableUrlExpirationTimestampMs
-	if !mediadl.IsValidHTTPURL(url) {
+	if !mediadl.IsValidHTTPURL(url) && (mediadl.IsValidHTTPURL(att.PreviewUrl) || url == "") {
 		url = att.PreviewUrl
 		mime = att.PreviewUrlMimeType
 		width, height = att.PreviewWidth, att.PreviewHeight
@@ -430,7 +430,7 @@ const stickerSize = 96
 func (mc *MessageConverter) stickerToMatrix(ctx context.Context, att *table.LSInsertStickerAttachment) *bridgev2.ConvertedMessagePart {
 	url := att.PlayableUrl
 	mime := att.PlayableUrlMimeType
-	if url == "" {
+	if !mediadl.IsValidHTTPURL(url) && (mediadl.IsValidHTTPURL(att.PreviewUrl) || url == "") {
 		url = att.PreviewUrl
 		mime = att.PreviewUrlMimeType
 	}
@@ -541,7 +541,7 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 	mime := att.PlayableUrlMimeType
 	expiresAt := att.PlayableUrlExpirationTimestampMs
 	var width, height int64
-	if !mediadl.IsValidHTTPURL(url) {
+	if !mediadl.IsValidHTTPURL(url) && (mediadl.IsValidHTTPURL(att.PreviewUrl) || url == "") {
 		url = att.PreviewUrl
 		mime = att.PreviewUrlMimeType
 		width, height = att.PreviewWidth, att.PreviewHeight
@@ -559,7 +559,8 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 			AttachmentFBID: att.AttachmentFbid,
 		},
 	)
-	if errors.Is(err, mediadl.ErrURLNotFound) && att.TitleText != "" {
+	noMediaURL := errors.Is(err, mediadl.ErrURLNotFound) || errors.Is(err, mediadl.ErrInvalidURL)
+	if noMediaURL && att.TitleText != "" {
 		return []*bridgev2.ConvertedMessagePart{{
 			Type: event.EventMessage,
 			Content: &event.MessageEventContent{
@@ -567,12 +568,12 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 				Body:    att.TitleText,
 			},
 		}}
-	} else if errors.Is(err, mediadl.ErrURLNotFound) && att.XmaDataclass != "" {
+	} else if noMediaURL && att.XmaDataclass != "" {
 		if parts := mc.xmaBloksTemplatesToMatrix(ctx, att.AttachmentFbid, att.XmaDataclass); len(parts) > 0 {
 			return parts
 		}
 	}
-	if errors.Is(err, mediadl.ErrURLNotFound) && len(att.Items) > 0 {
+	if noMediaURL && len(att.Items) > 0 {
 		var ctaURL string
 		if att.CTA != nil && len(att.Items) == 1 {
 			ctaURL = att.CTA.ActionUrl
@@ -890,24 +891,29 @@ func (mc *MessageConverter) xmaItemsToMatrix(ctx context.Context, items []*table
 				buttons = append(buttons, fmt.Sprintf("<%s>", title))
 			}
 		}
-		image := xmaCardImage{
-			URL:      item.PreviewUrl,
-			MimeType: item.PreviewUrlMimeType,
-			Width:    int(item.PreviewWidth),
-			Height:   int(item.PreviewHeight),
-			RefreshMeta: &mediadl.MediaRefreshMeta{
-				ExpiresAt:      jsontime.UMInt(item.PreviewUrlExpirationTimestampMs),
-				AttachmentFBID: item.AttachmentFbid,
-				ItemIndex:      ptr.Ptr(int(item.AttachmentIndex)),
-			},
-		}
-		if image.URL == "" {
-			image = xmaCardImage{URL: item.ImageUrl, RefreshMeta: &mediadl.MediaRefreshMeta{
-				AttachmentFBID: item.AttachmentFbid,
-				ItemIndex:      ptr.Ptr(int(item.AttachmentIndex)),
-			}}
-		}
-		if image.URL == "" && item.PlayableUrl != "" {
+		var image xmaCardImage
+		switch {
+		case mediadl.IsValidHTTPURL(item.PreviewUrl):
+			image = xmaCardImage{
+				URL:      item.PreviewUrl,
+				MimeType: item.PreviewUrlMimeType,
+				Width:    int(item.PreviewWidth),
+				Height:   int(item.PreviewHeight),
+				RefreshMeta: &mediadl.MediaRefreshMeta{
+					ExpiresAt:      jsontime.UMInt(item.PreviewUrlExpirationTimestampMs),
+					AttachmentFBID: item.AttachmentFbid,
+					ItemIndex:      ptr.Ptr(int(item.AttachmentIndex)),
+				},
+			}
+		case mediadl.IsValidHTTPURL(item.ImageUrl):
+			image = xmaCardImage{
+				URL: item.ImageUrl,
+				RefreshMeta: &mediadl.MediaRefreshMeta{
+					AttachmentFBID: item.AttachmentFbid,
+					ItemIndex:      ptr.Ptr(int(item.AttachmentIndex)),
+				},
+			}
+		case mediadl.IsValidHTTPURL(item.PlayableUrl):
 			image = xmaCardImage{
 				URL:            item.PlayableUrl,
 				MimeType:       item.PlayableUrlMimeType,
