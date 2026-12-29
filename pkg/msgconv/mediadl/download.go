@@ -84,7 +84,7 @@ func WrapDirectMediaError(err error) error {
 	switch {
 	case errors.Is(err, ErrForbidden), statusErr.StatusCode == http.StatusUnauthorized:
 		mapped = mautrix.MForbidden.WithMessage("Access to the media was denied")
-	case statusErr.StatusCode == http.StatusNotFound, statusErr.StatusCode == http.StatusGone:
+	case statusErr.StatusCode == http.StatusBadRequest, statusErr.StatusCode == http.StatusNotFound, statusErr.StatusCode == http.StatusGone:
 		mapped = mautrix.MNotFound.WithMessage("Media no longer exists")
 	case statusErr.StatusCode == http.StatusTooManyRequests:
 		mapped = mautrix.MLimitExceeded.WithMessage("Rate limited while downloading media").WithCanRetry(true)
