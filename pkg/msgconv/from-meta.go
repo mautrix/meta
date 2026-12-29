@@ -335,7 +335,7 @@ func (mc *MessageConverter) blobAttachmentToMatrix(ctx context.Context, att *tab
 	duration := att.PlayableDurationMs
 	var width, height int64
 	expiresAt := att.PlayableUrlExpirationTimestampMs
-	if url == "" {
+	if !mediadl.IsValidHTTPURL(url) {
 		url = att.PreviewUrl
 		mime = att.PreviewUrlMimeType
 		width, height = att.PreviewWidth, att.PreviewHeight
@@ -397,7 +397,7 @@ func (mc *MessageConverter) legacyAttachmentToMatrix(ctx context.Context, att *t
 	duration := att.PlayableDurationMs
 	var width, height int64
 	expiresAt := att.PlayableUrlExpirationTimestampMs
-	if url == "" {
+	if !mediadl.IsValidHTTPURL(url) {
 		url = att.PreviewUrl
 		mime = att.PreviewUrlMimeType
 		width, height = att.PreviewWidth, att.PreviewHeight
@@ -504,7 +504,7 @@ func (mc *MessageConverter) reuploadURLPreviewImages(ctx context.Context, part *
 	meta := part.DBMetadata.(*metaid.MessageMetadata)
 	ctx = context.WithValue(ctx, mediadl.ContextKeyPartID, part.ID)
 	for i, att := range urlPreviews {
-		if att.PreviewUrl == "" {
+		if !mediadl.IsValidHTTPURL(att.PreviewUrl) {
 			continue
 		}
 		ctx := context.WithValue(ctx, mediadl.ContextKeyLinkPreviewIndex, i)
@@ -541,7 +541,7 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 	mime := att.PlayableUrlMimeType
 	expiresAt := att.PlayableUrlExpirationTimestampMs
 	var width, height int64
-	if url == "" {
+	if !mediadl.IsValidHTTPURL(url) {
 		url = att.PreviewUrl
 		mime = att.PreviewUrlMimeType
 		width, height = att.PreviewWidth, att.PreviewHeight

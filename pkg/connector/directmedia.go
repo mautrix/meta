@@ -83,7 +83,7 @@ func (m *MetaConnector) Download(ctx context.Context, mediaID networkid.MediaID,
 		size, reader, err := mediadl.DownloadMedia(ctx, info.MimeType, url, m.MsgConv.MaxFileSize)
 
 		// If download failed with 403 or we know URL is expired, try to refresh
-		if err != nil && (errors.Is(err, mediadl.ErrForbidden) || needsRefresh) {
+		if err != nil && (errors.Is(err, mediadl.ErrForbidden) || errors.Is(err, mediadl.ErrInvalidURL) || needsRefresh) {
 			log.Debug().
 				Bool("needs_refresh", needsRefresh).
 				AnErr("original_error", err).
@@ -188,6 +188,7 @@ func (m *MetaConnector) getAlreadyRefreshedURL(ctx context.Context, msg *databas
 	if json.Unmarshal(meta.DirectMediaMeta, &dmm) != nil ||
 		refreshKey(&dmm.MediaRefreshMeta) != refreshKey(&info.MediaRefreshMeta) ||
 		dmm.URL == info.URL ||
+		!mediadl.IsValidHTTPURL(dmm.URL) ||
 		time.Now().After(dmm.ExpiresAt.Add(-5*time.Minute)) {
 		return ""
 	}
@@ -302,11 +303,11 @@ func (m *MetaConnector) applyRefreshedMediaURLs(
 			}
 			url := att.PlayableUrl
 			expiry := att.PlayableUrlExpirationTimestampMs
-			if url == "" {
+			if !mediadl.IsValidHTTPURL(url) {
 				url = att.PreviewUrl
 				expiry = att.PreviewUrlExpirationTimestampMs
 			}
-			if url != "" {
+			if mediadl.IsValidHTTPURL(url) {
 				attachmentURLs[att.AttachmentFbid] = url
 				attachmentExpiry[att.AttachmentFbid] = time.UnixMilli(expiry)
 			}
@@ -318,11 +319,11 @@ func (m *MetaConnector) applyRefreshedMediaURLs(
 			}
 			url := att.PlayableUrl
 			expiry := att.PlayableUrlExpirationTimestampMs
-			if url == "" {
+			if !mediadl.IsValidHTTPURL(url) {
 				url = att.PreviewUrl
 				expiry = att.PreviewUrlExpirationTimestampMs
 			}
-			if url != "" {
+			if mediadl.IsValidHTTPURL(url) {
 				attachmentURLs[att.AttachmentFbid] = url
 				attachmentExpiry[att.AttachmentFbid] = time.UnixMilli(expiry)
 			}
@@ -334,30 +335,33 @@ func (m *MetaConnector) applyRefreshedMediaURLs(
 			}
 			for _, item := range att.Items {
 				url, expiry := item.PreviewUrl, item.PreviewUrlExpirationTimestampMs
-				if url == "" {
+				if !mediadl.IsValidHTTPURL(url) {
 					url, expiry = item.ImageUrl, 0
 				}
-				if url == "" {
+				if !mediadl.IsValidHTTPURL(url) {
 					url, expiry = item.PlayableUrl, item.PlayableUrlExpirationTimestampMs
 				}
-				if url != "" {
+				if mediadl.IsValidHTTPURL(url) {
 					key := refreshKey(&mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFbid, ItemIndex: ptr.Ptr(int(item.AttachmentIndex))})
 					attachmentURLs[key] = url
 					attachmentExpiry[key] = refreshedExpiry(url, expiry)
 				}
 			}
 			for idx, url := range msgconv.XMABloksTemplateImageURLs(att.XmaDataclass) {
+				if !mediadl.IsValidHTTPURL(url) {
+					continue
+				}
 				key := refreshKey(&mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFbid, TemplateIndex: ptr.Ptr(idx)})
 				attachmentURLs[key] = url
 				attachmentExpiry[key] = refreshedExpiry(url, 0)
 			}
 			url := att.PlayableUrl
 			expiry := att.PlayableUrlExpirationTimestampMs
-			if url == "" {
+			if !mediadl.IsValidHTTPURL(url) {
 				url = att.PreviewUrl
 				expiry = att.PreviewUrlExpirationTimestampMs
 			}
-			if url != "" {
+			if mediadl.IsValidHTTPURL(url) {
 				attachmentURLs[att.AttachmentFbid] = url
 				attachmentExpiry[att.AttachmentFbid] = time.UnixMilli(expiry)
 			}
@@ -431,11 +435,7 @@ func (m *MetaConnector) applyRefreshedMediaURLs(
 		if wrappedMsg.MessageId == fbMsgID.ID && resultURL == "" && info.ItemIndex == nil && info.TemplateIndex == nil {
 			if info.PartIndex >= 0 && info.PartIndex < len(wrappedMsg.BlobAttachments) {
 				att := wrappedMsg.BlobAttachments[info.PartIndex]
-				url := att.PlayableUrl
-				if url == "" {
-					url = att.PreviewUrl
-				}
-				if url != "" {
+				if url := mediadl.FirstValidHTTPURL(att.PlayableUrl, att.PreviewUrl); url != "" {
 					resultURL = url
 				}
 			}

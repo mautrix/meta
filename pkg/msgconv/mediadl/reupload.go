@@ -115,7 +115,7 @@ func ParseExpiryFromURL(urlStr string) time.Time {
 }
 
 func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2.ConvertedMessagePart, error) {
-	if params.URL == "" {
+	if !IsValidHTTPURL(params.URL) {
 		return nil, ErrURLNotFound
 	}
 	needMime := params.MimeType == ""

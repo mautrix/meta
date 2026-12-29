@@ -121,7 +121,7 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 
 	needsRefresh := !info.ExpiresAt.IsZero() && time.Now().After(info.ExpiresAt.Add(-5*time.Minute))
 	size, reader, err := mediadl.DownloadMedia(ctx, info.MimeType, info.URL, ic.MsgConv.MaxFileSize)
-	if err != nil && (errors.Is(err, mediadl.ErrForbidden) || needsRefresh) {
+	if err != nil && (errors.Is(err, mediadl.ErrForbidden) || errors.Is(err, mediadl.ErrInvalidURL) || needsRefresh) {
 		allowXMARefresh := params["com.beeper.interactive_download_request"] != "false"
 		if !allowXMARefresh && info.IsXMA() {
 			return nil, ErrXMAReloadNeeded
@@ -325,49 +325,49 @@ func (ic *IGConnector) refreshBlobMedia(
 		switch content := edge.Node.Content.Content.(type) {
 		case *slidetypes.MessageContentImage:
 			for _, att := range content.Attachments {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+				attachmentURLs[att.AttachmentFBID] = mediadl.FirstValidHTTPURL(att.AttachmentCDNURL, att.PreviewCDNURL)
 			}
 		case *slidetypes.MessageContentVideo:
 			for _, att := range content.Videos {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+				attachmentURLs[att.AttachmentFBID] = mediadl.FirstValidHTTPURL(att.AttachmentCDNURL, att.PreviewCDNURL)
 			}
 		case *slidetypes.MessageContentAudio:
 			for _, att := range content.AudioAttachments {
-				attachmentURLs[att.AttachmentFBID] = att.AttachmentCDNURL
+				attachmentURLs[att.AttachmentFBID] = mediadl.FirstValidHTTPURL(att.AttachmentCDNURL)
 			}
 		case *slidetypes.MessageContentFile:
 			if att := content.Attachment; att != nil {
-				attachmentURLs[att.AttachmentFBID] = att.AttachmentCDNURL
+				attachmentURLs[att.AttachmentFBID] = mediadl.FirstValidHTTPURL(att.AttachmentCDNURL)
 			}
 		case *slidetypes.MessageContentMultiMedia:
 			for _, att := range content.Attachments {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+				attachmentURLs[att.AttachmentFBID] = mediadl.FirstValidHTTPURL(att.AttachmentCDNURL, att.PreviewCDNURL)
 			}
 		case *slidetypes.MessageContentAnimatedMedia:
 			for i, att := range content.AnimatedMedia {
-				if att.AttachmentWebpURL != "" && (att.IsSticker || att.AttachmentMP4URL == "") {
+				if mediadl.IsValidHTTPURL(att.AttachmentWebpURL) && (att.IsSticker || !mediadl.IsValidHTTPURL(att.AttachmentMP4URL)) {
 					attachmentURLs[strconv.Itoa(i)] = att.AttachmentWebpURL
-				} else if att.AttachmentMP4URL != "" {
+				} else if mediadl.IsValidHTTPURL(att.AttachmentMP4URL) {
 					attachmentURLs[strconv.Itoa(i)] = att.AttachmentMP4URL
-				} else if att.PreviewCDNURL != "" {
+				} else if mediadl.IsValidHTTPURL(att.PreviewCDNURL) {
 					attachmentURLs[strconv.Itoa(i)] = att.PreviewCDNURL
 				}
 			}
 		case *slidetypes.MessageContentRavenImage:
 			if att := content.Attachment; att != nil {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+				attachmentURLs[att.AttachmentFBID] = mediadl.FirstValidHTTPURL(att.AttachmentCDNURL, att.PreviewCDNURL)
 			}
 		case *slidetypes.MessageContentRavenVideo:
 			if att := content.Attachment; att != nil {
-				attachmentURLs[att.AttachmentFBID] = cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL)
+				attachmentURLs[att.AttachmentFBID] = mediadl.FirstValidHTTPURL(att.AttachmentCDNURL, att.PreviewCDNURL)
 			}
 		case *slidetypes.MessageContentSticker:
-			attachmentURLs["0"] = content.PreviewURL
+			attachmentURLs["0"] = mediadl.FirstValidHTTPURL(content.PreviewURL)
 		case *slidetypes.MessageContentMusicSticker:
-			attachmentURLs["0"] = content.AudioTrack.Web30SPreviewDownloadURL
+			attachmentURLs["0"] = mediadl.FirstValidHTTPURL(content.AudioTrack.Web30SPreviewDownloadURL)
 		case *slidetypes.MessageContentXMA:
 			if att := cmp.Or(content.XMA.PreviewImage, content.XMA.XMAPreviewImage); att != nil {
-				attachmentURLs["0"] = att.URL
+				attachmentURLs["0"] = mediadl.FirstValidHTTPURL(att.URL)
 			}
 		default:
 			continue
@@ -407,10 +407,10 @@ func (ic *IGConnector) refreshBlobMedia(
 			}
 
 			freshURL := attachmentURLs[dmm.AttachmentFBID]
-			if freshURL == "" {
+			if !mediadl.IsValidHTTPURL(freshURL) {
 				freshURL = attachmentURLs[strconv.Itoa(dmm.PartIndex)]
 			}
-			if freshURL == "" {
+			if !mediadl.IsValidHTTPURL(freshURL) {
 				continue
 			}
 

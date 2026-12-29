@@ -66,7 +66,22 @@ var ErrTooLargeFile = bridgev2.WrapErrorInStatus(errors.New("too large file")).
 	WithErrorAsMessage().WithSendNotice(true).WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
 
 var ErrForbidden = errors.New("http forbidden")
+var ErrInvalidURL = errors.New("invalid media URL")
 var ErrNoContentLength = errors.New("server didn't return media size")
+
+func IsValidHTTPURL(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
+}
+
+func FirstValidHTTPURL(urls ...string) string {
+	for _, u := range urls {
+		if IsValidHTTPURL(u) {
+			return u
+		}
+	}
+	return ""
+}
 
 type HTTPStatusError struct {
 	StatusCode int
@@ -84,6 +99,8 @@ func WrapDirectMediaError(err error) error {
 	switch {
 	case errors.Is(err, ErrForbidden), statusErr.StatusCode == http.StatusUnauthorized:
 		mapped = mautrix.MForbidden.WithMessage("Access to the media was denied")
+	case errors.Is(err, ErrInvalidURL):
+		mapped = mautrix.MNotFound.WithMessage("Media URL is invalid")
 	case statusErr.StatusCode == http.StatusNotFound, statusErr.StatusCode == http.StatusGone:
 		mapped = mautrix.MNotFound.WithMessage("Media no longer exists")
 	case statusErr.StatusCode == http.StatusTooManyRequests:
@@ -134,6 +151,9 @@ func downloadMedia(ctx context.Context, mime, url string, maxSize int64, byteRan
 	zerolog.Ctx(ctx).Trace().Str("url", url).Msg("Downloading media")
 	if BypassOnionForMedia {
 		url = strings.ReplaceAll(url, "facebookcooa4ldbat4g7iacswl3p2zrf5nuylvnhxn6kqolvojixwid.onion", "fbcdn.net")
+	}
+	if !IsValidHTTPURL(url) {
+		return 0, nil, ErrInvalidURL
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

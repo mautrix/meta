@@ -305,7 +305,7 @@ func (mc *MessageConverter) wrapLinkPreview(ctx context.Context, xma *slidetypes
 	}
 	realURL := parsedURL.String()
 	img := cmp.Or(xma.PreviewImage, xma.XMAPreviewImage)
-	if img == nil || img.URL == "" {
+	if img == nil || !mediadl.IsValidHTTPURL(img.URL) {
 		return &event.BeeperLinkPreview{
 			LinkPreview: event.LinkPreview{
 				CanonicalURL: realURL,
@@ -354,7 +354,7 @@ func (mc *MessageConverter) wrapMedia(
 	if index == 0 {
 		partID = ""
 	}
-	if params.URL == "" {
+	if !mediadl.IsValidHTTPURL(params.URL) {
 		return &bridgev2.ConvertedMessagePart{
 			ID:   partID,
 			Type: event.EventMessage,
@@ -389,7 +389,7 @@ func (mc *MessageConverter) attachmentReuploadParams(att *slidetypes.Attachment,
 	}
 	return mediadl.ReuploadParams{
 		AttachmentType: typ,
-		URL:            cmp.Or(att.AttachmentCDNURL, att.PreviewCDNURL),
+		URL:            mediadl.FirstValidHTTPURL(att.AttachmentCDNURL, att.PreviewCDNURL),
 		PreviewWidth:   att.PreviewWidth,
 		PreviewHeight:  att.PreviewHeight,
 		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.AttachmentFBID, FallbackURL: att.IGFallbackURL},
