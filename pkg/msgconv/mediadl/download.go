@@ -69,11 +69,66 @@ var ErrForbidden = errors.New("http forbidden")
 var ErrNoContentLength = errors.New("server didn't return media size")
 
 type HTTPStatusError struct {
-	StatusCode int
+	StatusCode  int
+	HostKind    string
+	SafeImage   bool
+	ContentType string
+	BodyBytes   int
+	HasOE       bool
+	OEExpired   bool
 }
 
 func (e HTTPStatusError) Error() string {
 	return fmt.Sprintf("unexpected status code %d", e.StatusCode)
+}
+
+func (e HTTPStatusError) IsUnexpected() bool {
+	switch e.StatusCode {
+	case 0, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusTooManyRequests:
+		return false
+	default:
+		return true
+	}
+}
+
+func classifyHost(host string) string {
+	h := strings.ToLower(host)
+	switch {
+	case h == "":
+		return "empty"
+	case strings.HasPrefix(h, "external") && (strings.HasSuffix(h, ".fbcdn.net") || h == "fbcdn.net"):
+		return "external_fbcdn"
+	case strings.HasSuffix(h, ".fbcdn.net") || h == "fbcdn.net":
+		return "fbcdn"
+	case strings.HasSuffix(h, ".cdninstagram.com") || h == "cdninstagram.com":
+		return "cdninstagram"
+	case strings.HasSuffix(h, ".facebook.com") || h == "facebook.com":
+		return "facebook"
+	case strings.HasSuffix(h, ".instagram.com") || h == "instagram.com":
+		return "instagram"
+	default:
+		return "other"
+	}
+}
+
+func newHTTPStatusError(req *http.Request, resp *http.Response) HTTPStatusError {
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	hostKind := classifyHost(req.URL.Hostname())
+	err := HTTPStatusError{
+		StatusCode:  resp.StatusCode,
+		HostKind:    hostKind,
+		SafeImage:   hostKind != "other" && strings.HasPrefix(req.URL.Path, "/safe_image.php"),
+		ContentType: ct,
+	}
+	if oe := ParseExpiryFromURL(req.URL.String()); !oe.IsZero() {
+		err.HasOE = true
+		err.OEExpired = time.Now().After(oe)
+	}
+	if err.IsUnexpected() && resp.Body != nil {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		err.BodyBytes = len(body)
+	}
+	return err
 }
 
 // WrapDirectMediaError turns a failed download into an HTTP error for the media proxy, which answers 404
@@ -148,17 +203,20 @@ func downloadMedia(ctx context.Context, mime, url string, maxSize int64, byteRan
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to send request: %w", err)
 	} else if resp.StatusCode >= 300 || resp.StatusCode < 200 {
-		_ = resp.Body.Close()
 		if resp.StatusCode == 302 && switchToChunked {
 			loc, _ := resp.Location()
 			if loc != nil && loc.Hostname() == "video.xx.fbcdn.net" {
+				_ = resp.Body.Close()
 				return downloadChunkedVideo(ctx, mime, loc.String(), maxSize)
 			}
 		}
 		if resp.StatusCode == 403 {
+			_ = resp.Body.Close()
 			return 0, nil, ErrForbidden
 		}
-		return 0, nil, HTTPStatusError{StatusCode: resp.StatusCode}
+		statusErr := newHTTPStatusError(req, resp)
+		_ = resp.Body.Close()
+		return 0, nil, statusErr
 	} else if resp.ContentLength > maxSize {
 		_ = resp.Body.Close()
 		return resp.ContentLength, nil, fmt.Errorf("%w (%.2f MiB)", ErrTooLargeFile, float64(resp.ContentLength)/1024/1024)

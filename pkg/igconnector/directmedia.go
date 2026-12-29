@@ -153,6 +153,23 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 	}
 
 	if err != nil {
+		if statusErr, ok := errors.AsType[mediadl.HTTPStatusError](err); ok && statusErr.IsUnexpected() {
+			log.Warn().
+				Int("status_code", statusErr.StatusCode).
+				Str("host_kind", statusErr.HostKind).
+				Bool("is_safe_image", statusErr.SafeImage).
+				Str("content_type", statusErr.ContentType).
+				Int("body_bytes", statusErr.BodyBytes).
+				Bool("has_oe", statusErr.HasOE).
+				Bool("oe_expired", statusErr.OEExpired).
+				Int("media_type", int(mediaInfo.Type)).
+				Bool("has_part_id", mediaInfo.PartID != "").
+				Bool("has_attachment_fbid", info.AttachmentFBID != "").
+				Bool("is_xma", info.IsXMA()).
+				Bool("has_expires_at", !info.ExpiresAt.IsZero()).
+				Bool("needs_refresh", needsRefresh).
+				Msg("Direct media download returned unexpected HTTP status")
+		}
 		return nil, mediadl.WrapDirectMediaError(err)
 	}
 
