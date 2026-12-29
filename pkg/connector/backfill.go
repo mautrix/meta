@@ -30,7 +30,10 @@ var BackfillTimeout = 30 * time.Second
 var BackfillForwardTimeout = 15 * time.Second
 var BackfillBackgroundTimeout = 8 * time.Second
 
-type activityBackfillTarget int64
+type forwardBackfillBundle struct {
+	upsert       *table.UpsertMessages
+	lastActivity int64
+}
 
 type BackfillCollector struct {
 	*table.UpsertMessages
@@ -226,14 +229,38 @@ func (m *MetaClient) markBackfilledActivity(threadID, ts int64) {
 	}
 }
 
-func (m *MetaClient) FetchMessages(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
+var errBackfillCollectorExists = errors.New("backfill collector already exists")
+
+func (m *MetaClient) FetchMessages(ctx context.Context, params bridgev2.FetchMessagesParams) (resp *bridgev2.FetchMessagesResponse, err error) {
 	if m.Client == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
+	threadID := metaid.ParseFBPortalID(params.Portal.ID)
+	defer func() {
+		if err == nil || !params.Forward || errors.Is(err, errBackfillCollectorExists) || m.Client == nil {
+			return
+		}
+		var failedTS int64
+		switch b := params.BundledData.(type) {
+		case *forwardBackfillBundle:
+			failedTS = b.lastActivity
+			if failedTS == 0 && b.upsert != nil && b.upsert.Range != nil {
+				failedTS = b.upsert.Range.MaxTimestampMs
+			}
+		case *table.UpsertMessages:
+			if b != nil && b.Range != nil {
+				failedTS = b.Range.MaxTimestampMs
+			}
+		}
+		var anchorTS int64
+		if params.AnchorMessage != nil {
+			anchorTS = params.AnchorMessage.Timestamp.UnixMilli()
+		}
+		m.Client.RevertMailboxResnapshotActivity(threadID, failedTS, anchorTS)
+	}()
 	if params.Portal.Metadata.(*metaid.PortalMetadata).ThreadType.IsWhatsApp() {
 		return m.fetchMixedHistory(ctx, params)
 	}
-	threadID := metaid.ParseFBPortalID(params.Portal.ID)
 	return m.fetchFacebookHistory(ctx, params, threadID, nil)
 }
 
@@ -244,8 +271,16 @@ func (m *MetaClient) fetchFacebookHistory(ctx context.Context, params bridgev2.F
 	if params.ThreadRoot != "" {
 		return nil, nil
 	}
-	upsert, _ := params.BundledData.(*table.UpsertMessages)
-	activityTarget, hasActivityTarget := params.BundledData.(activityBackfillTarget)
+	var upsert *table.UpsertMessages
+	var activityTarget int64
+	switch b := params.BundledData.(type) {
+	case *forwardBackfillBundle:
+		upsert = b.upsert
+		activityTarget = b.lastActivity
+	case *table.UpsertMessages:
+		upsert = b
+	}
+	hasActivityTarget := upsert == nil && activityTarget != 0
 	if params.Forward && upsert == nil && (!hasActivityTarget || params.AnchorMessage == nil) {
 		zerolog.Ctx(ctx).Debug().Msg("Ignoring forward backfill without bundled data")
 		return nil, nil
@@ -323,7 +358,7 @@ func (m *MetaClient) fetchFacebookHistory(ctx context.Context, params bridgev2.F
 			Progress: progressCh,
 		}
 		if !m.addBackfillCollector(threadID, collector) {
-			return nil, fmt.Errorf("backfill collector already exists for thread %d", threadID)
+			return nil, fmt.Errorf("%w for thread %d", errBackfillCollectorExists, threadID)
 		}
 		defer m.removeBackfillCollector(threadID, collector)
 		timeout := BackfillTimeout
@@ -424,7 +459,7 @@ func (m *MetaClient) fetchFacebookHistory(ctx context.Context, params bridgev2.F
 	if hasActivityTarget {
 		origCallback := response.CompleteCallback
 		response.CompleteCallback = func() {
-			m.markBackfilledActivity(threadID, int64(activityTarget))
+			m.markBackfilledActivity(threadID, activityTarget)
 			if origCallback != nil {
 				origCallback()
 			}

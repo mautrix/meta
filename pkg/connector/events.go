@@ -818,11 +818,12 @@ func (r *FBChatResync) CheckNeedsBackfill(ctx context.Context, lastMessage *data
 }
 
 func (r *FBChatResync) GetBundledBackfillData() any {
-	if r.Backfill != nil {
-		return r.Backfill
-	}
-	if lastActivity := r.getLastActivityTimestampMs(); lastActivity != 0 {
-		return activityBackfillTarget(lastActivity)
+	lastActivity := r.getLastActivityTimestampMs()
+	if r.Backfill != nil || lastActivity != 0 {
+		return &forwardBackfillBundle{
+			upsert:       r.Backfill,
+			lastActivity: lastActivity,
+		}
 	}
 	return nil
 }

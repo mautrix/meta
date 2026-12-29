@@ -394,7 +394,7 @@ func (sm *SyncManager) ResyncDatabase(
 		Msg("Resubscribing to database after snapshot")
 	return sm.recursivelySyncSocketData(eventCtx, fetchCtx, dbID, dbCopy, stream, sm.client.socket, func() {
 		if hasCursor {
-			if err := sm.syncTransactionIfUnchanged(block, preResyncCursor); err != nil {
+			if err := sm.syncSnapshotTransaction(block, preResyncCursor); err != nil {
 				zerolog.Ctx(eventCtx).Err(err).Int64("database_id", dbID).Msg("Failed to update database cursor after resubscribe")
 			}
 		}
@@ -428,7 +428,7 @@ func (sm *SyncManager) dumpStore() map[int64]*socket.QueryMetadata {
 	return out
 }
 
-func (sm *SyncManager) syncTransactionIfUnchanged(transaction *table.LSExecuteFirstBlockForSyncTransactionV4, expectedPrevCursor string) error {
+func (sm *SyncManager) syncSnapshotTransaction(transaction *table.LSExecuteFirstBlockForSyncTransactionV4, expectedPrevCursor string) error {
 	sm.storeLock.Lock()
 	defer sm.storeLock.Unlock()
 	database, ok := sm.store[transaction.DatabaseID]
@@ -439,7 +439,11 @@ func (sm *SyncManager) syncTransactionIfUnchanged(transaction *table.LSExecuteFi
 	if database.LastAppliedCursor != nil {
 		currentCursor = *database.LastAppliedCursor
 	}
-	if currentCursor != expectedPrevCursor {
+	if transaction.CurrentSeqID > 0 && transaction.SyncStatus != table.SyncStatusResync {
+		if database.CurrentSeqID > transaction.CurrentSeqID {
+			return nil
+		}
+	} else if transaction.CurrentSeqID == 0 && currentCursor != expectedPrevCursor {
 		return nil
 	}
 	nextCursor := transaction.NextCursor
@@ -467,6 +471,16 @@ func (sm *SyncManager) SyncTransactions(transactions []*table.LSExecuteFirstBloc
 		database, ok := sm.store[transaction.DatabaseID]
 		if !ok {
 			return fmt.Errorf("failed to update database %d by block transaction", transaction.DatabaseID)
+		}
+		if transaction.CurrentSeqID > 0 && transaction.SyncStatus != table.SyncStatusResync {
+			if database.CurrentSeqID > transaction.CurrentSeqID {
+				continue
+			}
+			if database.CurrentSeqID == transaction.CurrentSeqID &&
+				database.LastAppliedCursor != nil && *database.LastAppliedCursor != "" &&
+				transaction.CurrentCursor != "" && *database.LastAppliedCursor != transaction.CurrentCursor {
+				continue
+			}
 		}
 
 		prevCursor := database.LastAppliedCursor

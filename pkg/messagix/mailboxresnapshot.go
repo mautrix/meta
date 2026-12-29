@@ -149,6 +149,30 @@ func (st *mailboxResnapshotState) commitActivity(changed map[int64]int64) {
 	}
 }
 
+func (st *mailboxResnapshotState) revertActivity(threadKey, failedTS, toTS int64) {
+	if threadKey == 0 || failedTS <= 0 {
+		return
+	}
+	st.Lock()
+	defer st.Unlock()
+	if cur, ok := st.lastActivity[threadKey]; ok && cur <= failedTS {
+		if toTS > 0 {
+			if toTS < cur {
+				st.lastActivity[threadKey] = toTS
+			}
+		} else {
+			delete(st.lastActivity, threadKey)
+		}
+	}
+}
+
+func (c *Client) RevertMailboxResnapshotActivity(threadKey, failedTS, toTS int64) {
+	if c == nil {
+		return
+	}
+	c.mailboxResnapshot.revertActivity(threadKey, failedTS, toTS)
+}
+
 func (st *mailboxResnapshotState) dumpActivity() map[int64]int64 {
 	st.Lock()
 	defer st.Unlock()
@@ -321,8 +345,8 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 				if ctx.Err() != nil {
 					return
 				}
-				c.HandleEvent(ctx, tbl)
 				c.mailboxResnapshot.commitActivity(changed)
+				c.HandleEvent(ctx, tbl)
 				delivered.Store(true)
 			}, nil
 		}
