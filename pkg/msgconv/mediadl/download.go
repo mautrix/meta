@@ -62,6 +62,9 @@ func SetHTTP(settings exhttp.ClientSettings) {
 	}
 	mediaHTTPClient.Transport = &fnaFallbackTransport{base: base}
 	mediaHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
 		if req.URL.Hostname() == "video.xx.fbcdn.net" {
 			return http.ErrUseLastResponse
 		}
@@ -164,9 +167,6 @@ func fnaFallbackHost(host string) string {
 }
 
 func isIPv6DialError(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
 	opErr, ok := errors.AsType[*net.OpError](err)
 	if !ok || opErr.Op != "dial" {
 		return false
