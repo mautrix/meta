@@ -147,8 +147,23 @@ func (mc *MessageConverter) ToMatrix(
 	case *slidetypes.MessageContentMusicSticker:
 		cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "music sticker", 0, mc.musicStickerReuploadParams(content)))
 	case *slidetypes.MessageContentXMA:
-		if content.XMATextBody != "" && (content.XMA == nil || content.XMA.TargetID == "") {
-			part := mc.wrapText(ctx, content.XMATextBody, msg.Mentions)
+		textBody := content.XMATextBody
+		if textBody == "" && isNoteXMA(msg, content.XMA) {
+			textBody = msg.TextBody
+		}
+		var xmaPart *bridgev2.ConvertedMessagePart
+		if textBody == "" || shouldSplitXMA(msg, content.XMA) {
+			xmaPart = mc.wrapXMA(ctx, msg, content.XMA, client)
+		}
+		if xmaPart != nil {
+			cm.Parts = append(cm.Parts, xmaPart)
+			if textBody != "" {
+				textPart := mc.wrapText(ctx, textBody, msg.Mentions)
+				textPart.ID = XMATextBodyPartID
+				cm.Parts = append(cm.Parts, textPart)
+			}
+		} else if textBody != "" {
+			part := mc.wrapText(ctx, textBody, msg.Mentions)
 			preview, dbMeta, err := mc.wrapLinkPreview(ctx, content.XMA)
 			if err != nil {
 				zerolog.Ctx(ctx).Err(err).Msg("Failed to wrap XMA link preview")
@@ -160,21 +175,8 @@ func (mc *MessageConverter) ToMatrix(
 				part.Extra = unsupportedContentToExtra(content)
 			}
 			// Replies to instants don't have any media on web, but do have the quote text
-			if content.XMA != nil && content.XMA.EyebrowText != "" {
-				part.Content.FormattedBody = fmt.Sprintf(
-					"<blockquote>%s</blockquote>%s",
-					html.EscapeString(content.XMA.EyebrowText),
-					part.Content.FormattedBody,
-				)
-			}
+			prependXMAQuote(part.Content, msg, content.XMA, client)
 			cm.Parts = append(cm.Parts, part)
-		} else if xmaPart := mc.wrapXMA(ctx, content.XMA); xmaPart != nil {
-			cm.Parts = append(cm.Parts, xmaPart)
-			if content.XMATextBody != "" {
-				textPart := mc.wrapText(ctx, content.XMATextBody, msg.Mentions)
-				textPart.ID = XMATextBodyPartID
-				cm.Parts = append(cm.Parts, textPart)
-			}
 		} else {
 			unrecognizedPart := mc.wrapUnsupportedContent(content)
 			unrecognizedPart.DontBridge = xmaLooksLikeWhatsAppButton(content.XMA)

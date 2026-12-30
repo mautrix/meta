@@ -132,6 +132,7 @@ type XMA struct {
 	VerifiedType      int                         `json:"verified_type"`
 	PreviewLayoutType int                         `json:"preview_layout_type"`
 	XMALayoutType     int                         `json:"xma_layout_type"`
+	IGTemplateType    string                      `json:"ig_template_type"`
 	PreviewURL        string                      `json:"preview_url"`
 	PreviewWidth      int                         `json:"preview_width"`
 	PreviewHeight     int                         `json:"preview_height"`
@@ -544,7 +545,7 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 			}
 		}
 	case "generic_xma":
-		if len(item.XMA) > 0 && item.XMA[0] != nil && item.XMA[0].XMALayoutType == 9 {
+		if len(item.XMA) > 0 && item.XMA[0] != nil && item.XMA[0].XMALayoutType == xmaLayoutMultiMedia {
 			content := &slidetypes.MessageContentMultiMedia{}
 			for _, xma := range item.XMA {
 				if att := xma.attachment(); att != nil {
@@ -556,6 +557,26 @@ func (item *Item) slideContent(msg *slidetypes.Message, userFBIDs map[int64]int6
 				return nil
 			}
 			return content
+		}
+		xma := item.LegacyXMA
+		if xma == nil && len(item.XMA) > 0 {
+			xma = item.XMA[0]
+		}
+		if xma != nil {
+			content := xma.toSlide(item)
+			switch {
+			case xma.XMALayoutType == xmaLayoutNoteReply || strings.HasPrefix(xma.TargetURL, "instagram://direct-notes"):
+				msg.ContentType = "INSTAGRAM_MESSAGING_NOTE_XMA"
+				content.EyebrowText = item.AuxiliaryText
+				content.PreviewImage = nil
+			case xma.XMALayoutType == xmaLayoutExpiredPlaceholder && content.PreviewImage == nil && xma.IGTemplateType == "expired_remix_reply_placeholder":
+				content.EyebrowText = item.AuxiliaryText
+			case content.PreviewImage != nil && ((xma.XMALayoutType == xmaLayoutPortrait && xma.IsQuoted) || (xma.XMALayoutType == 0 && item.Text != "" && item.AuxiliaryText != "" && xma.TitleText != "" && xma.SubtitleText != "")):
+				msg.ContentType = "INSTAGRAM_MESSAGING_MEDIA_NOTE"
+				content.IsQuoted = true
+				content.EyebrowText = item.AuxiliaryText
+			}
+			return &slidetypes.MessageContentXMA{XMA: content, XMATextBody: item.Text}
 		}
 		fallthrough
 	default:
@@ -687,6 +708,13 @@ func (xma *XMA) previewImage() *slidetypes.XMAPreviewImage {
 	}
 	return previewImage(xma.PreviewURL, xma.PreviewWidth, xma.PreviewHeight)
 }
+
+const (
+	xmaLayoutPortrait           = 4
+	xmaLayoutExpiredPlaceholder = 7
+	xmaLayoutMultiMedia         = 9
+	xmaLayoutNoteReply          = 19
+)
 
 func (xma *XMA) toSlide(item *Item) *slidetypes.XMAContent {
 	content := &slidetypes.XMAContent{

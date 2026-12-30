@@ -48,9 +48,87 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
-func (mc *MessageConverter) wrapXMAPreviewImage(ctx context.Context, xma *slidetypes.XMAContent) *bridgev2.ConvertedMessagePart {
+func xmaPreviewImage(xma *slidetypes.XMAContent) *slidetypes.XMAPreviewImage {
+	if xma == nil {
+		return nil
+	}
 	part := cmp.Or(xma.PreviewImage, xma.XMAPreviewImage)
 	if part == nil || part.URL == "" {
+		return nil
+	}
+	return part
+}
+
+func isNoteXMA(msg *slidetypes.Message, xma *slidetypes.XMAContent) bool {
+	if xma == nil {
+		return false
+	}
+	return xma.Typename == "SlideMessageNoteXMA" ||
+		msg.ContentType == "INSTAGRAM_MESSAGING_NOTE_XMA" ||
+		msg.ContentType == "INSTAGRAM_MESSAGING_MEDIA_NOTE"
+}
+
+func shouldSplitXMA(msg *slidetypes.Message, xma *slidetypes.XMAContent) bool {
+	if xma == nil {
+		return false
+	}
+	if xma.TargetID != "" || xma.Typename == "SlideMessageLayeredXMA" {
+		return true
+	}
+	return msg.ContentType == "INSTAGRAM_MESSAGING_MEDIA_NOTE" && xma.IsQuoted && xmaPreviewImage(xma) != nil
+}
+
+func xmaEyebrowText(msg *slidetypes.Message, xma *slidetypes.XMAContent, client *instameow.Client) string {
+	if xma == nil {
+		return ""
+	}
+	if xma.EyebrowText != "" {
+		return xma.EyebrowText
+	}
+	if isNoteXMA(msg, xma) && xma.Typename != "SlideMessageExpiredPlaceholderXMA" {
+		if client != nil && client.GetOwnFBID() != 0 && msg.SenderFBID == client.GetOwnFBID() {
+			return "You replied to their note"
+		}
+		return "Replied to your note"
+	}
+	return ""
+}
+
+func prependXMAQuote(content *event.MessageEventContent, msg *slidetypes.Message, xma *slidetypes.XMAContent, client *instameow.Client) {
+	if xma == nil {
+		return
+	}
+	isActiveNote := xma.Typename == "SlideMessageNoteXMA" ||
+		(msg.ContentType == "INSTAGRAM_MESSAGING_NOTE_XMA" && xma.Typename != "SlideMessageExpiredPlaceholderXMA")
+	var quoteLines []string
+	if eyebrow := xmaEyebrowText(msg, xma, client); eyebrow != "" {
+		quoteLines = append(quoteLines, eyebrow)
+	}
+	if isActiveNote {
+		switch {
+		case xma.TitleText != "" && xma.SubtitleText != "":
+			quoteLines = append(quoteLines, fmt.Sprintf("%s - %s", xma.TitleText, xma.SubtitleText))
+		case xma.TitleText != "":
+			quoteLines = append(quoteLines, xma.TitleText)
+		case xma.SubtitleText != "":
+			quoteLines = append(quoteLines, xma.SubtitleText)
+		}
+		if xma.CaptionBodyText != "" {
+			quoteLines = append(quoteLines, xma.CaptionBodyText)
+		}
+	}
+	if len(quoteLines) == 0 {
+		return
+	}
+	quotePlain := strings.Join(quoteLines, "\n")
+	content.EnsureHasHTML()
+	content.Body = fmt.Sprintf("> %s\n\n%s", strings.ReplaceAll(quotePlain, "\n", "\n> "), content.Body)
+	content.FormattedBody = fmt.Sprintf("<blockquote>%s</blockquote>%s", event.TextToHTML(quotePlain), content.FormattedBody)
+}
+
+func (mc *MessageConverter) wrapXMAPreviewImage(ctx context.Context, xma *slidetypes.XMAContent) *bridgev2.ConvertedMessagePart {
+	part := xmaPreviewImage(xma)
+	if part == nil {
 		return nil
 	}
 	return mc.wrapMedia(ctx, "xma preview image", 0, mediadl.ReuploadParams{
@@ -61,10 +139,10 @@ func (mc *MessageConverter) wrapXMAPreviewImage(ctx context.Context, xma *slidet
 	})
 }
 
-func (mc *MessageConverter) wrapXMACaption(ctx context.Context, xma *slidetypes.XMAContent) *event.MessageEventContent {
+func (mc *MessageConverter) wrapXMACaption(ctx context.Context, msg *slidetypes.Message, xma *slidetypes.XMAContent, client *instameow.Client) *event.MessageEventContent {
 	var captionHTML string
-	if xma.EyebrowText != "" {
-		captionHTML += fmt.Sprintf("<blockquote>%s</blockquote>", html.EscapeString(xma.EyebrowText))
+	if eyebrow := xmaEyebrowText(msg, xma, client); eyebrow != "" {
+		captionHTML += fmt.Sprintf("<blockquote>%s</blockquote>", html.EscapeString(eyebrow))
 	}
 	if xma.TitleText != "" {
 		title := xma.TitleText
@@ -74,7 +152,10 @@ func (mc *MessageConverter) wrapXMACaption(ctx context.Context, xma *slidetypes.
 		captionHTML += fmt.Sprintf("<strong>%s</strong>", html.EscapeString(title))
 	}
 	if xma.SubtitleText != "" {
-		captionHTML += fmt.Sprintf("<br>%s", html.EscapeString(xma.SubtitleText))
+		if xma.TitleText != "" {
+			captionHTML += "<br>"
+		}
+		captionHTML += html.EscapeString(xma.SubtitleText)
 	}
 	if xma.CaptionBodyText != "" {
 		captionHTML += fmt.Sprintf("<p>%s</p>", event.TextToHTML(xma.CaptionBodyText))
@@ -175,12 +256,12 @@ func xmaLooksLikeWhatsAppButton(xma *slidetypes.XMAContent) bool {
 	return xma != nil && len(xma.CTAButtons) == 1 && strings.HasPrefix(xma.CTAButtons[0].ActionURL, "https://api.whatsapp.com/send")
 }
 
-func (mc *MessageConverter) wrapXMA(ctx context.Context, xma *slidetypes.XMAContent) *bridgev2.ConvertedMessagePart {
+func (mc *MessageConverter) wrapXMA(ctx context.Context, msg *slidetypes.Message, xma *slidetypes.XMAContent, client *instameow.Client) *bridgev2.ConvertedMessagePart {
 	if xma == nil {
 		return nil
 	}
 	previewPart := mc.wrapXMAPreviewImage(ctx, xma)
-	captionPart := mc.wrapXMACaption(ctx, xma)
+	captionPart := mc.wrapXMACaption(ctx, msg, xma, client)
 	if previewPart != nil && captionPart == nil {
 		if buttonsHTML := xmaCTAButtonsHTML(xma.CTAButtons); buttonsHTML != "" {
 			captionPart = ptr.Ptr(format.HTMLToContent(buttonsHTML))
