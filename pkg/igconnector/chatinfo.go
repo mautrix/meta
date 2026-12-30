@@ -376,8 +376,47 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 						Msg("Failed to save FBID for IG chat")
 				}
 			}
+			nextInputMode := slidetypes.InputModeEnabled
+			if readOnly {
+				nextInputMode = info.InputMode
+			}
+			wasReadOnly := meta.IGInputMode != slidetypes.InputModeEnabled
+			if meta.IGInputMode != nextInputMode {
+				meta.IGInputMode = nextInputMode
+				changed = true
+			}
+			if wasReadOnly && !readOnly && info.IsGroup && info.AdminUserIDs == nil {
+				go ic.resyncReadOnlyRevert(info.ID, info.ThreadID)
+			}
 			return
 		},
+	}
+}
+
+func (ic *IGClient) resyncReadOnlyRevert(threadIGID, nativeThreadID string) {
+	cli := ic.Client
+	if cli == nil {
+		return
+	}
+	log := ic.UserLogin.Log.With().
+		Str("action", "resync read-only revert").
+		Str("thread_igid", threadIGID).
+		Logger()
+	ctx := log.WithContext(ic.Main.Bridge.BackgroundCtx)
+	var err error
+	if cli.HasNativeSession() {
+		if nativeThreadID == "" {
+			return
+		}
+		_, err = ic.resyncNativeThread(ctx, nativeThreadID, "read-only revert")
+	} else {
+		if threadIGID == "" {
+			return
+		}
+		_, err = ic.getAndResyncThread(ctx, threadIGID, "read-only revert")
+	}
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to resync group admins after leaving read-only state")
 	}
 }
 

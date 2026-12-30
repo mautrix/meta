@@ -119,8 +119,9 @@ type PortalMetadata struct {
 	// message request or deleting the legacy thread) need the original Facebook key instead.
 	FBThreadKey int64 `json:"fb_thread_key,omitempty"`
 
-	IGID       string `json:"igid,omitempty"`
-	IGThreadID string `json:"ig_thread_id,omitempty"`
+	IGID        string `json:"igid,omitempty"`
+	IGThreadID  string `json:"ig_thread_id,omitempty"`
+	IGInputMode int    `json:"ig_input_mode,omitempty"`
 
 	EphemeralSettingTimestamp int64 `json:"ephemeral_setting_timestamp,omitempty"`
 	CheckedActivityTS         int64 `json:"checked_activity_ts,omitempty"`

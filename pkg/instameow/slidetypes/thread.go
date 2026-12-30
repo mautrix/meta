@@ -40,6 +40,7 @@ const (
 const (
 	InputModeEnabled           = 0
 	InputModeRemovedFromGroup  = 1
+	InputModeLeftGroup         = 2
 	InputModeBroadcastLimited  = 7
 	InputModeSocialChatLimited = 10
 )
