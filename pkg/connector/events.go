@@ -18,6 +18,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
@@ -326,8 +327,10 @@ func (evt *FBEditEvent) ConvertEdit(ctx context.Context, portal *bridgev2.Portal
 }
 
 type EnsureWAChatStateEvent struct {
-	JID types.JID
-	m   *MetaClient
+	JID       types.JID
+	Timestamp time.Time
+	IsFromMe  bool
+	m         *MetaClient
 }
 
 var (
@@ -359,10 +362,15 @@ func (evt *EnsureWAChatStateEvent) GetChatInfo(ctx context.Context, portal *brid
 	switch evt.JID.Server {
 	case types.GroupServer:
 		if portal.MXID != "" {
-			return &bridgev2.ChatInfo{
+			info := &bridgev2.ChatInfo{
 				Type:         ptr.Ptr(database.RoomTypeDefault),
 				ExtraUpdates: updateServerAndThreadType(evt.JID, table.ENCRYPTED_OVER_WA_GROUP),
-			}, nil
+			}
+			if evt.IsFromMe && portal.MessageRequest {
+				info.MessageRequest = ptr.Ptr(false)
+				evt.m.clearHybridMessageRequest(ctx, portal)
+			}
+			return info, nil
 		}
 		groupInfo, err := evt.m.E2EEClient.GetGroupInfo(ctx, evt.JID)
 		if err != nil {
@@ -372,12 +380,26 @@ func (evt *EnsureWAChatStateEvent) GetChatInfo(ctx context.Context, portal *brid
 		return evt.m.wrapWAGroupInfo(groupInfo), nil
 	case types.MessengerServer, types.DefaultUserServer:
 		if portal.MXID != "" {
-			return &bridgev2.ChatInfo{
+			info := &bridgev2.ChatInfo{
 				Type:         ptr.Ptr(database.RoomTypeDM),
 				ExtraUpdates: updateServerAndThreadType(evt.JID, table.ENCRYPTED_OVER_WA_ONE_TO_ONE),
-			}, nil
+			}
+			if evt.IsFromMe && portal.MessageRequest {
+				info.MessageRequest = ptr.Ptr(false)
+				evt.m.clearHybridMessageRequest(ctx, portal)
+			}
+			return info, nil
 		}
-		return evt.m.makeWADirectChatInfo(ctx, evt.JID), nil
+		info := evt.m.makeWADirectChatInfo(ctx, evt.JID)
+		if evt.IsFromMe {
+			if info.MessageRequest != nil && *info.MessageRequest {
+				evt.m.clearHybridMessageRequest(ctx, portal)
+			}
+			info.MessageRequest = ptr.Ptr(false)
+		} else if info.MessageRequest == nil && evt.JID.Server == types.MessengerServer {
+			evt.m.requestHybridThreadKeyAsync(int64(evt.JID.UserInt()), evt.Timestamp)
+		}
+		return info, nil
 	default:
 		return nil, fmt.Errorf("unknown WhatsApp server %s", evt.JID.Server)
 	}
@@ -749,9 +771,26 @@ func (r *FBChatResync) GetSender() bridgev2.EventSender {
 	return bridgev2.EventSender{}
 }
 
+type FBMessageRequestChange struct {
+	*simplevent.ChatInfoChange
+	m *MetaClient
+}
+
+func (evt *FBMessageRequestChange) GetChatInfoChange(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfoChange, error) {
+	if evt.m.hasRepliedToPortal(ctx, portal) {
+		evt.m.clearHybridMessageRequest(ctx, portal)
+		return nil, nil
+	}
+	return evt.ChatInfoChange.GetChatInfoChange(ctx, portal)
+}
+
 func (r *FBChatResync) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
 	if r.Info == nil {
 		return nil, nil
+	}
+	if r.Info.MessageRequest != nil && *r.Info.MessageRequest && r.m.hasRepliedToPortal(ctx, portal) {
+		r.Info.MessageRequest = ptr.Ptr(false)
+		r.m.clearHybridMessageRequest(ctx, portal)
 	}
 	if len(r.Members) > 0 && !r.filled {
 		self := r.Info.Members.MemberMap[networkid.UserID(r.m.UserLogin.ID)]
