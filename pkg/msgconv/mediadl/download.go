@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -42,7 +43,11 @@ var BypassOnionForMedia bool
 
 func SetProxy(proxy string) {
 	parsedURL := exerrors.Must(url.Parse(proxy))
-	mediaHTTPClient.Transport.(*http.Transport).Proxy = http.ProxyURL(parsedURL)
+	base := mediaHTTPClient.Transport
+	if ft, ok := base.(*fnaFallbackTransport); ok {
+		base = ft.base
+	}
+	base.(*http.Transport).Proxy = http.ProxyURL(parsedURL)
 }
 
 func SetHTTP(settings exhttp.ClientSettings) {
@@ -51,6 +56,11 @@ func SetHTTP(settings exhttp.ClientSettings) {
 		settings.InsecureTLS = true
 	}
 	mediaHTTPClient = settings.WithGlobalTimeout(5 * time.Minute).Compile()
+	base := mediaHTTPClient.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	mediaHTTPClient.Transport = &fnaFallbackTransport{base: base}
 	mediaHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if req.URL.Hostname() == "video.xx.fbcdn.net" {
 			return http.ErrUseLastResponse
@@ -118,6 +128,93 @@ func addDownloadHeaders(hdr http.Header, mime string) {
 	hdr.Set("sec-ch-ua-platform", useragent.SecCHPlatform)
 }
 
+func fnaServiceFallback(service string) string {
+	switch service {
+	case "instagram":
+		return "scontent.cdninstagram.com"
+	case "scontent":
+		return "scontent.xx.fbcdn.net"
+	case "external":
+		return "external.xx.fbcdn.net"
+	case "video":
+		return "video.xx.fbcdn.net"
+	default:
+		return ""
+	}
+}
+
+func fnaFallbackHost(host string) string {
+	lower := strings.TrimSuffix(strings.ToLower(host), ".")
+	prefix, ok := strings.CutSuffix(lower, ".fna.fbcdn.net")
+	if !ok || prefix == "" {
+		return ""
+	}
+	label, _, _ := strings.Cut(prefix, ".")
+	if rest, ok := strings.CutPrefix(label, "z-"); ok {
+		first, after, hasDash := strings.Cut(rest, "-")
+		if fallback := fnaServiceFallback(first); fallback != "" {
+			return fallback
+		}
+		if hasDash {
+			label = after
+		}
+	}
+	service, _, _ := strings.Cut(label, "-")
+	return fnaServiceFallback(service)
+}
+
+func isIPv6DialError(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	opErr, ok := errors.AsType[*net.OpError](err)
+	if !ok || opErr.Op != "dial" {
+		return false
+	}
+	tcpAddr, ok := opErr.Addr.(*net.TCPAddr)
+	return ok && tcpAddr != nil && tcpAddr.IP != nil && tcpAddr.IP.To4() == nil
+}
+
+type fnaFallbackTransport struct {
+	base http.RoundTripper
+}
+
+func (t *fnaFallbackTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func (t *fnaFallbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err == nil || req.Context().Err() != nil || !isIPv6DialError(err) {
+		return resp, err
+	}
+	fallbackHost := fnaFallbackHost(req.URL.Hostname())
+	if fallbackHost == "" {
+		return resp, err
+	}
+	fallbackURL := *req.URL
+	if port := req.URL.Port(); port != "" {
+		fallbackURL.Host = net.JoinHostPort(fallbackHost, port)
+	} else {
+		fallbackURL.Host = fallbackHost
+	}
+	fallbackReq := req.Clone(req.Context())
+	fallbackReq.URL = &fallbackURL
+	fallbackReq.Host = ""
+	zerolog.Ctx(req.Context()).Debug().
+		Str("original_host", req.URL.Hostname()).
+		Str("fallback_host", fallbackHost).
+		Err(err).
+		Msg("Retrying media download via dual-stack CDN host after IPv6 dial error")
+	fallbackResp, fallbackErr := t.base.RoundTrip(fallbackReq)
+	if fallbackErr != nil {
+		return nil, fmt.Errorf("%w (fallback %s failed: %w)", err, fallbackHost, fallbackErr)
+	}
+	return fallbackResp, nil
+}
+
 func DownloadAvatar(ctx context.Context, url string) ([]byte, error) {
 	_, resp, err := downloadMedia(ctx, "image/*", url, 5*1024*1024, "", false)
 	if err != nil {
@@ -162,6 +259,10 @@ func downloadMedia(ctx context.Context, mime, url string, maxSize int64, byteRan
 	} else if resp.ContentLength > maxSize {
 		_ = resp.Body.Close()
 		return resp.ContentLength, nil, fmt.Errorf("%w (%.2f MiB)", ErrTooLargeFile, float64(resp.ContentLength)/1024/1024)
+	} else if switchToChunked && byteRange == "" && resp.Request != nil && resp.Request.URL != nil &&
+		resp.Request.URL.Hostname() == "video.xx.fbcdn.net" && req.URL.Hostname() != "video.xx.fbcdn.net" {
+		_ = resp.Body.Close()
+		return downloadChunkedVideo(ctx, mime, resp.Request.URL.String(), maxSize)
 	}
 	zerolog.Ctx(ctx).Debug().Int64("content_length", resp.ContentLength).Msg("Got media response")
 	return resp.ContentLength, resp.Body, nil
@@ -226,7 +327,11 @@ func downloadChunkedVideo(ctx context.Context, mime, url string, maxSize int64) 
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to send HEAD request: %w", err)
-	} else if resp.StatusCode == http.StatusForbidden || (resp.StatusCode == http.StatusOK && resp.Header.Get("Accept-Ranges") != "bytes") {
+	}
+	if resp.Request != nil && resp.Request.URL != nil {
+		url = resp.Request.URL.String()
+	}
+	if resp.StatusCode == http.StatusForbidden || (resp.StatusCode == http.StatusOK && resp.Header.Get("Accept-Ranges") != "bytes") {
 		log.Warn().Int("status_code", resp.StatusCode).
 			Msg("HEAD request failed, falling back to normal download")
 		return downloadMedia(ctx, mime, url, maxSize, "", false)
