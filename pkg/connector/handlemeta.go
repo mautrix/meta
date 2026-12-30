@@ -654,6 +654,9 @@ func (m *MetaClient) handleDeleteThenInsertMessage(tk handlerParams, msg *table.
 func (m *MetaClient) handleDeleteThenInsertMessageRequest(tk handlerParams, msg *table.LSDeleteThenInsertMessageRequest) bridgev2.RemoteEvent {
 	// Status 1 means the thread is in the pending/message request folder.
 	isMessageRequest := msg.MessageRequestStatus == 1
+	if tk.Sync == nil {
+		m.mapPersistedHybridThread(&tk, msg.ThreadKey)
+	}
 	zerolog.Ctx(tk.ctx).Debug().
 		Int64("thread_key", msg.ThreadKey).
 		Int64("portal_thread_id", tk.ID).
@@ -674,21 +677,28 @@ func (m *MetaClient) handleDeleteMessageRequest(tk handlerParams, msg *table.LSD
 }
 
 func (m *MetaClient) updateMessageRequest(tk handlerParams, threadKey int64, isMessageRequest bool, changeType string) bridgev2.RemoteEvent {
+	if tk.Sync != nil && ((tk.Sync.Raw != nil && tk.Sync.Raw.FolderName == folderSpam) || (tk.Sync.Update != nil && tk.Sync.Update.FolderName == folderSpam)) {
+		return nil
+	}
 	if err := m.Main.DB.SetHybridThreadMessageRequest(tk.ctx, m.UserLogin.ID, threadKey, isMessageRequest); err != nil {
 		zerolog.Ctx(tk.ctx).Warn().Err(err).Msg("Failed to persist hybrid message request status")
 	}
 	if tk.Sync != nil {
-		if tk.Sync.Raw != nil && tk.Sync.Raw.FolderName == folderSpam {
-			return nil
-		}
 		tk.Sync.Info.MessageRequest = ptr.Ptr(isMessageRequest)
 		return nil
 	}
-	return m.wrapChatInfoChange(tk.ID, 0, 0, tk.Type, &bridgev2.ChatInfoChange{
+	change := m.wrapChatInfoChange(tk.ID, 0, 0, tk.Type, &bridgev2.ChatInfoChange{
 		ChatInfo: &bridgev2.ChatInfo{
 			MessageRequest: ptr.Ptr(isMessageRequest),
 		},
 	}, changeType)
+	if isMessageRequest {
+		return &FBMessageRequestChange{
+			ChatInfoChange: change,
+			m:              m,
+		}
+	}
+	return change
 }
 
 func (m *MetaClient) handleDeleteThreadKey(tk handlerParams, threadKey int64) bridgev2.RemoteEvent {

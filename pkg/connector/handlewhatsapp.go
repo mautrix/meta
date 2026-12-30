@@ -42,7 +42,12 @@ func (m *MetaClient) e2eeEventHandler(rawEvt any) bool {
 				return m.handleWAMetadataSync(metadataSync)
 			}
 		}
-		if !m.Main.Bridge.QueueRemoteEvent(m.UserLogin, &EnsureWAChatStateEvent{JID: evt.Info.Chat, m: m}).Success {
+		if !m.Main.Bridge.QueueRemoteEvent(m.UserLogin, &EnsureWAChatStateEvent{
+			JID:       evt.Info.Chat,
+			Timestamp: evt.Info.Timestamp,
+			IsFromMe:  evt.Info.IsFromMe,
+			m:         m,
+		}).Success {
 			return false
 		}
 		return m.Main.Bridge.QueueRemoteEvent(m.UserLogin, &WAMessageEvent{FBMessage: evt, m: m}).Success
@@ -55,7 +60,11 @@ func (m *MetaClient) e2eeEventHandler(rawEvt any) bool {
 		if evt.DecryptFailMode == events.DecryptFailHide {
 			return true
 		}
-		if !m.Main.Bridge.QueueRemoteEvent(m.UserLogin, &EnsureWAChatStateEvent{JID: evt.Info.Chat, m: m}).Success {
+		if !m.Main.Bridge.QueueRemoteEvent(m.UserLogin, &EnsureWAChatStateEvent{
+			JID:      evt.Info.Chat,
+			IsFromMe: evt.Info.IsFromMe,
+			m:        m,
+		}).Success {
 			return false
 		}
 		return m.Main.Bridge.QueueRemoteEvent(m.UserLogin, &WAUndecryptableMessage{UndecryptableMessage: evt, m: m}).Success
