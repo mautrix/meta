@@ -229,6 +229,7 @@ type XMAContent struct {
 	Favicon                any              `json:"favicon"`
 	EyebrowText            string           `json:"eyebrow_text"`
 	CollapsibleID          any              `json:"collapsible_id"`
+	IsQuoted               bool             `json:"is_quoted"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
