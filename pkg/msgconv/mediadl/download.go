@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -118,6 +119,62 @@ func addDownloadHeaders(hdr http.Header, mime string) {
 	hdr.Set("sec-ch-ua-platform", useragent.SecCHPlatform)
 }
 
+func fnaFallbackHost(host string) string {
+	lower := strings.ToLower(host)
+	if !strings.HasSuffix(lower, ".fna.fbcdn.net") {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(lower, "instagram."):
+		return "scontent.cdninstagram.com"
+	case strings.HasPrefix(lower, "video."):
+		return "video.xx.fbcdn.net"
+	default:
+		return "scontent.xx.fbcdn.net"
+	}
+}
+
+func isUnreachableIPv6DialError(err error) bool {
+	opErr, ok := errors.AsType[*net.OpError](err)
+	if !ok || opErr.Op != "dial" {
+		return false
+	}
+	tcpAddr, ok := opErr.Addr.(*net.TCPAddr)
+	return ok && tcpAddr.IP != nil && tcpAddr.IP.To4() == nil
+}
+
+func doMediaRequest(req *http.Request) (*http.Response, error) {
+	resp, err := mediaHTTPClient.Do(req)
+	if err == nil || req.Context().Err() != nil || req.Body != nil || !isUnreachableIPv6DialError(err) {
+		return resp, err
+	}
+	targetURL := req.URL
+	if urlErr, ok := errors.AsType[*url.Error](err); ok && urlErr.URL != "" {
+		if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil && parsed.Scheme != "" && parsed.Hostname() != "" {
+			targetURL = parsed
+		}
+	}
+	fallbackHost := fnaFallbackHost(targetURL.Hostname())
+	if fallbackHost == "" {
+		return nil, err
+	}
+	fallbackURL := *targetURL
+	if port := targetURL.Port(); port != "" {
+		fallbackURL.Host = net.JoinHostPort(fallbackHost, port)
+	} else {
+		fallbackURL.Host = fallbackHost
+	}
+	fallbackReq := req.Clone(req.Context())
+	fallbackReq.URL = &fallbackURL
+	fallbackReq.Host = ""
+	zerolog.Ctx(req.Context()).Debug().
+		Str("original_host", targetURL.Hostname()).
+		Str("fallback_host", fallbackHost).
+		Err(err).
+		Msg("Retrying media download via dual-stack CDN host after IPv6 dial error")
+	return mediaHTTPClient.Do(fallbackReq)
+}
+
 func DownloadAvatar(ctx context.Context, url string) ([]byte, error) {
 	_, resp, err := downloadMedia(ctx, "image/*", url, 5*1024*1024, "", false)
 	if err != nil {
@@ -144,7 +201,7 @@ func downloadMedia(ctx context.Context, mime, url string, maxSize int64, byteRan
 		req.Header.Set("Range", byteRange)
 	}
 
-	resp, err := mediaHTTPClient.Do(req)
+	resp, err := doMediaRequest(req)
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to send request: %w", err)
 	} else if resp.StatusCode >= 300 || resp.StatusCode < 200 {
@@ -219,7 +276,7 @@ func downloadChunkedVideo(ctx context.Context, mime, url string, maxSize int64) 
 		return 0, nil, fmt.Errorf("failed to prepare request: %w", err)
 	}
 	addDownloadHeaders(req.Header, mime)
-	resp, err := mediaHTTPClient.Do(req)
+	resp, err := doMediaRequest(req)
 	if err == nil {
 		// There's no body so close it immediately
 		_ = resp.Body.Close()
