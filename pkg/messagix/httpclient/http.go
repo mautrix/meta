@@ -409,6 +409,7 @@ var (
 	ErrRequestFailed            = errors.New("failed to send request")
 	ErrResponseReadFailed       = errors.New("failed to read response body")
 	ErrUnexpectedError          = errors.New("server returned unexpected HTTP status")
+	ErrForbidden                = fmt.Errorf("%w 403", ErrUnexpectedError)
 	ErrRateLimited              = fmt.Errorf("%w 429", ErrUnexpectedError)
 	ErrPageInternalServerError  = errors.New("page returned internal server error")
 	ErrMaxRetriesReached        = errors.New("maximum retries reached")
@@ -691,6 +692,9 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		return response, responseBody, err
 	}
 
+	if response.StatusCode == http.StatusForbidden {
+		return response, responseBody, ErrForbidden
+	}
 	if response.StatusCode >= 400 {
 		// Return the body as well: some APIs only explain what went wrong there.
 		return response, responseBody, fmt.Errorf("%w %d", ErrUnexpectedError, response.StatusCode)

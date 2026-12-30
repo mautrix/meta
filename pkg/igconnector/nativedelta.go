@@ -94,6 +94,12 @@ func (ic *IGClient) handleNativeOp(
 				return ic.handleNativeThreadUpdate(ctx, thread, evt, &update)
 			}
 		}
+	case directtypes.PatchTargetThreadPermissions:
+		if op.Op == "add" || op.Op == "remove" || op.Op == "replace" {
+			handle = func(thread nativeThread) (bridgev2.EventHandlingResult, error) {
+				return ic.resyncNativeDeltaThread(ctx, thread)
+			}
+		}
 	case directtypes.PatchTargetItem:
 		switch op.Op {
 		case "add":

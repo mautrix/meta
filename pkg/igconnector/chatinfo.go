@@ -38,7 +38,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
-func (ic *IGClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+func (ic *IGClient) fetchThreadInfo(ctx context.Context, portal *bridgev2.Portal) (*slidetypes.ThreadInfo, error) {
 	if ic.Client.HasNativeSession() {
 		meta, err := ic.ensureIGID(ctx, portal)
 		if err != nil {
@@ -48,15 +48,27 @@ func (ic *IGClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*
 		if err != nil {
 			return nil, err
 		}
-		return ic.wrapChatInfo(thread.ToSlide(ctx, ic.nativeViewer())), nil
+		return thread.ToSlide(ctx, ic.nativeViewer()), nil
 	}
 	info, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(strconv.FormatInt(metaid.ParseFBPortalID(portal.ID), 10)))
 	if err != nil {
 		return nil, err
-	} else if info.ThreadInfo.AsIGDirectThread == nil {
-		return nil, fmt.Errorf("no thread info received")
 	}
-	return ic.wrapChatInfo(info.ThreadInfo.AsIGDirectThread), nil
+	thread := info.ThreadInfo.AsIGDirectThread
+	if thread == nil {
+		return nil, fmt.Errorf("no thread info received")
+	} else if thread.Viewer == nil || slices.Contains(thread.Users, nil) {
+		return nil, fmt.Errorf("invalid thread info received")
+	}
+	return thread, nil
+}
+
+func (ic *IGClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+	thread, err := ic.fetchThreadInfo(ctx, portal)
+	if err != nil {
+		return nil, err
+	}
+	return ic.wrapChatInfo(thread), nil
 }
 
 func (ic *IGClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
@@ -158,6 +170,45 @@ const (
 	powerAdmin   = 50
 )
 
+func makePowerLevels(readOnly, canReact bool) *bridgev2.PowerLevelOverrides {
+	if !readOnly {
+		return &bridgev2.PowerLevelOverrides{
+			EventsDefault: ptr.Ptr(powerDefault),
+			Invite:        ptr.Ptr(powerDefault),
+			RoomMention:   ptr.Ptr(powerDefault),
+			Events: map[event.Type]int{
+				event.StateRoomName:                powerDefault,
+				event.StateRoomAvatar:              powerDefault,
+				event.StateTopic:                   powerDefault,
+				event.StateBeeperDisappearingTimer: powerDefault,
+				event.EventReaction:                powerDefault,
+			},
+		}
+	}
+	reactionPL := powerAdmin
+	if canReact {
+		reactionPL = powerDefault
+	}
+	return &bridgev2.PowerLevelOverrides{
+		EventsDefault: ptr.Ptr(powerAdmin),
+		Invite:        ptr.Ptr(powerAdmin),
+		RoomMention:   ptr.Ptr(powerAdmin),
+		Events: map[event.Type]int{
+			event.StateRoomName:                powerAdmin,
+			event.StateRoomAvatar:              powerAdmin,
+			event.StateTopic:                   powerAdmin,
+			event.StateBeeperDisappearingTimer: powerAdmin,
+			event.EventEncrypted:               powerDefault,
+			event.EventReaction:                reactionPL,
+			event.EventRedaction:               powerDefault,
+			event.EventUnstablePollResponse:    powerDefault,
+			event.BeeperDeleteChat:             powerDefault,
+			event.BeeperBlockUser:              powerDefault,
+			event.BeeperAcceptMessageRequest:   powerDefault,
+		},
+	}
+}
+
 func (ic *IGClient) saveThreadMappings(ctx context.Context, info *slidetypes.ThreadInfo) error {
 	err := ic.Main.DB.PutFBIDForIGThread(ctx, info.ThreadID, info.ThreadKey, ic.UserLogin.ID)
 	if err != nil {
@@ -231,32 +282,34 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 	} else if info.IsPin != nil {
 		tag = ptr.Ptr(event.RoomTag(""))
 	}
+	readOnly := info.IsReadOnly()
 	members := &bridgev2.ChatMemberList{
 		IsFull:                     true,
 		ExcludeChangesFromTimeline: true,
 		TotalMemberCount:           len(info.Users) + 1,
 		MemberMap:                  make(bridgev2.ChatMemberMap, len(info.Users)+1),
-		PowerLevels: &bridgev2.PowerLevelOverrides{
-			Events: map[event.Type]int{
-				event.StateRoomName:                powerDefault,
-				event.StateRoomAvatar:              powerDefault,
-				event.StateTopic:                   powerDefault,
-				event.StateBeeperDisappearingTimer: powerDefault,
-			},
-			RoomMention: ptr.Ptr(powerDefault),
-		},
+		PowerLevels:                makePowerLevels(readOnly, info.CanReactWhileReadOnly()),
 	}
 	nickMap := make(map[int64]*string, len(info.Nicknames))
 	for _, nick := range info.Nicknames {
 		nickMap[nick.EIMUID] = &nick.Nickname
 	}
-	addMember := func(member *slidetypes.User, userInfo *bridgev2.UserInfo) {
+	addMember := func(member *slidetypes.User, userInfo *bridgev2.UserInfo, isViewer bool) {
 		var powerLevel *int
 		if info.AdminUserIDs != nil {
 			powerLevel = ptr.Ptr(powerDefault)
 			if slices.Contains(info.AdminUserIDs, member.ID) {
 				powerLevel = ptr.Ptr(powerAdmin)
 			}
+		}
+		if readOnly {
+			if isViewer {
+				powerLevel = ptr.Ptr(powerDefault)
+			} else {
+				powerLevel = ptr.Ptr(powerAdmin)
+			}
+		} else if !info.IsGroup {
+			powerLevel = ptr.Ptr(powerDefault)
 		}
 		members.MemberMap.Add(bridgev2.ChatMember{
 			EventSender: ic.makeEventSender(member.InteropMessagingUserFBID),
@@ -267,10 +320,10 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 		})
 	}
 	for _, member := range info.Users {
-		addMember(member, ic.wrapUserInfo(member))
+		addMember(member, ic.wrapUserInfo(member), false)
 	}
 	viewerInfo := ic.wrapViewerInfo(info.Viewer)
-	addMember(info.Viewer, viewerInfo)
+	addMember(info.Viewer, viewerInfo, true)
 	if len(info.Users) == 1 && info.ThreadKey == info.Users[0].InteropMessagingUserFBID {
 		members.OtherUserID = metaid.MakeUserID(info.ThreadKey)
 	} else if len(info.Users) == 0 && info.ThreadKey == info.Viewer.InteropMessagingUserFBID {

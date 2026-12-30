@@ -39,6 +39,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -244,7 +245,7 @@ func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		return nil, fmt.Errorf("unexpected converted request type %T", converted)
 	}
 	if err != nil {
-		return nil, wrapInstagramError(err)
+		return nil, ic.handleSendError(ctx, msg.Portal, err)
 	}
 
 	respMsg := resp.GetMessage()
@@ -288,7 +289,7 @@ func (ic *IGClient) sendNativeStoreSticker(
 	})
 	if err := ic.Client.SendNativeStoreSticker(ctx, req); err != nil {
 		msg.RemovePending(txnID)
-		return nil, wrapInstagramError(err)
+		return nil, ic.handleSendError(ctx, msg.Portal, err)
 	}
 	return &bridgev2.MatrixMessageResponse{Pending: true}, nil
 }
@@ -373,6 +374,29 @@ func (ic *IGClient) getNativeUserID(ctx context.Context, userID networkid.UserID
 }
 
 const errCodeFieldException = 1675030
+
+func (ic *IGClient) handleSendError(ctx context.Context, portal *bridgev2.Portal, err error) error {
+	if err == nil {
+		return nil
+	}
+	if !isFieldException(err) && !errors.Is(err, httpclient.ErrForbidden) {
+		return wrapInstagramError(err)
+	}
+	thread, fetchErr := ic.fetchThreadInfo(ctx, portal)
+	if fetchErr != nil {
+		zerolog.Ctx(ctx).Debug().Err(fetchErr).Msg("Failed to probe thread after send error")
+		return wrapInstagramError(err)
+	} else if !thread.IsReadOnly() {
+		return wrapInstagramError(err)
+	}
+	portal.UpdateInfo(ctx, ic.wrapChatInfo(thread), ic.UserLogin, nil, time.Time{})
+	return bridgev2.WrapErrorInStatus(err).
+		WithMessage("you don't have permission to send messages in this chat").
+		WithErrorReason(event.MessageStatusNoPermission).
+		WithStatus(event.MessageStatusFail).
+		WithIsCertain(true).
+		WithSendNotice(true)
+}
 
 func isFieldException(err error) bool {
 	var gqlErr *types.GraphQLError
@@ -511,7 +535,7 @@ func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixE
 		if err != nil {
 			return err
 		}
-		return wrapInstagramError(ic.Client.EditNativeItem(ctx, meta.IGThreadID, target, text))
+		return ic.handleSendError(ctx, edit.Portal, ic.Client.EditNativeItem(ctx, meta.IGThreadID, target, text))
 	}
 	otid := getOTID(edit.InputTransactionID)
 	messageID, ok := metaid.ParseMessageID(edit.EditTarget.ID).(metaid.ParsedFBMessageID)
@@ -529,7 +553,7 @@ func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixE
 		return ic.Client.EditMessage(ctx, req)
 	})
 	if err != nil {
-		return wrapInstagramError(err)
+		return ic.handleSendError(ctx, edit.Portal, err)
 	}
 	edit.EditTarget.EditCount++
 	return nil

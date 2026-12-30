@@ -109,11 +109,15 @@ type ItemRef struct {
 	ItemType      string
 }
 
+const threadSubtypeSupport = 71
+
 type Thread struct {
 	ThreadID           string                `json:"thread_id"`
 	ThreadV2ID         string                `json:"thread_v2_id"`
 	MessagingThreadKey int64                 `json:"messaging_thread_key"`
 	ThreadTitle        string                `json:"thread_title"`
+	ThreadSubtype      int                   `json:"thread_subtype"`
+	InputMode          int                   `json:"input_mode"`
 	IsGroup            bool                  `json:"is_group"`
 	Users              []*User               `json:"users"`
 	LeftUsers          []*User               `json:"left_users"`
@@ -179,6 +183,7 @@ func (thread *Thread) ToSlideInfo(viewer *User) *slidetypes.ThreadInfo {
 		ThreadKey:      thread.MessagingThreadKey,
 		IsGroup:        thread.IsGroup,
 		ThreadTitle:    thread.ThreadTitle,
+		InputMode:      thread.InputMode,
 		Viewer:         viewer.ToSlide(),
 		IsMuted:        thread.Muted,
 		IsPin:          thread.IsPin,
@@ -186,6 +191,9 @@ func (thread *Thread) ToSlideInfo(viewer *User) *slidetypes.ThreadInfo {
 		Nicknames:      thread.Nicknames,
 
 		LastActivityTimestampMS: jsontime.UnixMilliString{Time: thread.LastActivityAt.Truncate(time.Millisecond)},
+	}
+	if thread.ThreadSubtype == threadSubtypeSupport {
+		info.ThreadSubtype = slidetypes.ThreadSubtypeSupport
 	}
 	if thread.ThreadImage != nil && len(thread.ThreadImage.ImageVersions2.Candidates) > 0 {
 		info.ThreadImageURL = thread.ThreadImage.ImageVersions2.Candidates[0].URL

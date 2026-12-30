@@ -422,6 +422,13 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 		res = ic.handleGroupJoin(portalKey, evt)
 	case *slidetypes.ParticipantLeaveEvent:
 		res = ic.handleGroupLeave(portalKey, evt)
+		if res.Success && !didResync &&
+			evt.LeftParticipantFBID != 0 && evt.LeftParticipantFBID == evt.ViewerFBID &&
+			evt.Thread.AsIGDirectThread != nil && evt.Thread.AsIGDirectThread.InputMode != slidetypes.InputModeEnabled {
+			if _, resyncErr := ic.getAndResyncThread(ctx, d.ThreadIGID, "group leave input mode"); resyncErr != nil {
+				log.Warn().Err(resyncErr).Msg("Failed to resync thread after group leave disabled input")
+			}
+		}
 	case *slidetypes.AdminChangeEvent:
 		// The event shape isn't great for making a chat info change event, just resync the chat info entirely
 		if !didResync {

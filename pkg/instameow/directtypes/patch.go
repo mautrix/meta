@@ -26,6 +26,7 @@ type PatchTargetKind int
 const (
 	PatchTargetUnknown PatchTargetKind = iota
 	PatchTargetThread
+	PatchTargetThreadPermissions
 	PatchTargetItem
 	PatchTargetReaction
 	PatchTargetSeen
@@ -40,9 +41,13 @@ type PatchTarget struct {
 }
 
 func ParsePatchPath(path string) (target PatchTarget) {
-	if threadID, ok := strings.CutPrefix(path, "/direct_v2/inbox/threads/"); ok {
-		if threadID != "" && !strings.Contains(threadID, "/") {
-			target = PatchTarget{Kind: PatchTargetThread, ThreadID: threadID}
+	if rest, ok := strings.CutPrefix(path, "/direct_v2/inbox/threads/"); ok {
+		parts := strings.Split(rest, "/")
+		switch {
+		case len(parts) == 1 && parts[0] != "":
+			target = PatchTarget{Kind: PatchTargetThread, ThreadID: parts[0]}
+		case len(parts) == 2 && parts[0] != "" && (parts[1] == "input_mode" || parts[1] == "broadcast_chat_collaborators"):
+			target = PatchTarget{Kind: PatchTargetThreadPermissions, ThreadID: parts[0]}
 		}
 		return
 	}
