@@ -420,8 +420,20 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 		res = ic.handleThreadImage(portalKey, evt)
 	case *slidetypes.ParticipantJoinEvent:
 		res = ic.handleGroupJoin(portalKey, evt)
+		if res.Success && !didResync && ic.shouldResyncOnGroupJoin(ctx, portalKey, evt) {
+			if _, resyncErr := ic.getAndResyncThread(ctx, d.ThreadIGID, "group join after read-only"); resyncErr != nil {
+				log.Warn().Err(resyncErr).Msg("Failed to resync thread after group join")
+			}
+		}
 	case *slidetypes.ParticipantLeaveEvent:
 		res = ic.handleGroupLeave(portalKey, evt)
+		if res.Success && !didResync &&
+			evt.LeftParticipantFBID != 0 && evt.LeftParticipantFBID == evt.ViewerFBID &&
+			evt.Thread.AsIGDirectThread != nil && evt.Thread.AsIGDirectThread.InputMode != slidetypes.InputModeEnabled {
+			if _, resyncErr := ic.getAndResyncThread(ctx, d.ThreadIGID, "group leave input mode"); resyncErr != nil {
+				log.Warn().Err(resyncErr).Msg("Failed to resync thread after group leave disabled input")
+			}
+		}
 	case *slidetypes.AdminChangeEvent:
 		// The event shape isn't great for making a chat info change event, just resync the chat info entirely
 		if !didResync {
@@ -745,6 +757,23 @@ func (ic *IGClient) handleGroupJoin(portalKey networkid.PortalKey, evt *slidetyp
 		Name:    &evt.Thread.AsIGDirectThread.ThreadTitle,
 		Members: members,
 	})
+}
+
+func (ic *IGClient) shouldResyncOnGroupJoin(ctx context.Context, portalKey networkid.PortalKey, evt *slidetypes.ParticipantJoinEvent) bool {
+	ownFBID := metaid.ParseUserLoginID(ic.UserLogin.ID)
+	if evt.Thread.AsIGDirectThread != nil {
+		for _, member := range evt.Thread.AsIGDirectThread.Users {
+			if member != nil && member.InteropMessagingUserFBID == ownFBID {
+				return true
+			}
+		}
+	}
+	portal, err := ic.Main.Bridge.GetExistingPortalByKey(ctx, portalKey)
+	if err != nil || portal == nil {
+		return false
+	}
+	mode := portal.Metadata.(*metaid.PortalMetadata).IGInputMode
+	return mode == slidetypes.InputModeRemovedFromGroup || mode == slidetypes.InputModeLeftGroup
 }
 
 func (ic *IGClient) handleGroupLeave(portalKey networkid.PortalKey, evt *slidetypes.ParticipantLeaveEvent) bridgev2.EventHandlingResult {

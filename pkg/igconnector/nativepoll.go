@@ -100,7 +100,7 @@ func (ic *IGClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.Mat
 	})
 	if err = ic.Client.CreateNativeGroupPoll(ctx, portalMeta.IGThreadID, otid, content.Question.GetText(), options); err != nil {
 		msg.RemovePending(txnID)
-		return nil, wrapInstagramError(err)
+		return nil, ic.handleSendError(ctx, msg.Portal, err)
 	}
 	return &bridgev2.MatrixMessageResponse{Pending: true}, nil
 }

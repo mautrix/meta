@@ -34,6 +34,15 @@ const (
 	ThreadSubtypeDirectBusiness ThreadSubtype = "IG_BUSINESS_ACCOUNT_ONE_TO_ONE"
 	ThreadSubtypeAIBot          ThreadSubtype = "IG_AI_BOT_ONE_TO_ONE"
 	ThreadSubtypeGroup          ThreadSubtype = "IGD_GROUP"
+	ThreadSubtypeSupport        ThreadSubtype = "IG_SUPPORT_MESSAGING_THREAD"
+)
+
+const (
+	InputModeEnabled           = 0
+	InputModeRemovedFromGroup  = 1
+	InputModeLeftGroup         = 2
+	InputModeBroadcastLimited  = 7
+	InputModeSocialChatLimited = 10
 )
 
 type SlideMessages = Edged[Node[*Message]]
@@ -144,6 +153,29 @@ type Nickname struct {
 type ThreadCapabilities struct {
 	Capabilities0 string `json:"capabilities_0"`
 	Capabilities1 string `json:"capabilities_1"`
+}
+
+func (ti *ThreadInfo) IsReadOnly() bool {
+	if ti.IsGroup && ti.InputMode == InputModeRemovedFromGroup {
+		return true
+	}
+	if ti.SystemFolder == "PENDING" || ti.SystemFolder == "SPAM" {
+		return false
+	}
+	if ti.ThreadSubtype == ThreadSubtypeSupport {
+		return true
+	}
+	if ti.InputMode == InputModeEnabled {
+		return false
+	}
+	if !ti.IsGroup && len(ti.Users) == 1 && ti.Users[0] != nil && ti.Users[0].AIAgentType == "official_meta_assistant" {
+		return false
+	}
+	return true
+}
+
+func (ti *ThreadInfo) CanReactWhileReadOnly() bool {
+	return ti.InputMode == InputModeBroadcastLimited || ti.InputMode == InputModeSocialChatLimited
 }
 
 type ReadReceipt struct {
