@@ -161,6 +161,8 @@ func (mc *MessageConverter) ToMatrix(
 			}
 			// Replies to instants don't have any media on web, but do have the quote text
 			if content.XMA != nil && content.XMA.EyebrowText != "" {
+				part.Content.EnsureHasHTML()
+				part.Content.Body = fmt.Sprintf("> %s\n\n%s", strings.ReplaceAll(content.XMA.EyebrowText, "\n", "\n> "), part.Content.Body)
 				part.Content.FormattedBody = fmt.Sprintf(
 					"<blockquote>%s</blockquote>%s",
 					html.EscapeString(content.XMA.EyebrowText),

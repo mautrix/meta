@@ -705,8 +705,11 @@ func (xma *XMA) toSlide(item *Item) *slidetypes.XMAContent {
 		}
 	}
 	switch item.ItemType {
-	case "xma_story_share":
+	case "xma_reel_share", "xma_story_share":
 		content.EyebrowText = item.AuxiliaryText
+		if item.OriginalMediaIGID != 0 && content.TargetURL != "" {
+			content.TargetID = strconv.FormatInt(item.OriginalMediaIGID, 10)
+		}
 	case "xma_clip", "xma_media_share":
 		if item.OriginalMediaIGID != 0 {
 			content.TargetID = strconv.FormatInt(item.OriginalMediaIGID, 10)
