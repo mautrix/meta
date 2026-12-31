@@ -19,7 +19,6 @@ package igconv
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -39,6 +38,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"go.mau.fi/mautrix-meta/pkg/msgconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/textfmt"
 )
@@ -479,7 +479,7 @@ func errorToNotice(err error, attachmentContainerType string, content any) *brid
 }
 
 func unsupportedContentToExtra(content any) map[string]any {
-	if marshaled, _ := json.Marshal(content); len(marshaled) > 50000 {
+	if msgconv.JSONSize(content) > 42000 {
 		return map[string]any{
 			"fi.mau.meta.unsupported_slide_content_too_long": true,
 		}

@@ -196,17 +196,21 @@ func (mc *MessageConverter) ToMatrix(
 		}
 		extra := make(map[string]any)
 		if hasRelationSnippet {
-			extra["com.beeper.relation_snippet"] = msg.ReplySnippet
-			// This is extremely hacky
-			isReaction := strings.Contains(msg.ReplySnippet, "Reacted")
-			if isReaction {
-				extra["com.beeper.raw_reaction"] = content.Body
-			} else if msg.Text != "" {
-				extra["com.beeper.raw_reply_text"] = content.Body
-			}
+			rawBody := content.Body
 			content.Body = strings.TrimSpace(fmt.Sprintf("%s\n\n%s", msg.ReplySnippet, content.Body))
 			if content.FormattedBody != "" {
 				content.FormattedBody = strings.TrimSpace(fmt.Sprintf("%s\n\n%s", html.EscapeString(msg.ReplySnippet), content.FormattedBody))
+			}
+			budget := ExtraBudget(ctx, portal, content, extra)
+			snippet := TruncateJSONString(msg.ReplySnippet, budget, false)
+			extra["com.beeper.relation_snippet"] = snippet
+			budget -= JSONStringSize(snippet)
+			// This is extremely hacky
+			isReaction := strings.Contains(msg.ReplySnippet, "Reacted")
+			if isReaction {
+				extra["com.beeper.raw_reaction"] = TruncateJSONString(rawBody, budget, false)
+			} else if msg.Text != "" {
+				extra["com.beeper.raw_reply_text"] = TruncateJSONString(rawBody, budget, false)
 			}
 			switch msg.ReplySourceTypeV2 {
 			case table.ReplySourceTypeIGStoryShare:
@@ -593,8 +597,12 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 	}
 	parts := []*bridgev2.ConvertedMessagePart{converted}
 	if att.TitleText != "" || att.CaptionBodyText != "" {
-		converted.Extra["com.beeper.meta.full_post_title"] = att.TitleText
-		converted.Extra["com.beeper.meta.caption_body_text"] = att.CaptionBodyText
+		portal, _ := ctx.Value(mediadl.ContextKeyPortal).(*bridgev2.Portal)
+		budget := ExtraBudget(ctx, portal, converted.Content, converted.Extra)
+		title := TruncateJSONString(att.TitleText, budget, false)
+		converted.Extra["com.beeper.meta.full_post_title"] = title
+		budget -= JSONStringSize(title)
+		converted.Extra["com.beeper.meta.caption_body_text"] = TruncateJSONString(att.CaptionBodyText, budget, false)
 	}
 	return parts
 }

@@ -61,6 +61,7 @@ type XMAFetchMeta struct {
 	TargetURL string `json:"target_url,omitempty"`
 	TargetID  int64  `json:"target_id,omitempty"`
 	IsStory   bool   `json:"is_story,omitempty"`
+	FullTitle string `json:"full_title,omitempty"`
 }
 
 type GhostMetadata struct {
