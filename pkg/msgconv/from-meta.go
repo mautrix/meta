@@ -593,8 +593,8 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 	}
 	parts := []*bridgev2.ConvertedMessagePart{converted}
 	if att.TitleText != "" || att.CaptionBodyText != "" {
-		converted.Extra["com.beeper.meta.full_post_title"] = att.TitleText
-		converted.Extra["com.beeper.meta.caption_body_text"] = att.CaptionBodyText
+		converted.Extra["com.beeper.meta.full_post_title"] = TruncateExtraText(att.TitleText)
+		converted.Extra["com.beeper.meta.caption_body_text"] = TruncateExtraText(att.CaptionBodyText)
 	}
 	return parts
 }

@@ -17,12 +17,27 @@
 package msgconv
 
 import (
+	"unicode/utf8"
+
 	"maunium.net/go/mautrix/bridgev2"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metadb"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/textfmt"
 )
+
+const MaxExtraTextBytes = 4096
+
+func TruncateExtraText(text string) string {
+	if len(text) <= MaxExtraTextBytes {
+		return text
+	}
+	cutoff := MaxExtraTextBytes
+	for cutoff > 0 && !utf8.RuneStart(text[cutoff]) {
+		cutoff--
+	}
+	return text[:cutoff] + "…"
+}
 
 type MessageConverter struct {
 	Bridge          *bridgev2.Bridge

@@ -45,6 +45,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"go.mau.fi/mautrix-meta/pkg/msgconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
@@ -198,7 +199,7 @@ func (mc *MessageConverter) wrapXMA(ctx context.Context, xma *slidetypes.XMACont
 			Content: captionPart,
 		}
 		if xma.TitleText != "" {
-			part.Extra = map[string]any{"com.beeper.meta.full_post_title": xma.TitleText}
+			part.Extra = map[string]any{"com.beeper.meta.full_post_title": msgconv.TruncateExtraText(xma.TitleText)}
 		}
 		return part
 	} else if captionPart != nil {
@@ -253,8 +254,9 @@ func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMACon
 	if targetURL != nil && (targetURL.Scheme == "https" || targetURL.Scheme == "http") && targetURL.Host != "" {
 		basePart.Extra["external_url"] = targetURL.String()
 	}
-	if xma.TitleText != "" {
-		basePart.Extra["com.beeper.meta.full_post_title"] = xma.TitleText
+	fullTitle := msgconv.TruncateExtraText(xma.TitleText)
+	if fullTitle != "" {
+		basePart.Extra["com.beeper.meta.full_post_title"] = fullTitle
 	}
 	if targetURL == nil {
 		basePart.Extra["fi.mau.instagram.xma_fetch_status"] = "unrecognized url"
@@ -289,7 +291,7 @@ func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMACon
 			Kind:      "permanent",
 			MediaType: mediaType,
 			Base:      filterUnresolvedMediaContent(basePart.Content),
-			FullTitle: xma.TitleText,
+			FullTitle: fullTitle,
 		}
 		basePart.DBMetadata.(*metaid.MessageMetadata).XMAFetchMeta = &metaid.XMAFetchMeta{
 			TargetURL: targetURL.String(),
@@ -315,8 +317,8 @@ func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMACon
 		basePart.Extra["fi.mau.instagram.xma_fetch_status"] = fetchStatus
 		return basePart
 	}
-	if xma.TitleText != "" {
-		resultPart.Extra["com.beeper.meta.full_post_title"] = xma.TitleText
+	if fullTitle != "" {
+		resultPart.Extra["com.beeper.meta.full_post_title"] = fullTitle
 	}
 	return resultPart
 }
@@ -366,7 +368,7 @@ func (mc *MessageConverter) FetchUnresolvedXMA(
 		return nil, err
 	}
 	if unresolvedMediaContent.FullTitle != "" {
-		resultPart.Extra["com.beeper.meta.full_post_title"] = unresolvedMediaContent.FullTitle
+		resultPart.Extra["com.beeper.meta.full_post_title"] = msgconv.TruncateExtraText(unresolvedMediaContent.FullTitle)
 	}
 	if resultMeta, ok := resultPart.DBMetadata.(*metaid.MessageMetadata); ok {
 		resultMeta.IGItemID = msgMeta.IGItemID
