@@ -225,6 +225,7 @@ const cookieLoginJS = `(messenger => {
 		return Promise.resolve({})
 	}
 	window.mautrixMetaLogin = true
+	const stopInterval = clearInterval.bind(window)
 	const declineCookies = setInterval(() => {
 		let shown
 		try {
@@ -240,7 +241,7 @@ const cookieLoginJS = `(messenger => {
 			button.click()
 		}
 		if (button || shown === false) {
-			clearInterval(declineCookies)
+			stopInterval(declineCookies)
 		}
 	}, 200)
 	setTimeout(() => {
@@ -254,10 +255,10 @@ const cookieLoginJS = `(messenger => {
 	if (messenger && (location.origin === "https://www.facebook.com" || location.origin === "https://web.facebook.com")) {
 		const redirect = setInterval(() => {
 			if (location.href === location.origin + "/checkpoint/?next=" + encodeURIComponent(location.origin + "/")) {
-				clearInterval(redirect)
+				stopInterval(redirect)
 				location.href = location.origin + "/checkpoint/?next=https%3A%2F%2Fwww.messenger.com%2F"
-			} else if (!/^\/(checkpoint|two_step_verification|two_factor|auth_platform|afad|challengepicker)(\/|$)/.test(location.pathname) && +window.require?.("CurrentUserInitialData")?.USER_ID) {
-				clearInterval(redirect)
+			} else if (!/^\/+(?:login\/)?(checkpoint|challenge|two_step_verification|two_factor|auth_platform|afad|challengepicker|consent|privacy\/consent|terms\/unblock)(\/|$)/i.test(location.pathname) && +window.require?.("CurrentUserInitialData")?.USER_ID) {
+				stopInterval(redirect)
 				location.href = "https://www.messenger.com/?no_redirect=true"
 			}
 		}, 100)
