@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/matrix"
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/util/l10n"
@@ -45,6 +46,7 @@ const instagramExtractJS = `(() => {
 		return Promise.resolve({})
 	}
 	window.mautrixInstagramLogin = true
+	const stopInterval = clearInterval.bind(window)
 	const config = name => {
 		try {
 			return require(name)
@@ -70,7 +72,7 @@ const instagramExtractJS = `(() => {
 			fallback[fallback.length - 1].click()
 		}
 		if (fallback || (clicked.size && !decline) || (initial && polaris && !shown) || Date.now() - started > 30000) {
-			clearInterval(declineCookies)
+			stopInterval(declineCookies)
 		}
 	}, 500)
 	return Promise.resolve({})
@@ -238,7 +240,7 @@ func loginWithCookies(
 	client.SetInstagramNativeSession(nativeSession)
 	loginID := metaid.MakeUserLoginID(ownFBID)
 	var loginUA string
-	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
+	if req, ok := ctx.Value(matrix.ProvisioningKeyRequest).(*http.Request); ok && req != nil {
 		loginUA = req.Header.Get("User-Agent")
 	}
 

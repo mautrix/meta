@@ -16,6 +16,7 @@ import (
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/matrix"
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/util/l10n"
@@ -224,6 +225,7 @@ const cookieLoginJS = `(messenger => {
 		return Promise.resolve({})
 	}
 	window.mautrixMetaLogin = true
+	const stopInterval = clearInterval.bind(window)
 	const declineCookies = setInterval(() => {
 		let shown
 		try {
@@ -239,7 +241,7 @@ const cookieLoginJS = `(messenger => {
 			button.click()
 		}
 		if (button || shown === false) {
-			clearInterval(declineCookies)
+			stopInterval(declineCookies)
 		}
 	}, 200)
 	setTimeout(() => {
@@ -253,10 +255,10 @@ const cookieLoginJS = `(messenger => {
 	if (messenger && (location.origin === "https://www.facebook.com" || location.origin === "https://web.facebook.com")) {
 		const redirect = setInterval(() => {
 			if (location.href === location.origin + "/checkpoint/?next=" + encodeURIComponent(location.origin + "/")) {
-				clearInterval(redirect)
+				stopInterval(redirect)
 				location.href = location.origin + "/checkpoint/?next=https%3A%2F%2Fwww.messenger.com%2F"
-			} else if (+window.require?.("CurrentUserInitialData")?.USER_ID) {
-				clearInterval(redirect)
+			} else if (!/^\/+(?:login\/)?(checkpoint|challenge|two_step_verification|two_factor|auth_platform|afad|challengepicker|consent|privacy\/consent|terms\/unblock)(\/|$)/i.test(location.pathname) && +window.require?.("CurrentUserInitialData")?.USER_ID) {
+				stopInterval(redirect)
 				location.href = "https://www.messenger.com/?no_redirect=true"
 			}
 		}, 100)
@@ -368,7 +370,7 @@ func loginWithCookies(
 		return nil, fmt.Errorf("logged-in account does not match cookies")
 	}
 	var loginUA string
-	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
+	if req, ok := ctx.Value(matrix.ProvisioningKeyRequest).(*http.Request); ok && req != nil {
 		loginUA = req.Header.Get("User-Agent")
 	}
 	ul, err := bridgeUser.NewLogin(ctx, &database.UserLogin{
