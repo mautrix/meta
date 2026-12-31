@@ -240,6 +240,10 @@ func bundleNativeThread(evt *simplevent.ChatResync, thread *slidetypes.ThreadInf
 }
 
 func (ic *IGClient) getAndResyncThread(ctx context.Context, threadIGID, source string) (networkid.PortalKey, error) {
+	return ic.resyncThread(ctx, threadIGID, source, false)
+}
+
+func (ic *IGClient) resyncThread(ctx context.Context, threadIGID, source string, skipEmpty bool) (networkid.PortalKey, error) {
 	zerolog.Ctx(ctx).Debug().Str("thread_igid", threadIGID).Msg("Fetching and resyncing thread")
 	resp, err := ic.Client.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(threadIGID))
 	if err != nil {
@@ -250,15 +254,22 @@ func (ic *IGClient) getAndResyncThread(ctx context.Context, threadIGID, source s
 			Msg("No thread info received for portal resync")
 		return networkid.PortalKey{}, nil
 	}
+	thread := resp.ThreadInfo.AsIGDirectThread
 	zerolog.Ctx(ctx).Trace().
-		Any("thread_resp", resp.ThreadInfo.AsIGDirectThread).
+		Any("thread_resp", thread).
 		Msg("Response for thread resync fetch")
+	if skipEmpty && (thread.SlideMessages == nil || len(thread.SlideMessages.Edges) == 0) {
+		zerolog.Ctx(ctx).Debug().
+			Str("thread_igid", threadIGID).
+			Msg("Ignoring empty thread for portal resync")
+		return networkid.PortalKey{}, nil
+	}
 	// This should be done by extra updates in the chat resync anyway, but do it here just to be safe
-	err = ic.saveThreadMappings(ctx, resp.ThreadInfo.AsIGDirectThread)
+	err = ic.saveThreadMappings(ctx, thread)
 	if err != nil {
 		return networkid.PortalKey{}, fmt.Errorf("failed to save FBID for IG thread %s: %w", threadIGID, err)
 	}
-	evt := ic.wrapChatResync(resp.ThreadInfo.AsIGDirectThread, true, source)
+	evt := ic.wrapChatResync(thread, true, source)
 	res := ic.UserLogin.QueueRemoteEvent(evt)
 	if !res.Success {
 		return evt.PortalKey, res.Error
@@ -293,7 +304,7 @@ func (ic *IGClient) resyncMissingThread(threadIGID string, resync func(ctx conte
 	log.Warn().Msg("Giving up on resyncing missing thread")
 }
 
-func (ic *IGClient) ensurePortal(ctx context.Context, threadIGID string, allowCreate bool, source string) (networkid.PortalKey, bool, error) {
+func (ic *IGClient) ensurePortal(ctx context.Context, threadIGID string, allowCreate, skipEmpty bool, source string) (networkid.PortalKey, bool, error) {
 	if threadIGID == "" {
 		return networkid.PortalKey{}, false, nil
 	} else if fbid, err := ic.Main.DB.GetFBIDForIGChat(ctx, threadIGID, ic.UserLogin.ID); err != nil {
@@ -310,7 +321,7 @@ func (ic *IGClient) ensurePortal(ctx context.Context, threadIGID string, allowCr
 	if !allowCreate {
 		return networkid.PortalKey{}, false, nil
 	}
-	key, err := ic.getAndResyncThread(ctx, threadIGID, source)
+	key, err := ic.resyncThread(ctx, threadIGID, source, skipEmpty)
 	return key, true, err
 }
 
@@ -349,6 +360,7 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 		return nil
 	}
 	allowCreate := true
+	skipEmpty := false
 	switch evt := d.Data.(type) {
 	case *slidetypes.NativePatchEvent:
 		return ic.handleNativeDelta(ctx, evt)
@@ -359,7 +371,8 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 	case *slidetypes.PinThreadEvent:
 		allowCreate = evt.IsPinned
 	case *slidetypes.UpdateThreadFolderEvent:
-		allowCreate = evt.Folder != "OTHER"
+		allowCreate = evt.Folder != "OTHER" && evt.Folder != "PENDING" && evt.Folder != "SPAM"
+		skipEmpty = true
 		log = log.With().
 			Str("folder", evt.Folder).
 			Str("ig_inbox_folder", evt.IGInboxFolder).
@@ -381,10 +394,16 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 		}
 	}
 
-	portalKey, didResync, err := ic.ensurePortal(ctx, d.ThreadIGID, allowCreate, fmt.Sprintf("delta %s", d.TypeName))
+	portalKey, didResync, err := ic.ensurePortal(ctx, d.ThreadIGID, allowCreate, skipEmpty, fmt.Sprintf("delta %s", d.TypeName))
 	if errors.Is(err, httpclient.ErrRateLimited) {
 		log.Warn().Err(err).Msg("Failed to get info for missing thread, will retry later")
-		go ic.resyncMissingThread(d.ThreadIGID, ic.getAndResyncThread)
+		resync := ic.getAndResyncThread
+		if skipEmpty {
+			resync = func(ctx context.Context, threadID, source string) (networkid.PortalKey, error) {
+				return ic.resyncThread(ctx, threadID, source, true)
+			}
+		}
+		go ic.resyncMissingThread(d.ThreadIGID, resync)
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("failed to ensure portal for thread %s: %w", d.ThreadIGID, err)
@@ -656,9 +675,8 @@ func (ic *IGClient) handleThreadFolder(portalKey networkid.PortalKey, folder str
 	isRequest := folder == "PENDING" || folder == "SPAM"
 	return ic.UserLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
 		EventMeta: simplevent.EventMeta{
-			Type:         bridgev2.RemoteEventChatInfoChange,
-			PortalKey:    portalKey,
-			CreatePortal: !isRequest && folder != "OTHER",
+			Type:      bridgev2.RemoteEventChatInfoChange,
+			PortalKey: portalKey,
 		},
 		ChatInfoChange: &bridgev2.ChatInfoChange{
 			ChatInfo: &bridgev2.ChatInfo{MessageRequest: &isRequest},
