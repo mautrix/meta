@@ -39,24 +39,25 @@ import (
 )
 
 type Item struct {
-	ItemID            string             `json:"item_id"`
-	MessageID         string             `json:"message_id"`
-	ClientContext     string             `json:"client_context"`
-	UserID            int64              `json:"user_id"`
-	Timestamp         jsontime.UnixMicro `json:"timestamp"`
-	ItemType          string             `json:"item_type"`
-	IsSentByViewer    bool               `json:"is_sent_by_viewer"`
-	EditCount         int                `json:"edit_count"`
-	Text              string             `json:"text"`
-	MentionedEntities []*MentionedEntity `json:"mentioned_entities"`
-	RepliedToMessage  *Item              `json:"replied_to_message"`
-	Media             *Media             `json:"media"`
-	VisualMedia       *VisualMedia       `json:"visual_media"`
-	AuxiliaryText     string             `json:"auxiliary_text"`
-	OriginalMediaIGID int64              `json:"original_media_igid"`
-	MediaShare        *Media             `json:"media_share"`
-	Profile           *User              `json:"profile"`
-	Link              *struct {
+	ItemID             string               `json:"item_id"`
+	MessageID          string               `json:"message_id"`
+	ClientContext      string               `json:"client_context"`
+	UserID             int64                `json:"user_id"`
+	Timestamp          jsontime.UnixMicro   `json:"timestamp"`
+	ScheduledTimestamp types.StringOrNumber `json:"scheduled_timestamp"`
+	ItemType           string               `json:"item_type"`
+	IsSentByViewer     bool                 `json:"is_sent_by_viewer"`
+	EditCount          int                  `json:"edit_count"`
+	Text               string               `json:"text"`
+	MentionedEntities  []*MentionedEntity   `json:"mentioned_entities"`
+	RepliedToMessage   *Item                `json:"replied_to_message"`
+	Media              *Media               `json:"media"`
+	VisualMedia        *VisualMedia         `json:"visual_media"`
+	AuxiliaryText      string               `json:"auxiliary_text"`
+	OriginalMediaIGID  int64                `json:"original_media_igid"`
+	MediaShare         *Media               `json:"media_share"`
+	Profile            *User                `json:"profile"`
+	Link               *struct {
 		Text        string `json:"text"`
 		LinkContext *struct {
 			LinkURL      string `json:"link_url"`
@@ -300,6 +301,9 @@ func ItemIDTime(id string) (time.Time, bool) {
 func ItemUserPKs(items []*Item) []int64 {
 	var pks []int64
 	for _, item := range items {
+		if item.Ignored() {
+			continue
+		}
 		if !item.IsSentByViewer {
 			pks = append(pks, item.UserID)
 		}
@@ -318,6 +322,9 @@ func ItemUserPKs(items []*Item) []int64 {
 func ItemPollVoterPKs(items []*Item) []int64 {
 	var pks []int64
 	for _, item := range items {
+		if item.Ignored() {
+			continue
+		}
 		if len(item.DirectGroupPoll) > 0 && item.DirectGroupPoll[0] != nil {
 			pks = append(pks, item.DirectGroupPoll[0].VoterPKs()...)
 		}
@@ -651,7 +658,7 @@ var xmaItemTypes = exmaps.NewSetWithItems([]string{
 var ignoredItemTypes = exmaps.NewSetWithItems([]string{"avatar_reaction", "drag_and_drop_reaction", "profile_picture_reaction"})
 
 func (item *Item) Ignored() bool {
-	return ignoredItemTypes.Has(item.ItemType)
+	return (item.ScheduledTimestamp != "" && item.ScheduledTimestamp != "0") || ignoredItemTypes.Has(item.ItemType)
 }
 
 func (item *Item) UnmarshalJSON(data []byte) error {
