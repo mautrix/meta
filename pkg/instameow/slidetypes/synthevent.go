@@ -31,6 +31,7 @@ func (*Disconnected) isClientEvent()            {}
 func (*AuthError) isClientEvent()               {}
 func (*SeqIDUpdate) isClientEvent()             {}
 func (*ReconnectionStateUpdate) isClientEvent() {}
+func (*CookiesUpdated) isClientEvent()          {}
 func (*Delta) isClientEvent()                   {}
 func (*TypingNotification) isClientEvent()      {}
 
@@ -58,3 +59,5 @@ type SeqIDUpdate struct {
 type ReconnectionStateUpdate struct {
 	State json.RawMessage
 }
+
+type CookiesUpdated struct{}

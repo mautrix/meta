@@ -134,7 +134,7 @@ func cookieListToFields(cookies []cookies.MetaCookieName, domain string, require
 }
 
 func (m *MetaCookieLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
-	return &bridgev2.LoginStep{
+	step := &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeCookies,
 		StepID:       LoginStepIDCookies,
 		Instructions: msgStepCookiesInstructions.Message(),
@@ -149,7 +149,18 @@ func (m *MetaCookieLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error
 			InitJS:            instagramInitJS,
 			ExtractJS:         instagramExtractJS,
 		},
-	}, nil
+	}
+	if deviceCookies, err := m.Main.loadInstagramWebDeviceCookies(ctx, m.User); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to load Instagram web device for cookie login")
+	} else if len(deviceCookies.GetNames()) > 0 {
+		step.CookiesParams.InitialCookies = instagramWebviewCookies(
+			deviceCookies,
+			string(cookies.IGCookieMachineID),
+			string(cookies.IGCookieDeviceID),
+			string(cookies.MetaCookieDatr),
+		)
+	}
+	return step, nil
 }
 
 func (m *MetaCookieLogin) Cancel() {}
@@ -302,6 +313,26 @@ func loginWithCookies(
 	}, nil
 }
 
+func (ic *IGConnector) loadInstagramWebDeviceCookies(ctx context.Context, user *bridgev2.User) (*cookies.Cookies, error) {
+	loginCookies := &cookies.Cookies{Platform: types.Instagram}
+	loginCookies.UpdateValues(nil)
+	if ic == nil || ic.DB == nil || user == nil || user.User == nil {
+		return loginCookies, nil
+	}
+	webDevice, err := ic.DB.GetInstagramWebDevice(ctx, user.MXID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load Instagram web device: %w", err)
+	}
+	if webDevice != nil {
+		loginCookies.Set(cookies.IGCookieMachineID, webDevice.MachineID)
+		loginCookies.Set(cookies.IGCookieDeviceID, webDevice.DeviceID)
+		if webDevice.Datr != "" {
+			loginCookies.Set(cookies.MetaCookieDatr, webDevice.Datr)
+		}
+	}
+	return loginCookies, nil
+}
+
 func (ic *IGConnector) saveInstagramWebDevice(ctx context.Context, user *bridgev2.User, c *cookies.Cookies) {
 	if ic.DB == nil || c == nil {
 		return
@@ -323,6 +354,9 @@ func submitInstagramCookies(ctx context.Context, conn *IGConnector, user *bridge
 	c := &cookies.Cookies{Platform: types.Instagram}
 	strCookiesCopy := map[cookies.MetaCookieName]string{}
 	for key, val := range strCookies {
+		if val == "" {
+			continue
+		}
 		strCookiesCopy[cookies.MetaCookieName(key)] = val
 	}
 	c.UpdateValues(strCookiesCopy)

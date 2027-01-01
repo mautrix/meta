@@ -19,6 +19,8 @@ const (
 	// MetaCookieDatr seems to be a session ID that's displayed in security settings
 	MetaCookieDatr             MetaCookieName = "datr"
 	MetaCookieDevicePixelRatio MetaCookieName = "dpr"
+	MetaCookiePSL              MetaCookieName = "ps_l"
+	MetaCookiePSN              MetaCookieName = "ps_n"
 
 	// FBCookieXS is the main session cookie for Facebook
 	FBCookieXS MetaCookieName = "xs"
@@ -47,7 +49,17 @@ const (
 
 var FBRequiredCookies = []MetaCookieName{FBCookieXS, FBCookieCUser, MetaCookieDatr}
 var IGRequiredCookies = []MetaCookieName{IGCookieSessionID, IGCookieCSRFToken, IGCookieDSUserID}
-var IGOptionalCookies = []MetaCookieName{IGCookieRUR, IGCookieSHBID, IGCookieSHBTS, IGCookieMachineID, IGCookieDeviceID}
+var IGOptionalCookies = []MetaCookieName{
+	MetaCookieDatr,
+	IGCookieRUR,
+	IGCookieSHBID,
+	IGCookieSHBTS,
+	IGCookieMachineID,
+	IGCookieDeviceID,
+	MetaCookiePSL,
+	MetaCookiePSN,
+}
+var igRawRoutingCookies = []MetaCookieName{IGCookieRUR, IGCookieSHBID, IGCookieSHBTS}
 
 type Cookies struct {
 	Platform types.Platform
@@ -83,7 +95,9 @@ func (c *Cookies) String() string {
 	defer c.lock.RUnlock()
 	var out []string
 	for k, v := range c.values {
-		out = append(out, fmt.Sprintf("%s=%s", k, v))
+		if v != "" {
+			out = append(out, fmt.Sprintf("%s=%s", k, v))
+		}
 	}
 	return strings.Join(out, "; ")
 }
@@ -195,7 +209,8 @@ func (c *Cookies) SetWWWClaim(claim string) {
 
 // CookieUpdate describes what a response did to the stored cookies.
 type CookieUpdate struct {
-	// Changed is true if any stored cookie value was added, changed or removed.
+	// Changed is true if any stored cookie value was added, changed or removed,
+	// excluding Instagram's ephemeral rur cookie which rotates on every response.
 	Changed bool
 	// RemovedSession is true if the response removed a session or user ID cookie
 	// (xs, c_user, sessionid or ds_user_id).
@@ -218,6 +233,9 @@ func (c *Cookies) UpdateFromResponse(r *http.Response) (update CookieUpdate) {
 	now := time.Now()
 	for _, cookie := range r.Cookies() {
 		name := MetaCookieName(cookie.Name)
+		if c.Platform == types.Instagram && slices.Contains(igRawRoutingCookies, name) {
+			continue
+		}
 		oldValue, existed := c.values[name]
 		if cookie.MaxAge < 0 || (cookie.MaxAge == 0 && !cookie.Expires.IsZero() && cookie.Expires.Before(now)) {
 			delete(c.values, name)
@@ -232,7 +250,9 @@ func (c *Cookies) UpdateFromResponse(r *http.Response) (update CookieUpdate) {
 	}
 	if c.Platform == types.Instagram {
 		for _, rawCookie := range r.Header.Values("Set-Cookie") {
-			c.updateRawIGRoutingCookie(rawCookie, now)
+			if c.updateRawIGRoutingCookie(rawCookie, now) {
+				update.Changed = true
+			}
 		}
 	}
 	if wwwClaim := r.Header.Get("x-ig-set-www-claim"); wwwClaim != "" {
@@ -241,15 +261,15 @@ func (c *Cookies) UpdateFromResponse(r *http.Response) (update CookieUpdate) {
 	return
 }
 
-func (c *Cookies) updateRawIGRoutingCookie(rawCookie string, now time.Time) {
+func (c *Cookies) updateRawIGRoutingCookie(rawCookie string, now time.Time) bool {
 	pair, attributes, _ := strings.Cut(rawCookie, ";")
 	name, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
 	if !ok {
-		return
+		return false
 	}
 	cookieName := MetaCookieName(strings.TrimSpace(name))
-	if !slices.Contains(IGOptionalCookies, cookieName) {
-		return
+	if !slices.Contains(igRawRoutingCookies, cookieName) {
+		return false
 	}
 
 	var maxAge *int64
@@ -270,10 +290,13 @@ func (c *Cookies) updateRawIGRoutingCookie(rawCookie string, now time.Time) {
 			expired = err == nil && expires.Before(now)
 		}
 	}
+	oldValue, existed := c.values[cookieName]
 	remove := (maxAge != nil && *maxAge <= 0) || (maxAge == nil && expired)
 	if remove {
 		delete(c.values, cookieName)
-	} else {
-		c.values[cookieName] = strings.TrimSpace(value)
+		return existed && cookieName != IGCookieRUR
 	}
+	trimmed := strings.TrimSpace(value)
+	c.values[cookieName] = trimmed
+	return cookieName != IGCookieRUR && (!existed || oldValue != trimmed)
 }

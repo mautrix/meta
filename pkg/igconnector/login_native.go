@@ -229,16 +229,11 @@ func (m *MetaNativeLogin) newClient(ctx context.Context) error {
 	}
 	loginCookies := &cookies.Cookies{Platform: types.Instagram}
 	loginCookies.UpdateValues(nil)
-	if !m.nativeLogin && m.Main.DB != nil {
-		webDevice, err := m.Main.DB.GetInstagramWebDevice(ctx, userID)
+	if !m.nativeLogin {
+		var err error
+		loginCookies, err = m.Main.loadInstagramWebDeviceCookies(ctx, m.User)
 		if err != nil {
-			return fmt.Errorf("failed to load Instagram web device: %w", err)
-		} else if webDevice != nil {
-			loginCookies.Set(cookies.IGCookieMachineID, webDevice.MachineID)
-			loginCookies.Set(cookies.IGCookieDeviceID, webDevice.DeviceID)
-			if webDevice.Datr != "" {
-				loginCookies.Set(cookies.MetaCookieDatr, webDevice.Datr)
-			}
+			return err
 		}
 	}
 	client, err := getInstaNativeClient(
@@ -579,19 +574,38 @@ func (m *MetaNativeLogin) instagramWebviewSessionCookies() []bridgev2.LoginCooki
 	return instagramWebviewCookies(loginCookies, loginCookies.GetNames()...)
 }
 
+func isInstagramHTTPOnlyCookie(name cookies.MetaCookieName) bool {
+	switch name {
+	case cookies.IGCookieSessionID,
+		cookies.MetaCookieDatr,
+		cookies.IGCookieDeviceID,
+		cookies.IGCookieMachineID,
+		cookies.IGCookieRUR,
+		cookies.IGCookieSHBID,
+		cookies.IGCookieSHBTS,
+		cookies.MetaCookiePSL,
+		cookies.MetaCookiePSN:
+		return true
+	default:
+		return false
+	}
+}
+
 func instagramWebviewCookies(loginCookies *cookies.Cookies, names ...string) []bridgev2.LoginCookie {
 	initialCookies := make([]bridgev2.LoginCookie, 0, len(names))
 	for _, name := range names {
-		value := loginCookies.Get(cookies.MetaCookieName(name))
-		if value == "" {
+		metaName := cookies.MetaCookieName(name)
+		value := loginCookies.Get(metaName)
+		if value == "" || strings.ContainsAny(value, ";\r\n") {
 			continue
 		}
 		initialCookies = append(initialCookies, bridgev2.LoginCookie{
 			Name:     name,
 			Value:    value,
 			Domain:   ".instagram.com",
+			Path:     "/",
 			Secure:   true,
-			HTTPOnly: name == string(cookies.IGCookieSessionID),
+			HTTPOnly: isInstagramHTTPOnlyCookie(metaName),
 		})
 	}
 	return initialCookies

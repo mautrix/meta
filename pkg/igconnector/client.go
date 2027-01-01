@@ -58,6 +58,7 @@ type IGClient struct {
 
 	stopConnectAttempt    atomic.Pointer[context.CancelFunc]
 	vettedDeviceNonceLock sync.Mutex
+	cookieLock            sync.Mutex
 	stopChatBackfill      atomic.Pointer[context.CancelFunc]
 	chatBackfillLock      sync.Mutex
 	newLogin              bool
@@ -111,6 +112,23 @@ var _ bridgev2.NetworkAPI = (*IGClient)(nil)
 func (ic *IGClient) saveNativeSession(ctx context.Context, session *types.InstagramNativeSession) error {
 	ic.LoginMeta.InstagramNativeSession = session
 	return ic.UserLogin.Save(ctx)
+}
+
+func (ic *IGClient) saveCookies(ctx context.Context) {
+	if ic.Main.Bridge.Background {
+		return
+	}
+	ic.cookieLock.Lock()
+	defer ic.cookieLock.Unlock()
+	if cli := ic.Client; cli == nil || ic.LoginMeta.Cookies == nil || cli.GetCookies() != ic.LoginMeta.Cookies {
+		zerolog.Ctx(ctx).Debug().Msg("Not saving updated cookies of a client that is no longer active")
+		return
+	}
+	if err := ic.UserLogin.Save(ctx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save updated cookies")
+	} else {
+		zerolog.Ctx(ctx).Debug().Msg("Saved updated cookies")
+	}
 }
 
 func (ic *IGClient) ensureIGClient() {
@@ -181,8 +199,10 @@ func (ic *IGClient) errorToBridgeState(ctx context.Context, err error) (state *s
 		if ic.LoginMeta.InstagramNativeSession == nil {
 			ic.Main.saveInstagramWebDevice(ctx, ic.UserLogin.User, ic.LoginMeta.Cookies)
 		}
+		ic.cookieLock.Lock()
 		ic.LoginMeta.Cookies = nil
 		err = ic.UserLogin.Save(ctx)
+		ic.cookieLock.Unlock()
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to save user login after clearing cookies")
 		}
@@ -428,7 +448,9 @@ func (ic *IGClient) LogoutRemote(ctx context.Context) {
 		}
 	}
 	ic.Disconnect()
+	ic.cookieLock.Lock()
 	ic.LoginMeta.Cookies = nil
+	ic.cookieLock.Unlock()
 }
 
 func (ic *IGClient) refreshVettedDeviceNonces(ctx context.Context, force bool) {
