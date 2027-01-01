@@ -12,6 +12,8 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/tidwall/gjson"
 
+	"go.mau.fi/util/shape"
+
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -32,12 +34,12 @@ func parseOpenIgnitionDelta(ctx context.Context, data []byte) (int64, *table.LST
 	for _, raw := range wrapper.Data.Payloads {
 		var delta slidetypes.Delta
 		if err := json.Unmarshal(raw, &delta); err != nil {
-			log.Warn().Err(err).Str("type_name", gjson.GetBytes(raw, "__typename").Str).Msg("Failed to parse open ignition payload")
+			log.Warn().Err(err).Str("type_name", gjson.GetBytes(raw, "__typename").Str).Strs("payload_keys", shape.JSON(raw, 4)).Msg("Failed to parse open ignition payload")
 			continue
 		}
 		seqID = max(seqID, delta.UQSeqID)
 		if handled, err := addOpenDelta(tbl, &delta); err != nil {
-			log.Warn().Err(err).Str("type_name", delta.TypeName).Int64("seq_id", delta.UQSeqID).Msg("Failed to convert open ignition payload")
+			log.Warn().Err(err).Str("type_name", delta.TypeName).Int64("seq_id", delta.UQSeqID).Strs("payload_keys", shape.JSON(raw, 4)).Msg("Failed to convert open ignition payload")
 		} else if !handled {
 			log.Debug().Str("type_name", delta.TypeName).Int64("seq_id", delta.UQSeqID).Msg("Ignoring open ignition payload")
 		}
