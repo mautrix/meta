@@ -201,6 +201,11 @@ func (c *HTTPClient) MakeGraphQLRequest(ctx context.Context, name string, variab
 	}
 
 	payload := c.NewHTTPQuery()
+	if c.parent.GetPlatform() == types.Instagram {
+		if av := c.configs.BrowserConfigTable.CurrentUserInitialData.NonFacebookUserID; av != "0" {
+			payload.Av = av
+		}
+	}
 	payload.FbAPICallerClass = graphQLDoc.CallerClass
 	if payload.FbAPICallerClass == "" {
 		payload.FbAPICallerClass = "RelayModern"
@@ -228,7 +233,7 @@ func (c *HTTPClient) MakeGraphQLRequest(ctx context.Context, name string, variab
 	headers.Set("sec-fetch-mode", "cors")
 	headers.Set("sec-fetch-site", "same-origin")
 	headers.Set("origin", c.parent.GetEndpoint("base_url"))
-	headers.Set("referer", c.parent.GetEndpoint("messages")+"/")
+	headers.Set("referer", strings.TrimSuffix(c.parent.GetEndpoint("messages"), "/")+"/")
 
 	reqUrl := c.parent.GetEndpoint(cmp.Or(graphQLDoc.EndpointName, "graphql"))
 	//c.Logger.Info().Any("url", reqUrl).Any("payload", string(payloadBytes)).Any("headers", headers).Msg("Sending graphQL request.")
