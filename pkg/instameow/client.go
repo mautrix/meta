@@ -169,6 +169,11 @@ func NewClient(params ClientParams) *Client {
 	c.SetEventHandler(params.EventHandler)
 	c.configs = httpclient.NewConfigs(c)
 	c.http = httpclient.NewHTTPClient(c, c.configs, params.Settings)
+	c.http.OnCookiesUpdated = func(ctx context.Context) {
+		if err := c.eventHandler(ctx, &slidetypes.CookiesUpdated{}); err != nil {
+			c.log.Err(err).Msg("Failed to handle cookies updated event")
+		}
+	}
 	c.http.SetInstagramNativeMode(c.mobileSession.Load() != nil)
 	c.socketStopped.Set()
 	c.streamControllerStopped.Set()
@@ -182,10 +187,12 @@ func (c *Client) SetSaveNativeSession(fn func(context.Context, *types.InstagramN
 func (c *Client) SetEventHandler(handler func(context.Context, slidetypes.ClientEvent) error) {
 	if handler == nil {
 		handler = func(_ context.Context, evt slidetypes.ClientEvent) error {
-			if _, ok := evt.(*slidetypes.ReconnectionStateUpdate); ok {
+			switch evt.(type) {
+			case *slidetypes.ReconnectionStateUpdate, *slidetypes.CookiesUpdated:
 				return nil
+			default:
+				return fmt.Errorf("event handler disabled")
 			}
-			return fmt.Errorf("event handler disabled")
 		}
 	}
 	c.eventHandler = handler

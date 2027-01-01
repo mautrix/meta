@@ -736,10 +736,14 @@ func (c *HTTPClient) updateCookies(ctx context.Context, resp *http.Response) {
 	c.OnCookiesUpdated(ctx)
 }
 
-// Redirects only reach this point when checkHTTPRedirect refused to follow them
-// (login, checkpoint, challenge, consent and suspension pages).
+// 3xx redirects only reach this point when checkHTTPRedirect refused to follow
+// them (login, checkpoint, challenge, consent and suspension pages); Instagram
+// also follows redirects to /accounts/login without deleting sessionid.
 func isAccountRedirect(resp *http.Response) bool {
-	return resp.StatusCode >= 300 && resp.StatusCode < 400
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return true
+	}
+	return resp.Request != nil && resp.Request.URL != nil && strings.HasPrefix(resp.Request.URL.Path, "/accounts/login")
 }
 
 func (c *HTTPClient) BuildHeaders(withCookies, isSecFetchDocument bool) http.Header {

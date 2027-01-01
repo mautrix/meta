@@ -194,6 +194,9 @@ func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientE
 		return nil
 	case *slidetypes.ReconnectionStateUpdate:
 		return ic.Main.DB.PutReconnectionState(ctx, ic.UserLogin.ID, evt.State)
+	case *slidetypes.CookiesUpdated:
+		ic.saveCookies(context.WithoutCancel(ctx))
+		return nil
 	case *slidetypes.ResnapshotRequired:
 		ic.cancelPeriodicReconnect()
 		_ = ic.doWaitMailboxProcessed(ctx)
