@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,6 +52,8 @@ type SocketOptions struct {
 	AppID          string
 	UserID         string
 	DeviceID       string
+	RegionHint     string
+	WebParity      bool
 }
 
 type Socket struct {
@@ -519,6 +522,20 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 func (s *Socket) getConnHeaders() http.Header {
 	h := http.Header{}
 
+	if s.WebParity {
+		h.Set("accept-encoding", "gzip, deflate, br, zstd")
+		h.Set("accept-language", "en-US,en;q=0.9")
+		h.Set("cache-control", "no-cache")
+		h.Set("cookie", s.GetCookies())
+		h.Set("origin", s.Origin)
+		h.Set("pragma", "no-cache")
+		h.Set("sec-fetch-dest", "empty")
+		h.Set("sec-fetch-mode", "websocket")
+		h.Set("sec-fetch-site", "same-site")
+		h.Set("user-agent", useragent.UserAgent)
+		return h
+	}
+
 	h.Set("cookie", s.GetCookies())
 	h.Set("user-agent", useragent.UserAgent)
 	h.Set("origin", s.Origin)
@@ -530,26 +547,53 @@ func (s *Socket) getConnHeaders() http.Header {
 }
 
 func (s *Socket) getConnURL() string {
-	query := &url.Values{}
-	query.Add("x-dgw-appid", s.AppID)
-	query.Add("x-dgw-appversion", "0")
+	if !s.WebParity {
+		query := &url.Values{}
+		query.Add("x-dgw-appid", s.AppID)
+		query.Add("x-dgw-appversion", "0")
+		if s.Facebook {
+			query.Add("x-dgw-authtype", "1:0")
+		} else {
+			query.Add("x-dgw-authtype", "6:0")
+		}
+		query.Add("x-dgw-version", "5")
+		query.Add("x-dgw-uuid", s.UserID)
+		query.Add("x-dgw-tier", "prod")
+		if s.LoggingID {
+			query.Add("x-dgw-loggingid", uuid.NewString())
+		}
+		query.Add("x-dgw-deviceid", s.DeviceID)
+		if s.AppStreamGroup != "" {
+			query.Add("x-dgw-app-stream-group", s.AppStreamGroup)
+		}
+		return s.WSURL + "?" + query.Encode()
+	}
+	authType := "6:0"
 	if s.Facebook {
-		query.Add("x-dgw-authtype", "1:0")
-		//query.Add("x-dgw-regionhint", "TODO")
-	} else {
-		query.Add("x-dgw-authtype", "6:0")
+		authType = "1:0"
 	}
-	query.Add("x-dgw-version", "5") // DGWVER_BIG_IDS
-	query.Add("x-dgw-uuid", s.UserID)
-	query.Add("x-dgw-tier", "prod")
+	var b strings.Builder
+	b.WriteString(s.WSURL)
+	b.WriteString("?x-dgw-appid=")
+	b.WriteString(url.QueryEscape(s.AppID))
+	b.WriteString("&x-dgw-appversion=0&x-dgw-authtype=")
+	b.WriteString(authType)
+	b.WriteString("&x-dgw-version=5&x-dgw-uuid=")
+	b.WriteString(url.QueryEscape(s.UserID))
+	b.WriteString("&x-dgw-tier=prod")
 	if s.LoggingID {
-		query.Add("x-dgw-loggingid", uuid.NewString())
+		b.WriteString("&x-dgw-loggingid=")
+		b.WriteString(uuid.NewString())
 	}
-	query.Add("x-dgw-deviceid", s.DeviceID)
+	if s.Facebook && s.RegionHint != "" {
+		b.WriteString("&x-dgw-regionhint=")
+		b.WriteString(url.QueryEscape(s.RegionHint))
+	}
+	b.WriteString("&x-dgw-deviceid=")
+	b.WriteString(url.QueryEscape(s.DeviceID))
 	if s.AppStreamGroup != "" {
-		query.Add("x-dgw-app-stream-group", s.AppStreamGroup)
+		b.WriteString("&x-dgw-app-stream-group=")
+		b.WriteString(url.QueryEscape(s.AppStreamGroup))
 	}
-
-	encodedQuery := query.Encode()
-	return s.WSURL + "?" + encodedQuery
+	return b.String()
 }

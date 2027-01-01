@@ -62,7 +62,11 @@ func (c *Client) doE2EERequest(ctx context.Context, endpoint string, body url.Va
 	req.Header.Set("sec-fetch-mode", "cors")
 	req.Header.Set("sec-fetch-site", "cross-site")
 	req.Header.Set("origin", c.GetEndpoint("base_url"))
-	req.Header.Set("referer", c.GetEndpoint("messages")+"/")
+	referer := c.GetEndpoint("messages") + "/"
+	if c.Platform.IsMessengerWeb() {
+		referer = strings.TrimRight(c.GetEndpoint("messages"), "/") + "/"
+	}
+	req.Header.Set("referer", referer)
 	zerolog.Ctx(ctx).Trace().
 		Str("url", addr).
 		Any("body", body).

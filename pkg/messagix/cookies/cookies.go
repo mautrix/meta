@@ -30,6 +30,8 @@ const (
 	FBCookieWindowDimensions MetaCookieName = "wd"
 	FBCookiePresence         MetaCookieName = "presence"
 	FBCookieOO               MetaCookieName = "oo"
+	FBCookiePSL              MetaCookieName = "ps_l"
+	FBCookiePSN              MetaCookieName = "ps_n"
 
 	// IGCookieSessionID is the main session cookie for Instagram
 	IGCookieSessionID MetaCookieName = "sessionid"
@@ -78,12 +80,53 @@ func (c *Cookies) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &c.values)
 }
 
+var preferredCookieOrder = map[MetaCookieName]int{
+	MetaCookieDatr:             1,
+	FBCookieSB:                 2,
+	FBCookiePSL:                3,
+	FBCookiePSN:                4,
+	MetaCookieDevicePixelRatio: 5,
+	FBCookieWindowDimensions:   6,
+	FBCookieCUser:              7,
+	FBCookieXS:                 8,
+	FBCookieFR:                 9,
+	FBCookieOO:                 10,
+	FBCookiePresence:           11,
+}
+
 func (c *Cookies) String() string {
 	c.lock.RLock()
 	defer c.lock.RUnlock()
-	var out []string
-	for k, v := range c.values {
-		out = append(out, fmt.Sprintf("%s=%s", k, v))
+	if len(c.values) == 0 {
+		return ""
+	}
+	if !c.Platform.IsMessengerWeb() {
+		out := make([]string, 0, len(c.values))
+		for k, v := range c.values {
+			out = append(out, fmt.Sprintf("%s=%s", k, v))
+		}
+		return strings.Join(out, "; ")
+	}
+	keys := make([]MetaCookieName, 0, len(c.values))
+	for k := range c.values {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b MetaCookieName) int {
+		ia, ib := preferredCookieOrder[a], preferredCookieOrder[b]
+		switch {
+		case ia > 0 && ib > 0:
+			return ia - ib
+		case ia > 0:
+			return -1
+		case ib > 0:
+			return 1
+		default:
+			return strings.Compare(string(a), string(b))
+		}
+	})
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, fmt.Sprintf("%s=%s", k, c.values[k]))
 	}
 	return strings.Join(out, "; ")
 }

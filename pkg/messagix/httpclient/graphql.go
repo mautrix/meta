@@ -228,7 +228,11 @@ func (c *HTTPClient) MakeGraphQLRequest(ctx context.Context, name string, variab
 	headers.Set("sec-fetch-mode", "cors")
 	headers.Set("sec-fetch-site", "same-origin")
 	headers.Set("origin", c.parent.GetEndpoint("base_url"))
-	headers.Set("referer", c.parent.GetEndpoint("messages")+"/")
+	referer := c.parent.GetEndpoint("messages") + "/"
+	if c.parent.GetPlatform().IsMessengerWeb() {
+		referer = strings.TrimRight(c.parent.GetEndpoint("messages"), "/") + "/"
+	}
+	headers.Set("referer", referer)
 
 	reqUrl := c.parent.GetEndpoint(cmp.Or(graphQLDoc.EndpointName, "graphql"))
 	//c.Logger.Info().Any("url", reqUrl).Any("payload", string(payloadBytes)).Any("headers", headers).Msg("Sending graphQL request.")

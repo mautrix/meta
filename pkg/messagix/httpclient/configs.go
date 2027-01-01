@@ -24,6 +24,11 @@ type Configs struct {
 	ParentThreadKeys   []int64
 
 	MessengerOpenWrite bool
+
+	MessengerOpenIgnitionStart     bool
+	MessengerOpenIgnition          bool
+	MessengerOpenIgnitionMaxStarts int64
+	MessengerOpenMailboxSeqID      int64 `json:"-"`
 }
 
 func NewConfigs(client Client) *Configs {

@@ -105,6 +105,10 @@ func NewModuleParser(client Client, http *HTTPClient, configs *Configs) *ModuleP
 
 func (m *ModuleParser) Load(ctx context.Context, page string) error {
 	m.configs.MessengerOpenWrite = false
+	m.configs.MessengerOpenIgnitionStart = false
+	m.configs.MessengerOpenIgnition = false
+	m.configs.MessengerOpenIgnitionMaxStarts = 0
+	m.configs.MessengerOpenMailboxSeqID = 0
 	htmlData, err := m.http.fetchPageData(ctx, page)
 	if err != nil {
 		return err

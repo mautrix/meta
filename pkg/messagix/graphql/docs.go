@@ -15,6 +15,7 @@ type GraphQLDoc struct {
 const IGDSlideDeltaProcessorQuery = "27931342966497053"
 const IGDirectRealtimeDeltasQuery = "282349697915770536482741491576"
 const IGDTypingIndicatorClientSubscription = "27563068933278040"
+const FBMessengerOpenUQPPDeltasQuery = "41345125538411776"
 
 var GraphQLDocs = map[string]GraphQLDoc{
 	"EBAddDeviceGraphQLEBFetchVirtualDeviceInfoQuery": {
@@ -69,6 +70,10 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		DocID:        "6195354443842040",
 		FriendlyName: "LSPlatformGraphQLLightspeedRequestForIGDQuery",
 		SlowQuery:    true,
+	},
+	"FBMessengerOpenMailboxQuery": {
+		DocID:        "27131407876551703",
+		FriendlyName: "FBMessengerOpenMailboxQuery",
 	},
 	"MAWCatQuery": {
 		DocID:        "29559957360285299",
