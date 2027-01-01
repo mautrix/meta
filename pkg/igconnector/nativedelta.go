@@ -100,6 +100,8 @@ func (ic *IGClient) handleNativeOp(
 			var item directtypes.Item
 			if err := json.Unmarshal(op.Value, &item); err != nil {
 				return ignoreInvalidNativeOp(ctx, err)
+			} else if item.Ignored() {
+				return bridgev2.EventHandlingResultIgnored, nil
 			} else if item.ClientContext != "" && ic.pendingGroupCreations.Has(item.ClientContext) {
 				zerolog.Ctx(ctx).Debug().
 					Str("offline_threading_id", item.ClientContext).
@@ -223,9 +225,7 @@ func (ic *IGClient) resyncNativeRequests(ctx context.Context) {
 func (ic *IGClient) handleNativeItem(
 	ctx context.Context, thread nativeThread, evt *slidetypes.NativePatchEvent, item *directtypes.Item,
 ) (bridgev2.EventHandlingResult, error) {
-	if item.Ignored() {
-		return bridgev2.EventHandlingResultIgnored, nil
-	} else if item.ItemType != "action_log" {
+	if item.ItemType != "action_log" {
 		items := []*directtypes.Item{item}
 		fbids := map[int64]int64{}
 		if err := ic.resolveNativeUsers(ctx, fbids, directtypes.ItemUserPKs(items), directtypes.ItemPollVoterPKs(items)); err != nil {
@@ -322,7 +322,7 @@ func (ic *IGClient) handleNativeEdit(ctx context.Context, thread nativeThread, i
 	var item directtypes.Item
 	if err := json.Unmarshal(value, &item); err != nil {
 		return ignoreInvalidNativeOp(ctx, err)
-	} else if (item.ItemType != "text" && item.ItemType != "link") || item.EditCount == 0 {
+	} else if item.Ignored() || (item.ItemType != "text" && item.ItemType != "link") || item.EditCount == 0 {
 		zerolog.Ctx(ctx).Debug().Str("item_type", item.ItemType).Msg("Ignoring native item replace")
 		return bridgev2.EventHandlingResultIgnored, nil
 	}
