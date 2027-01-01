@@ -527,3 +527,21 @@ func (t *ReportThreadViewOpenTask) GetLabel() string {
 func (t *ReportThreadViewOpenTask) Create() (any, string) {
 	return t, fmt.Sprintf("report_thread_view_open_%d", t.ThreadKey)
 }
+
+type VerifyThreadsActivityStatusTask struct {
+	ServerMode      []string       `json:"server_mode"`
+	FromTimestampMs int64          `json:"from_timestamp_ms"`
+	Threads         map[string]any `json:"threads"`
+	SessionID       *string        `json:"session_id"`
+}
+
+func (t *VerifyThreadsActivityStatusTask) GetLabel() string {
+	return TaskLabels["VerifyThreadsActivityStatus"]
+}
+
+func (t *VerifyThreadsActivityStatusTask) Create() (any, string) {
+	if t.Threads == nil {
+		t.Threads = map[string]any{}
+	}
+	return t, "verify_threads_activity_status"
+}

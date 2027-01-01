@@ -23,22 +23,24 @@ const (
 	mailboxResubscribeEchoWindow    = 5 * time.Second
 )
 
+type MailboxSequenceBumpEvent struct {
+	SequenceID int64
+}
+
 type mailboxResnapshotState struct {
 	sync.Mutex
-	session       uint64
-	sessionCtx    context.Context
-	pending       bool
-	pendingForced bool
-	pendingSeq    int64
-	running       bool
-	timer         *time.Timer
-	timerGen      uint64
-	cancelRun     context.CancelFunc
-	last          time.Time
-	backoff       time.Duration
-	lastActivity  map[int64]int64
-	echoCursor    string
-	echoUntil     time.Time
+	session      uint64
+	sessionCtx   context.Context
+	pending      bool
+	running      bool
+	timer        *time.Timer
+	timerGen     uint64
+	cancelRun    context.CancelFunc
+	last         time.Time
+	backoff      time.Duration
+	lastActivity map[int64]int64
+	echoCursor   string
+	echoUntil    time.Time
 }
 
 func (st *mailboxResnapshotState) clearLocked() {
@@ -52,8 +54,6 @@ func (st *mailboxResnapshotState) clearLocked() {
 		st.cancelRun = nil
 	}
 	st.pending = false
-	st.pendingForced = false
-	st.pendingSeq = 0
 }
 
 func (st *mailboxResnapshotState) stopLocked() {
@@ -271,7 +271,7 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 					Int64("sequence_id", seq).
 					Int64("open_ignition_seq_id", current).
 					Msg("Open ignition didn't cover sequence bump")
-				c.scheduleMailboxResnapshotForSeq(ctx, session, seq)
+				c.HandleEvent(ctx, &MailboxSequenceBumpEvent{SequenceID: seq})
 			}
 		})
 	} else if c.configs.MessengerOpenWrite {
@@ -282,7 +282,7 @@ func (c *Client) handleMailboxSequenceBump(ctx context.Context, tbl *table.LSTab
 func (c *Client) scheduleMailboxResnapshot(ctx context.Context) {
 	c.mailboxResnapshot.Lock()
 	defer c.mailboxResnapshot.Unlock()
-	c.scheduleMailboxResnapshotLocked(ctx, true, 0)
+	c.scheduleMailboxResnapshotLocked(ctx)
 }
 
 func (c *Client) scheduleMailboxResnapshotSession(ctx context.Context, session uint64) {
@@ -291,26 +291,12 @@ func (c *Client) scheduleMailboxResnapshotSession(ctx context.Context, session u
 	if session == 0 || c.mailboxResnapshot.session != session {
 		return
 	}
-	c.scheduleMailboxResnapshotLocked(ctx, true, 0)
+	c.scheduleMailboxResnapshotLocked(ctx)
 }
 
-func (c *Client) scheduleMailboxResnapshotForSeq(ctx context.Context, session uint64, seq int64) {
-	c.mailboxResnapshot.Lock()
-	defer c.mailboxResnapshot.Unlock()
-	if session == 0 || c.mailboxResnapshot.session != session {
-		return
-	}
-	c.scheduleMailboxResnapshotLocked(ctx, false, seq)
-}
-
-func (c *Client) scheduleMailboxResnapshotLocked(ctx context.Context, forced bool, seq int64) {
+func (c *Client) scheduleMailboxResnapshotLocked(ctx context.Context) {
 	if c.mailboxResnapshot.sessionCtx == nil || c.mailboxResnapshot.sessionCtx.Err() != nil || ctx.Err() != nil {
 		return
-	}
-	if forced {
-		c.mailboxResnapshot.pendingForced = true
-	} else if seq > c.mailboxResnapshot.pendingSeq {
-		c.mailboxResnapshot.pendingSeq = seq
 	}
 	if c.mailboxResnapshot.pending {
 		return
@@ -344,8 +330,6 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	ctx := c.mailboxResnapshot.sessionCtx
 	c.mailboxResnapshot.timer = nil
 	c.mailboxResnapshot.pending = false
-	c.mailboxResnapshot.pendingForced = false
-	c.mailboxResnapshot.pendingSeq = 0
 	if ctx == nil || ctx.Err() != nil {
 		c.mailboxResnapshot.Unlock()
 		return
@@ -409,15 +393,10 @@ func (c *Client) resnapshotMailbox(gen uint64) {
 	c.mailboxResnapshot.last = time.Now()
 	if snapshotOK {
 		c.mailboxResnapshot.backoff = 0
-		if sameSession && !c.mailboxResnapshot.pendingForced && c.mailboxResnapshot.pending && c.mailboxResnapshot.pendingSeq > 0 && snapshotSeqID >= c.mailboxResnapshot.pendingSeq {
-			c.mailboxResnapshot.pending = false
-			c.mailboxResnapshot.pendingSeq = 0
-		}
 	} else if rateLimited {
 		c.mailboxResnapshot.backoff = min(max(c.mailboxResnapshot.backoff*2, mailboxResnapshotInitialBackoff), mailboxResnapshotMaxBackoff)
 		if sameSession {
 			c.mailboxResnapshot.pending = true
-			c.mailboxResnapshot.pendingForced = true
 		}
 	}
 	backoff := c.mailboxResnapshot.backoff

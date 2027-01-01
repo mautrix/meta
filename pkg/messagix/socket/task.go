@@ -39,6 +39,7 @@ var TaskLabels = map[string]string{
 	"SendReactionV2":               "604",
 	"ReportThreadViewOpen":         "605",
 	"DeleteCommunitySubThread":     "639",
+	"VerifyThreadsActivityStatus":  "648",
 	"CreateCommunitySubThread":     "665",
 	"FetchAdditionalThreadData":    "733",
 	"EditMessageTask":              "742",

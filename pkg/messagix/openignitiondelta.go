@@ -110,6 +110,12 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 		if evt.MessageID == "" || evt.Reaction.AttachmentFBID != "" || evt.Reaction.Reaction == "" || evt.Reaction.SenderFBID == 0 {
 			return false, nil
 		}
+		tbl.LSDeleteReaction = slices.DeleteFunc(tbl.LSDeleteReaction, func(r *table.LSDeleteReaction) bool {
+			return r.ThreadKey == threadKey && r.MessageId == evt.MessageID && r.ActorId == evt.Reaction.SenderFBID
+		})
+		tbl.LSUpsertReaction = slices.DeleteFunc(tbl.LSUpsertReaction, func(r *table.LSUpsertReaction) bool {
+			return r.ThreadKey == threadKey && r.MessageId == evt.MessageID && r.ActorId == evt.Reaction.SenderFBID
+		})
 		tbl.LSUpsertReaction = append(tbl.LSUpsertReaction, &table.LSUpsertReaction{
 			ThreadKey:   threadKey,
 			TimestampMs: evt.Reaction.ReactionTimestampMS.UnixMilli(),
@@ -122,11 +128,18 @@ func addOpenDelta(tbl *table.LSTable, delta *slidetypes.Delta) (bool, error) {
 		if evt.MessageID == "" || evt.AttachmentFBID != "" || actorID == 0 {
 			return false, nil
 		}
-		tbl.LSDeleteReaction = append(tbl.LSDeleteReaction, &table.LSDeleteReaction{
-			ThreadKey: threadKey,
-			MessageId: evt.MessageID,
-			ActorId:   actorID,
+		tbl.LSUpsertReaction = slices.DeleteFunc(tbl.LSUpsertReaction, func(r *table.LSUpsertReaction) bool {
+			return r.ThreadKey == threadKey && r.MessageId == evt.MessageID && r.ActorId == actorID
 		})
+		if !slices.ContainsFunc(tbl.LSDeleteReaction, func(r *table.LSDeleteReaction) bool {
+			return r.ThreadKey == threadKey && r.MessageId == evt.MessageID && r.ActorId == actorID
+		}) {
+			tbl.LSDeleteReaction = append(tbl.LSDeleteReaction, &table.LSDeleteReaction{
+				ThreadKey: threadKey,
+				MessageId: evt.MessageID,
+				ActorId:   actorID,
+			})
+		}
 	case *slidetypes.ReadReceiptEvent:
 		tbl.LSUpdateReadReceipt = append(tbl.LSUpdateReadReceipt, &table.LSUpdateReadReceipt{
 			ThreadKey:                threadKey,

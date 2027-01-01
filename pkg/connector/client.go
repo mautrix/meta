@@ -50,6 +50,7 @@ type MetaClient struct {
 	communitySync        map[int64]communitySyncState
 	communitySyncLock    sync.Mutex
 	communityStaleLock   exsync.KeyedMutex[int64]
+	communityActivity    communityActivityState
 	backfillLock         sync.Mutex
 	mediaRefreshLock     exsync.KeyedMutex[int64]
 	connectLock          sync.Mutex
@@ -757,6 +758,7 @@ func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
 	m.permanentErrored.Store(false)
 	m.connectWaiter.Clear()
 	m.e2eeConnectWaiter.Clear()
+	m.stopCommunityActivityLoop()
 	if stopConnectAttempt := m.stopConnectAttempt.Swap(nil); stopConnectAttempt != nil {
 		(*stopConnectAttempt)()
 	}

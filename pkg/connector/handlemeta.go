@@ -91,6 +91,8 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		m.parseAndQueueTable(ctx, evt, false)
 	case *messagix.CookiesUpdatedEvent:
 		m.saveCookies(context.WithoutCancel(ctx))
+	case *messagix.MailboxSequenceBumpEvent:
+		m.onUncoveredMailboxSequenceBump(ctx)
 	case *messagix.NativeMailboxCursorEvent:
 		m.nativeMailboxCursor.Store(evt)
 		if evt.Cursor == "" {
@@ -116,9 +118,11 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 				log.Err(err).Msg("Thread backfill failed")
 			}
 		}()
+		m.startCommunityActivityLoop()
 	case *messagix.TransientDisconnectEvent:
 		log.Debug().Err(evt.Err).Msg("Disconnected from Meta socket")
 		m.connectWaiter.Clear()
+		m.stopCommunityActivityLoop()
 		if m.metaState.StateEvent != status.StateBadCredentials {
 			m.metaState = status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
@@ -145,7 +149,9 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 			m.metaState = status.BridgeState{StateEvent: status.StateConnected}
 			m.sendBridgeState(m.metaState)
 		}
+		m.startCommunityActivityLoop()
 	case *messagix.PermanentErrorEvent:
+		m.stopCommunityActivityLoop()
 		if websocket.CloseStatus(evt.Err) == dgw.CloseStatusUnauthorized {
 			if m.canReconnect() {
 				log.Debug().Err(evt.Err).Msg("Doing full reconnect after socket was closed as unauthorized")

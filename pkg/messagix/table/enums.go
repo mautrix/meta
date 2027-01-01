@@ -286,6 +286,10 @@ const (
 	COMMUNITY_BROADCAST_UNJOINED_THREAD         ThreadType = 24
 	COMMUNITY_GROUP_INVITED_UNJOINED            ThreadType = 25
 	COMMUNITY_SUB_THREAD                        ThreadType = 26
+	COMMUNITY_ANNOUNCEMENT_JOINED_THREAD        ThreadType = 27
+	COMMUNITY_ANNOUNCEMENT_UNJOINED_THREAD      ThreadType = 28
+	COMMUNITY_OPEN_CHAT_JOINED_THREAD           ThreadType = 29
+	COMMUNITY_OPEN_CHAT_UNJOINED_THREAD         ThreadType = 30
 	PINNED                                      ThreadType = 101
 	LWG                                         ThreadType = 102
 	DISCOVERABLE_PUBLIC_CHAT                    ThreadType = 150
