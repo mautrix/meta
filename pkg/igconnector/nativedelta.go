@@ -360,7 +360,7 @@ func (ic *IGClient) handleNativeReaction(
 		return ic.handleReactionDelete(ctx, thread.portalKey, &slidetypes.DeleteReactionEvent{
 			MessageID: msgID,
 			Reaction:  slidetypes.Reaction{SenderFBID: sender},
-		}), nil
+		}, nil), nil
 	}
 	var reaction struct {
 		Emoji     string             `json:"emoji"`

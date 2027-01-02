@@ -19,6 +19,7 @@ package igconnector
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -405,7 +407,7 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
 	case *slidetypes.CreateReactionEvent:
 		res = ic.handleReaction(ctx, portalKey, evt)
 	case *slidetypes.DeleteReactionEvent:
-		res = ic.handleReactionDelete(ctx, portalKey, evt)
+		res = ic.handleReactionDelete(ctx, portalKey, evt, d.Raw)
 	case *slidetypes.DeleteMessageEvent:
 		res = ic.handleMessageDelete(portalKey, evt.MessageID)
 	case *slidetypes.DeleteThreadEvent:
@@ -605,7 +607,7 @@ func (evt *partReaction) GetTargetMessagePart() networkid.PartID {
 	return evt.TargetPart
 }
 
-func (ic *IGClient) handleReactionDelete(ctx context.Context, portalKey networkid.PortalKey, evt *slidetypes.DeleteReactionEvent) bridgev2.EventHandlingResult {
+func (ic *IGClient) handleReactionDelete(ctx context.Context, portalKey networkid.PortalKey, evt *slidetypes.DeleteReactionEvent, raw json.RawMessage) bridgev2.EventHandlingResult {
 	targetMsgID := evt.MessageID
 	reactionSenderFBID := evt.Reaction.SenderFBID
 	if reactionSenderFBID == 0 {
@@ -618,6 +620,8 @@ func (ic *IGClient) handleReactionDelete(ctx context.Context, portalKey networki
 				Stringer("portal_key", portalKey).
 				Str("delete_id", evt.MessageID).
 				Str("reaction_message_id", evt.Reaction.LogMessageID).
+				Bool("has_reaction_emoji", evt.Reaction.Reaction != "").
+				Strs("delta_shape", shape.JSON(raw, 4)).
 				Msg("Dropping reaction delete of unknown reaction message ID")
 			return bridgev2.EventHandlingResultIgnored
 		}
