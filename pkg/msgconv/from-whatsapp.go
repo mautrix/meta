@@ -789,6 +789,70 @@ func (mc *MessageConverter) waArmadilloGalleryToMatrix(ctx context.Context, mess
 	return parts
 }
 
+func (mc *MessageConverter) waNoteReplyMessageToMatrix(ctx context.Context, msg *waArmadilloApplication.Armadillo_Content_NoteReplyMessage) []*bridgev2.ConvertedMessagePart {
+	noteText := strings.TrimSpace(msg.GetNoteText().GetText())
+	mediaCtx := ctx
+	if noteText != "" {
+		mediaCtx = context.WithValue(ctx, mediadl.ContextKeyPartID, metaid.MakeMessagePartID(1))
+	}
+	var part *bridgev2.ConvertedMessagePart
+	var isMedia bool
+	switch content := msg.GetNoteReplyContent().(type) {
+	case *waArmadilloApplication.Armadillo_Content_NoteReplyMessage_TextContent:
+		part = mc.WhatsAppTextToMatrix(ctx, content.TextContent)
+		if noteText != "" {
+			part.Content.EnsureHasHTML()
+			part.Content.Body = fmt.Sprintf("> %s\n\n%s", strings.ReplaceAll(noteText, "\n", "\n> "), part.Content.Body)
+			part.Content.FormattedBody = fmt.Sprintf(
+				`<blockquote>Replied to note: %s</blockquote><p>%s</p>`,
+				event.TextToHTML(noteText),
+				part.Content.FormattedBody,
+			)
+		}
+	case *waArmadilloApplication.Armadillo_Content_NoteReplyMessage_StickerContent:
+		isMedia = true
+		converted, _, err := mc.convertWhatsAppSticker(mediaCtx, &waConsumerApplication.ConsumerApplication_StickerMessage{Sticker: content.StickerContent})
+		if err != nil {
+			converted = wrapError("Failed to transfer media", err)
+		}
+		part = converted
+	case *waArmadilloApplication.Armadillo_Content_NoteReplyMessage_VideoContent:
+		isMedia = true
+		converted, _, err := mc.convertWhatsAppVideo(mediaCtx, &waConsumerApplication.ConsumerApplication_VideoMessage{Video: content.VideoContent})
+		if err != nil {
+			converted = wrapError("Failed to transfer media", err)
+		}
+		part = converted
+	default:
+		body := "Replied to a note"
+		if noteText != "" {
+			body = fmt.Sprintf("Replied to note: %s", noteText)
+		}
+		part = &bridgev2.ConvertedMessagePart{
+			Type: event.EventMessage,
+			Content: &event.MessageEventContent{
+				MsgType: event.MsgNotice,
+				Body:    body,
+			},
+		}
+	}
+	if isMedia && noteText != "" {
+		return []*bridgev2.ConvertedMessagePart{
+			{
+				Type: event.EventMessage,
+				Content: &event.MessageEventContent{
+					MsgType:       event.MsgNotice,
+					Body:          fmt.Sprintf("Replied to note: %s", noteText),
+					Format:        event.FormatHTML,
+					FormattedBody: fmt.Sprintf("<blockquote>Replied to note: %s</blockquote>", event.TextToHTML(noteText)),
+				},
+			},
+			part,
+		}
+	}
+	return []*bridgev2.ConvertedMessagePart{part}
+}
+
 func (mc *MessageConverter) waArmadilloToMatrix(ctx context.Context, rawContent *waArmadilloApplication.Armadillo_Content) (parts []*bridgev2.ConvertedMessagePart, replyOverride *waCommon.MessageKey) {
 	parts = make([]*bridgev2.ConvertedMessagePart, 0, 2)
 	switch content := rawContent.GetContent().(type) {
@@ -817,6 +881,8 @@ func (mc *MessageConverter) waArmadilloToMatrix(ctx context.Context, rawContent 
 		parts = append(parts, part)
 	case *waArmadilloApplication.Armadillo_Content_ImageGalleryMessage_:
 		return mc.waArmadilloGalleryToMatrix(ctx, content.ImageGalleryMessage), nil
+	case *waArmadilloApplication.Armadillo_Content_NoteReplyMessage_:
+		return mc.waNoteReplyMessageToMatrix(ctx, content.NoteReplyMessage), nil
 	case *waArmadilloApplication.Armadillo_Content_ScreenshotAction_:
 		body := "Took a screenshot"
 		if content.ScreenshotAction.GetScreenshotType() == waArmadilloApplication.Armadillo_Content_ScreenshotAction_SCREEN_RECORDING {
