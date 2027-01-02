@@ -536,6 +536,9 @@ func (evt *WAMessageEvent) GetType() bridgev2.RemoteEventType {
 	case *waArmadilloApplication.Armadillo:
 		switch payload := typedMsg.GetPayload().GetPayload().(type) {
 		case *waArmadilloApplication.Armadillo_Payload_Content:
+			if payload.Content.GetRavenActionNotifMessage() != nil {
+				return bridgev2.RemoteEventUnknown
+			}
 			return bridgev2.RemoteEventMessageUpsert
 		case *waArmadilloApplication.Armadillo_Payload_ApplicationData:
 			log.Warn().Msg("Unsupported armadillo application data message")
