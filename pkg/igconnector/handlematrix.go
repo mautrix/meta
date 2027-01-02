@@ -570,13 +570,7 @@ func (ic *IGClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridge
 	if ic.LoginMeta.Cookies == nil {
 		return bridgev2.ErrNotLoggedIn
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	meta, err := ic.ensureIGID(ctx, receipt.Portal)
-	if err != nil {
-		return err
-	}
-	if !receipt.ReadUpTo.After(receipt.LastRead) {
+	if receipt.Receipt.IsThread() || !receipt.ReadUpTo.After(receipt.LastRead) {
 		return nil
 	}
 	readUpTo := receipt.ExactMessage
@@ -586,8 +580,14 @@ func (ic *IGClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridge
 		if err != nil {
 			return fmt.Errorf("failed to get last read message: %w", err)
 		} else if readUpTo == nil {
-			return fmt.Errorf("last read message not found")
+			return nil
 		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	meta, err := ic.ensureIGID(ctx, receipt.Portal)
+	if err != nil {
+		return err
 	}
 	if ic.Client.HasNativeSession() {
 		itemID := readUpTo.Metadata.(*metaid.MessageMetadata).IGItemID
@@ -837,9 +837,18 @@ func (ic *IGClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.Ma
 }
 
 func (ic *IGClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
-	meta, err := ic.ensureIGID(ctx, msg.Portal)
-	if err != nil {
-		return err
+	meta := msg.Portal.Metadata.(*metaid.PortalMetadata)
+	if meta.IGID == "" {
+		if msg.Portal.RoomType == database.RoomTypeDM {
+			if firstMsg, err := msg.Portal.Bridge.DB.Message.GetFirstPortalMessage(ctx, msg.Portal.PortalKey); err == nil && firstMsg == nil {
+				return nil
+			}
+		}
+		var err error
+		meta, err = ic.ensureIGID(ctx, msg.Portal)
+		if err != nil {
+			return err
+		}
 	}
 	return wrapInstagramError(ic.Client.SetTyping(ctx, meta.IGID, msg.IsTyping))
 }
